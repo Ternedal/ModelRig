@@ -184,7 +184,7 @@ check(result["criterion"]["state"] == "disagreement" and result["outcomes"]["dis
       f"one disagreement decides, whatever the number of agreeing runs: {result['criterion']}")
 check(result["disagreements"] == [{"run_id": bad["id"], "run_attempt": 1, "event": "push", "head_sha": bad["head_sha"], "created_at": bad["created_at"], "html_url": bad["html_url"]}],
       "the disagreement is listed with its run, commit and address")
-check("1 run(s) where a reusable verdict stood next to a red chain" in result["criterion"]["reason"], "the reason says what a disagreement is")
+check("1 run(s) where a yes stood next to a red chain" in result["criterion"]["reason"], "the reason says what a disagreement is")
 for label, annotations in (
     ("the notice alone", [notice(DISAGREE)]),
     ("the warning alone (an older workflow version)", [WARNING]),

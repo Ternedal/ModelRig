@@ -38,6 +38,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import stage_b_chain as chain  # noqa: E402
+import stage_b_authority as authority  # noqa: E402
 from support.source_code import code_of  # noqa: E402
 
 passed = failed = 0
@@ -373,7 +374,7 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
     # The tool takes its repository from its own location, so the real tool is laid
     # over the fixture's placeholder files. That dirties the tree, which the
     # fingerprint ignores: it reads Git objects.
-    for name in ("stage_b_chain.py", "release_fingerprint.py"):
+    for name in ("stage_b_chain.py", "stage_b_authority.py", "release_fingerprint.py"):
         (repo / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
 
     def step_script(name: str, text: str | None = None) -> str:
@@ -452,20 +453,132 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
     caller_text = code_of(ROOT / ".github" / "workflows" / "exact-head-qualification.yml")
     shadow_script = Path(tmp) / "shadow.sh"
     shadow_script.write_text(step_script("Shadow comparison", caller_text), encoding="utf-8")
-    for case, kwargs, actual, expected, lookup in (
-        ("agree", dict(sha=same_inputs, verdict_file=fresh), "success", "agree lookup=reusable rule=- actual=success", "reusable"),
-        ("disagree", dict(sha=same_inputs, verdict_file=fresh), "failure", "disagree lookup=reusable rule=- actual=failure", "reusable"),
-        ("nothing-stored", dict(sha=same_inputs), "success", "would-miss lookup=none rule=- actual=success", "none"),
-        ("other-inputs", dict(sha=other_inputs, verdict_file=fresh), "success", "would-miss lookup=not-reusable rule=fingerprint actual=success", "not-reusable"),
-        ("run-not-finished", dict(sha=same_inputs, verdict_file=fresh), "skipped", "not-comparable lookup=reusable rule=- actual=skipped", "reusable"),
-        ("unreadable", dict(sha=same_inputs, verdict_file=garbage), "failure", "would-miss lookup=unreadable rule=- actual=failure", "unreadable"),
+    # D15.16: the two words are the asking job's outputs. Nothing is stored, looked up or minted.
+    for case, lookup, rule, actual, expected in (
+        ("agree", "reusable", "", "success", "agree lookup=reusable rule=- actual=success"),
+        ("disagree", "reusable", "", "failure", "disagree lookup=reusable rule=- actual=failure"),
+        ("not-asked", "none", "", "success", "would-miss lookup=none rule=- actual=success"),
+        ("nothing-said", "", "", "failure", "would-miss lookup=none rule=- actual=failure"),
+        ("a-no", "not-reusable", "pending", "success", "would-miss lookup=not-reusable rule=pending actual=success"),
+        ("run-not-finished", "reusable", "", "skipped", "not-comparable lookup=reusable rule=- actual=skipped"),
+        ("unreadable", "unreadable", "", "failure", "would-miss lookup=unreadable rule=- actual=failure"),
+        ("a-yes-with-a-rule", "reusable", "red", "failure", "would-miss lookup=unreadable rule=- actual=failure"),
+        ("a-no-without-a-rule", "not-reusable", "", "failure", "would-miss lookup=unreadable rule=- actual=failure"),
     ):
-        code, outputs, summary = run_step(shadow_script, f"shadow-{case}", extra={"ACTUAL": actual}, **kwargs)
+        code, outputs, summary = run_step(shadow_script, f"shadow-{case}", sha=same_inputs, extra={"ACTUAL": actual, "LOOKUP": lookup, "RULE": rule})
         notices = [line for line in run_step.stdout.splitlines() if line.startswith("::notice")]
-        check(code == 0 and outputs == {"lookup": lookup} and notices == [f"::notice title={chain.SHADOW_NOTICE_TITLE}::{expected}"],
-              f"shadow step, {case}: one notice states the outcome, and the step is not red ({code}, {notices})")
+        check(code == 0 and outputs == {} and notices == [f"::notice title={chain.SHADOW_NOTICE_TITLE}::{expected}"] and f'"outcome": "{expected.split(" ", 1)[0]}"' in summary,
+              f"shadow step, {case}: one notice states the outcome, the summary shows the report, and the step is not red ({code}, {notices})")
         check(("::warning title=Stage B chain shadow::" in run_step.stdout) == (case == "disagree"), f"shadow step, {case}: the warning is for a disagreement only")
         check(chain.parse_shadow_notice(notices[0].split("::", 2)[2]) is not None if notices else False, f"shadow step, {case}: the notice is a line the tool reads back")
+    code, outputs, summary = run_step(shadow_script, "shadow-no-result", sha=same_inputs, extra={"ACTUAL": "", "LOOKUP": "reusable", "RULE": ""})
+    check(code == 0 and "::notice" not in run_step.stdout and "::warning" not in run_step.stdout, "shadow step, a chain without a result: nothing is stated, and the step is not red")
+
+    # --- 8b. the asking step, run the way the runner runs it (ADR-SYS-005 D15.16) ---------
+    ask_script = Path(tmp) / "ask.sh"
+    ask_script.write_text(step_script("Ask the run history", caller_text), encoding="utf-8")
+    ask_repo = Path(tmp) / "ask-repo"
+    ask_repo.mkdir()
+    git(ask_repo, "init", "-q", "-b", "trunk")
+    write(ask_repo, "stage_b_chain_inputs.txt", FIXTURE_LIST.replace("scripts/stage_b_authority.py\n", ""))
+    for relative in ("devcontrol/core.py", "scripts/stage_b_chain.py", "scripts/release_fingerprint.py", ".github/workflows/_stage_b_slices.yml", ".github/workflows/exact-head-qualification.yml", "android/App.kt"):
+        write(ask_repo, relative, f"content of {relative}\n")
+    main_before_the_tool = commit_all(ask_repo, "main, before the tool was one of its inputs")
+    write(ask_repo, "stage_b_chain_inputs.txt", FIXTURE_LIST)
+    write(ask_repo, "scripts/stage_b_authority.py", "content of scripts/stage_b_authority.py\n")
+    on_main = commit_all(ask_repo, "main's tip")
+    write(ask_repo, "android/App.kt", "product change, chain inputs untouched\n")
+    product = commit_all(ask_repo, "a pull request: the inputs main has")
+    write(ask_repo, "devcontrol/core.py", "authority change\n")
+    new_inputs = commit_all(ask_repo, "a pull request: inputs main never had")
+    not_mains = {}
+    for path in chain.REQUIRED_SELF_INPUTS:
+        git(ask_repo, "checkout", "-q", "-f", "--detach", product)
+        write(ask_repo, path, (ask_repo / path).read_text(encoding="utf-8") + "# one line more\n")
+        not_mains[path] = commit_all(ask_repo, f"a pull request that changes {path}")
+    git(ask_repo, "checkout", "-q", "-f", "--detach", product)
+    git(ask_repo, "rm", "-q", "scripts/release_fingerprint.py")
+    without_one = commit_all(ask_repo, "a pull request that removes a file of the machinery")
+    fake_bin = Path(tmp) / "ask-bin"
+    fake_bin.mkdir()
+    (fake_bin / "gh").write_text("""#!/usr/bin/env python3
+import json, os, sys
+path = sys.argv[-1]
+with open(os.environ["GH_LOG"], "a", encoding="utf-8") as log:
+    log.write(path + "\\n")
+if os.environ.get("GH_DOWN"):
+    sys.stderr.write("gh: no network")
+    sys.exit(1)
+if path == "repos/owner/repo/git/ref/heads/main":
+    print(json.dumps({"ref": "refs/heads/main", "object": {"type": "commit", "sha": os.environ["GH_MAIN"]}}))
+elif "/actions/runs?head_sha=" in path or ("/actions/workflows/" in path and "/runs?" in path):
+    print(json.dumps({"total_count": 0, "workflow_runs": []}))
+else:
+    sys.stderr.write("gh: HTTP 404")
+    sys.exit(1)
+""", encoding="utf-8")
+    (fake_bin / "gh").chmod(0o755)
+
+    def ask_step(case: str, sha: str, *, main: str | None = on_main, head: str | None = None, extra: dict | None = None) -> tuple[int, dict, str, list[str], dict | None]:
+        git(ask_repo, "checkout", "-q", "-f", "--detach", head or sha)
+        if main is None:
+            subprocess.run(["git", "update-ref", "-d", "refs/remotes/origin/main"], cwd=str(ask_repo), check=True)
+        else:
+            git(ask_repo, "update-ref", "refs/remotes/origin/main", main)
+        # The real tool over the fixture's placeholders, as in section 7; only files the checkout has.
+        for name in ("stage_b_authority.py", "stage_b_chain.py", "release_fingerprint.py"):
+            if (ask_repo / "scripts" / name).is_file():
+                (ask_repo / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+        runner_temp = Path(tmp) / f"runner-ask-{case}"
+        runner_temp.mkdir()
+        output, summary, log, answer = runner_temp / "output.txt", runner_temp / "summary.md", runner_temp / "gh.log", runner_temp / "stage-b-authority.json"
+        env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary), "EXPECTED_SHA": sha,
+               "ImageOS": "ubuntu24", "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "not-a-token", "GH_LOG": str(log), "GH_MAIN": main or "", **(extra or {})}
+        env.pop("GH_DOWN", None) if not (extra or {}).get("GH_DOWN") else None
+        proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(ask_script)], cwd=str(ask_repo), env=env, capture_output=True, text=True)
+        outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()) if output.is_file() else {}
+        said = None
+        if answer.is_file() and answer.read_text(encoding="utf-8").strip():
+            said = json.loads(answer.read_text(encoding="utf-8"))
+        return proc.returncode, outputs, summary.read_text(encoding="utf-8") if summary.is_file() else "", log.read_text(encoding="utf-8").split() if log.is_file() else [], said
+
+    code, outputs, summary, calls, said = ask_step("same-inputs", product)
+    check(code == 0 and outputs == {"lookup": "not-reusable", "rule": "none"} and said is not None and said["verdict"]["history"]["same_input_commits"] == 1 and said["verdict"]["history"]["main"] == on_main
+          and said["verdict"]["chain_fingerprint"] == chain.compute(ask_repo, product)["chain_fingerprint"] == chain.compute(ask_repo, on_main)["chain_fingerprint"],
+          f"asking step, a commit with main's machinery and main's inputs: asked, and the answer (no run on main to stand in) is the step's two outputs ({code}, {outputs})")
+    check(calls[:1] == ["repos/owner/repo/git/ref/heads/main"] and sum(f"/actions/runs?head_sha={on_main}" in call for call in calls) == 1 and not any(main_before_the_tool in call for call in calls)
+          and "### Stage B run-history authority (shadow, gates nothing)" in summary and '"lookup": "not-reusable"' in summary and "Not asked" not in summary,
+          "...GitHub is asked through gh for main and for the runs of main's commit with those inputs, and the summary shows the answer")
+    try:
+        authority.check_verdict(said["verdict"])
+        whole = said["verdict"]["environment"].startswith("ubuntu24-py3.")
+    except Exception:  # noqa: BLE001
+        whole = False
+    check(whole, "...and the answer is a whole verdict for the environment the step named: the runner image and its Python")
+    code, outputs, summary, calls, said = ask_step("new-inputs", new_inputs)
+    check(code == 0 and outputs == {"lookup": "not-reusable", "rule": "none"} and said["verdict"]["history"]["same_input_commits"] == 0 and not any("head_sha=" in call for call in calls) and len(calls) >= 1,
+          "asking step, main's machinery and inputs main never had: asked, and no commit of main has them")
+    code, outputs, summary, calls, said = ask_step("github-down", product, extra={"GH_DOWN": "1"})
+    check(code == 0 and outputs == {"lookup": "not-reusable", "rule": "unreadable"} and said["verdict"]["reuse"] is False, "asking step, GitHub cannot be reached: a no, and the step is not red")
+    code, outputs, summary, calls, said = ask_step("main-moved", product, extra={"GH_MAIN": main_before_the_tool})
+    check(code == 0 and outputs == {"lookup": "not-reusable", "rule": "incomplete"}, "asking step, GitHub's main is another commit than the clone's: a no (incomplete)")
+    for path, sha in not_mains.items():
+        code, outputs, summary, calls, said = ask_step("changed-" + re.sub(r"[^a-z_]", "-", path), sha)
+        check(code == 0 and outputs == {"lookup": "none"} and calls == [] and said is None and f"Not asked: `{path}` of this commit is not the file main has." in summary,
+              f"asking step, a commit whose {path} is not main's: nothing is asked, no line of the tool runs, and the summary names the file")
+    code, outputs, summary, calls, said = ask_step("file-removed", without_one)
+    check(code == 0 and outputs == {"lookup": "none"} and calls == [] and said is None and "`scripts/release_fingerprint.py`" in summary, "asking step, a commit without a file of the machinery: nothing is asked")
+    code, outputs, summary, calls, said = ask_step("main-without-the-tool", on_main, main=main_before_the_tool)
+    check(code == 0 and outputs == {"lookup": "none"} and calls == [] and said is None and "Not asked" in summary, "asking step, main does not have the tool yet (the pull request that brings it): nothing is asked")
+    code, outputs, summary, calls, said = ask_step("the-tool-in-neither", main_before_the_tool, main=main_before_the_tool)
+    check(code == 0 and outputs == {"lookup": "none"} and calls == [] and said is None and "Not asked: `scripts/stage_b_authority.py` of this commit is not the file main has." in summary,
+          "asking step, a file of the machinery that neither the commit nor main has: nothing is asked (two absences are not the same file)")
+    code, outputs, summary, calls, said = ask_step("no-main", product, main=None)
+    check(code == 0 and outputs == {"lookup": "none"} and calls == [] and said is None and "the history of main is not in this clone" in summary, "asking step, main was not fetched: nothing is asked")
+    code, outputs, summary, calls, said = ask_step("another-checkout", new_inputs, head=product)
+    check(code != 0 and outputs == {} and calls == [] and said is None, "asking step, the checkout is another commit than the one asked about: the step stops there, with no output")
+    code, outputs, summary, calls, said = ask_step("no-usable-call", product, extra={"ImageOS": "not a key!"})
+    check(code == 0 and outputs == {"lookup": "unreadable"} and calls == [] and said is None and "the tool gave no answer" in summary, "asking step, the tool cannot be called as written: unreadable, and the step is not red")
     report_file = Path(tmp) / "runner-shadow-agree" / "stage-b-chain-shadow.json"
     proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "stage_b_chain.py"), "shadow-notice", "--report", str(report_file)], capture_output=True, text=True)
     check(proc.returncode == 0 and proc.stdout == "::notice title=stage-b-chain-shadow::agree lookup=reusable rule=- actual=success\n", "CLI: shadow-notice prints the workflow command and nothing else")
@@ -496,28 +609,97 @@ check(job_ids == ["stage-b-admission", "stage-b-shard"], "the called workflow ha
 check("continue-on-error" not in workflow, "no chain job may fail without failing the called workflow")
 check("      fail-fast: false\n" in workflow, "every shard runs to its own conclusion")
 
-# --- 6. the shadow job gates nothing ------------------------------------------------------
+# --- 6. the shadow job and the asking job gate nothing (ADR-SYS-005 D15.16) -----------------
 caller = code_of(ROOT / ".github" / "workflows" / "exact-head-qualification.yml")
-check(caller.count("\n  stage-b-chain-shadow:\n") == 1, "the caller has one shadow job")
-shadow_job = caller.split("\n  stage-b-chain-shadow:\n", 1)[1].split("\n  legacy-merge-tree-equivalence:\n", 1)[0]
-verdict_job = caller.split("\n  stage-b-verdict:\n", 1)[1].split("\n  stage-b-chain-shadow:\n", 1)[0]
-check("    needs: [release-class, stage-b-slices]\n" in verdict_job and "shadow" not in verdict_job, "the required check does not depend on the shadow job")
-check(not re.search(r"^\s*needs:.*stage-b-chain-shadow", caller, flags=re.MULTILINE), "no job waits for the shadow job")
-check("    needs: [exact-head-core, release-class, stage-b-slices, stage-b-verdict]\n" in shadow_job, "the shadow job waits for the chain and for every other job of a push run")
-check("needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result == 'failure'" in shadow_job, "the shadow job only runs next to a chain that finished")
-steps = re.split(r"\n      - ", shadow_job.split("\n    steps:\n", 1)[1])
-check(len(steps) == 7 and all("\n        continue-on-error: true\n" in "\n" + step for step in steps), "every one of the seven shadow steps carries continue-on-error")
-check("exit 1" not in shadow_job, "the shadow job has no explicit failure")
+job_names = re.findall(r"^  ([a-z0-9-]+):$", caller.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
 
-# Review 6542977432, P2.3: nothing in this job may make the run red, a hang included.
-shadow_head = shadow_job.split("\n    steps:\n", 1)[0]
-step_limits = [re.findall(r"^        timeout-minutes: (\d+)$", step, flags=re.MULTILINE) for step in steps]
-job_limit = re.findall(r"^    timeout-minutes: (\d+)$", shadow_head, flags=re.MULTILINE)
-check(all(len(limit) == 1 for limit in step_limits), "every shadow step has its own time limit, so a hang ends as a failed step and the job goes on")
-check(len(job_limit) == 1 and sum(int(limit[0]) for limit in step_limits if limit) < int(job_limit[0]) <= 30,
-      f"the job's limit is longer than the steps' together, so it is never the limit that ends the job ({step_limits}, {job_limit})")
-check("\n    continue-on-error: true\n" in "\n" + shadow_head, "the job itself carries continue-on-error: what no step can catch does not make the run red")
-check(not re.search(r"^    needs:.*\bstage-b-chain-shadow\b", caller, flags=re.MULTILINE) and "needs.stage-b-chain-shadow" not in caller, "no job waits for the shadow job or reads its result")
+
+def job_text(name: str) -> str:
+    """One job of the calling workflow: from the line after its name to the next job."""
+    return re.split(r"\n  [a-z0-9-]+:\n", caller.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0] + "\n"
+
+
+def needs_of(name: str) -> list[str]:
+    found = re.search(r"^    needs: \[(.*)\]$", job_text(name), flags=re.MULTILINE)
+    return found.group(1).split(", ") if found else []
+
+
+check(job_names == ["exact-head-core", "release-class", "stage-b-slices", "stage-b-authority", "stage-b-verdict", "stage-b-chain-shadow", "legacy-merge-tree-equivalence"],
+      "the caller has one asking job and one shadow job, and no job this test does not know")
+check(not re.search(r"^    needs: (?!\[)", caller, flags=re.MULTILINE), "every needs in the caller is written as a list this test can read")
+shadow_job, verdict_job, asking_job, slices_job = (job_text(name) for name in ("stage-b-chain-shadow", "stage-b-verdict", "stage-b-authority", "stage-b-slices"))
+check(needs_of("stage-b-verdict") == ["release-class", "stage-b-slices"] and "shadow" not in verdict_job and "authority" not in verdict_job, "the required check depends on neither the shadow job nor the asking job")
+check(needs_of("stage-b-slices") == ["release-class"] and "authority" not in slices_job and "shadow" not in slices_job, "D15.16: the chain neither waits for the asking job nor reads anything from it: the answer decides nothing")
+check([name for name in job_names if "stage-b-chain-shadow" in needs_of(name)] == [] and "needs.stage-b-chain-shadow" not in caller, "no job waits for the shadow job or reads its result")
+check([name for name in job_names if "stage-b-authority" in needs_of(name)] == ["stage-b-chain-shadow"] and all("needs.stage-b-authority" not in job_text(name) for name in job_names if name != "stage-b-chain-shadow"),
+      "D15.16: only the shadow job waits for the asking job, and only it reads what the asking job said")
+check(needs_of("stage-b-chain-shadow") == ["stage-b-authority", "stage-b-slices"], "the shadow job waits for the question and for the chain, and for nothing else")
+check("needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result == 'failure'" in shadow_job, "the shadow job only runs next to a chain that finished")
+
+
+# Review 6542977432, P2.3: nothing in these jobs may make the run red, a hang included.
+def gates_nothing(name: str, body: str, count: int) -> list[str]:
+    head = body.split("\n    steps:\n", 1)[0]
+    steps = re.split(r"\n      - ", body.split("\n    steps:\n", 1)[1])
+    limits = [re.findall(r"^        timeout-minutes: (\d+)$", step, flags=re.MULTILINE) for step in steps]
+    job_limit = re.findall(r"^    timeout-minutes: (\d+)$", head, flags=re.MULTILINE)
+    check(len(steps) == count and all("\n        continue-on-error: true\n" in "\n" + step for step in steps), f"every one of the {count} steps of {name} carries continue-on-error")
+    check("exit 1" not in body, f"{name} has no explicit failure")
+    check(all(len(limit) == 1 for limit in limits), f"every step of {name} has its own time limit, so a hang ends as a failed step and the job goes on")
+    check(len(job_limit) == 1 and sum(int(limit[0]) for limit in limits if limit) < int(job_limit[0]) <= 30,
+          f"the limit of {name} is longer than its steps' together, so it is never the limit that ends the job ({limits}, {job_limit})")
+    check("\n    continue-on-error: true\n" in "\n" + head, f"{name} itself carries continue-on-error: what no step can catch does not make the run red")
+    return steps
+
+
+gates_nothing("the shadow job", shadow_job, 3)
+asking_steps = gates_nothing("the asking job", asking_job, 4)
+
+# D15.16: the token that may read runs and checks is in the asking job and in no job that runs the candidate's tests.
+check("\npermissions:\n  contents: read\n" in caller and caller.count("permissions:") == 2 and "    permissions:\n      contents: read\n      actions: read\n      checks: read\n    outputs:\n" in asking_job
+      and caller.count("actions: read") == 1 and caller.count("checks: read") == 1 and ": write" not in caller,
+      "the calling workflow grants contents: read, and the asking job alone may also read Actions and checks; nothing may be written")
+check("\npermissions:\n  contents: read\n" in workflow and workflow.count("permissions:") == 1 and "actions: " not in workflow and "checks: " not in workflow and "github.token" not in workflow and "GH_TOKEN" not in workflow,
+      "the called workflow, where the candidate's tests run, has contents: read and no token in any step")
+ask_step = asking_job.split("      - name: Ask the run history\n", 1)[1]
+check(caller.count("github.token") == 1 and "          GH_TOKEN: ${{ github.token }}\n" in ask_step and "secrets." not in asking_job, "the token is handed to the asking step, and to no other step of the workflow")
+check([step.split("\n", 1)[0].split("@", 1)[0].strip().removeprefix("- ") for step in asking_steps] == ["uses: actions/checkout", "uses: actions/setup-python", "name: Fetch the whole history of main as git objects", "name: Ask the run history"],
+      "the asking job is a checkout, the runner's Python, a fetch and the question, in that order")
+before_asking = "\n".join(asking_steps[:3]).replace("actions/setup-python", "").replace("python-version", "")
+check(not re.search(r"python|scripts/|\bpip\b|\bgo\b|\bbash [^\n]|\bsh ", before_asking) and before_asking.count("        run: ") == 1,
+      "nothing of the candidate runs before the question: the three steps before it run one command, and it is git's")
+check("        run: git fetch --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main'\n" in asking_steps[2] + "\n" and authority.MAIN_REF == "refs/remotes/origin/main",
+      "main's history is fetched as commits and trees, without file contents, into the ref the tool reads")
+listed = re.search(r"^          for path in (.*); do$", ask_step, flags=re.MULTILINE)
+check(listed is not None and tuple(listed.group(1).split()) == chain.REQUIRED_SELF_INPUTS, "the files held against main before anything is asked are exactly the machinery the chain's own list must name, in its order")
+loop = ask_step.split("          for path in ", 1)[1].split("          done\n", 1)[0]
+check('mine="$(git rev-parse --quiet --verify "$EXPECTED_SHA:$path" || true)"' in loop and 'mains="$(git rev-parse --quiet --verify "refs/remotes/origin/main:$path" || true)"' in loop
+      and 'if [ -z "$mine" ] || [ "$mine" != "$mains" ]; then' in loop and 'echo "lookup=none" >> "$GITHUB_OUTPUT"' in loop and "              exit 0\n" in loop and "python" not in loop,
+      "a file of the machinery that is missing, or is not main's, ends the step with nothing asked, and git alone says so")
+check(ask_step.index('test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"') < ask_step.index('"refs/remotes/origin/main^{commit}"') < ask_step.index("for path in ") < ask_step.index("          done\n") < ask_step.index("python3")
+      and "scripts/" not in ask_step[:ask_step.index("for path in ")],
+      "the checkout is the commit asked about, main is in the clone, and the machinery is main's, before the first line of the candidate's files runs")
+key = "${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+check(ask_step.count(key) == 1 and caller.count(key) == 1 and workflow.count(key) == 2, "the asking job names its environment with the very expression the chain jobs report theirs with")
+check("    runs-on: ubuntu-latest\n" in asking_job and workflow.count("    runs-on: ubuntu-latest\n") == 2 and '          python-version: "3.12"\n' in asking_job and workflow.count('          python-version: "3.12"\n') == 2,
+      "the asking job runs on the runner image and the Python the chain jobs run on, so the environment it asks for is theirs")
+check('          timeout 420 python3 scripts/stage_b_authority.py ask "$EXPECTED_SHA" --environment "$environment" --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/stage-b-authority.json" || {\n' in ask_step
+      and 'echo "lookup=unreadable" >> "$GITHUB_OUTPUT"' in ask_step and ask_step.count("scripts/stage_b_authority.py") == 2 and ask_step.count("python3 scripts/") == 1 and ask_step.count("python3") == 2,
+      "the question is the tool's ask, about the qualified commit; a tool that gives no answer is unreadable, and the step is not red")
+check(420 < 60 * int(re.search(r"^        timeout-minutes: (\d+)$", ask_step, flags=re.MULTILINE).group(1)), "the question is bounded below its step's own limit, so a question that hangs is an answer that did not come, not a step that said nothing")
+check("    outputs:\n      lookup: ${{ steps.ask.outputs.lookup }}\n      rule: ${{ steps.ask.outputs.rule }}\n" in asking_job and "        id: ask\n" in ask_step
+      and "      LOOKUP: ${{ needs.stage-b-authority.outputs.lookup }}\n      RULE: ${{ needs.stage-b-authority.outputs.rule }}\n" in shadow_job and "outputs." not in slices_job.replace("needs.release-class.outputs.docs_only", ""),
+      "what the asking job says reaches the shadow job as two words through that job's own outputs, and reaches the chain not at all")
+
+# D15.6: each chain job says which environment it ran in, where the tool reads it.
+notice_step = ("      - name: Report the environment of this job\n        shell: bash\n        run: echo \"::notice title=" + authority.ENVIRONMENT_NOTICE_TITLE + "::" + key + "\"\n")
+admission_job, shard_job = workflow.split("\n  stage-b-shard:\n", 1)
+check(admission_job.count(notice_step) == 1 and shard_job.count(notice_step) == 1 and workflow.count("::notice") == 2 and authority.ENVIRONMENT_NOTICE_TITLE == "stage-b-environment",
+      "D15.6: the admission job and the shard job each report their environment in one notice, under the title the tool reads; the chain writes no other notice")
+for label, body in (("the admission job", admission_job), ("a shard", shard_job)):
+    ahead = body.split(notice_step, 1)[0]
+    check(ahead.rstrip().endswith('python-version: "3.12"') and ahead.count("\n      - ") == 3 and "if:" not in ahead.split("\n    steps:\n", 1)[1],
+          f"D15.6: {label} reports right after the checkout, its check and the runner's Python: before the cache, and under no condition")
 
 
 # Review 6542977432, P2.2: the conditions are evaluated, not read. A small
@@ -595,7 +777,6 @@ def evaluate(expression: str, context: dict[str, str], *, cancelled: bool = Fals
 check(evaluate("a == 'x' && (b != 'y' || !cancelled())", {"a": "x", "b": "y"}) and not evaluate("a == 'x' && (b != 'y' || !cancelled())", {"a": "x", "b": "y"}, cancelled=True)
       and not evaluate("a == 'x' || b == 'x' && a == 'z'", {"a": "y", "b": "x"}) and evaluate("(a == 'x' || b == 'x') && a == 'y'", {"a": "y", "b": "x"}),
       "the evaluator reads comparisons, && before ||, parentheses and cancelled()")
-check(shadow_job.count("--allowed-ref refs/heads/main ") == 1 and shadow_job.count("--allowed-ref") == 1, "only main may have minted a verdict the shadow job accepts")
 check('--actual "$ACTUAL" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?\n' in shadow_job and "          status=0\n" in shadow_job, "exit 3 does not end the comparison step before it has reported (the runner's bash has -e)")
 check('--actual "$ACTUAL"' in shadow_job and "      ACTUAL: ${{ needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'failure' && 'skipped' || needs.stage-b-slices.result }}\n" in shadow_job, "the comparison is against the chain's result; a red admission prefix is not held against a chain verdict")
 check("    outputs:\n      admission_prefix:\n" in workflow and "        value: ${{ jobs.stage-b-admission.outputs.prefix }}\n" in workflow and "    outputs:\n      prefix: ${{ steps.admission_prefix.outcome }}\n" in workflow, "the called workflow reports the outcome of the admission prefix step")
@@ -605,16 +786,9 @@ check("        id: admission_prefix\n" in prefix_step and "          MODELRIG_ST
 check("          MODELRIG_STAGE_B_PART: chain\n" in chain_step and "          MODELRIG_STAGE_B_SLICE: admission\n" in chain_step and "MODELRIG_STAGE_B_CACHE_ROOT: ${{ runner.temp }}/modelrig-stage-b-cache\n" in chain_step, "the chain step runs the chain part and publishes the cache root")
 check(workflow.index("Run Stage-B admission prefix") < workflow.index("Run Stage-B admission chain"), "the prefix runs before the chain")
 check(workflow.count("MODELRIG_STAGE_B_PART:") == 2 and all("        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'\n" in step for step in (prefix_step, chain_step)), "both parts run under the same condition as the undivided slice did, and no shard sets a part")
-mint_block = [step for step in steps if step.startswith("name: Mint a chain verdict\n")][0]
-mint_if = " ".join(line.strip() for line in mint_block.split("        if: >-\n", 1)[1].split("        continue-on-error: true\n", 1)[0].split("\n") if line.strip())
-other_jobs = [name for name in re.findall(r"^  ([a-z0-9-]+):$", caller.split("\njobs:\n", 1)[1], flags=re.MULTILINE) if name != "stage-b-chain-shadow"]
-
-
-# 29/12, the first green push to main after the landing (run 52592624922) minted nothing. The condition asked
-# release-class for success, and release-class does not run on a push: its own condition is for pull requests and
-# merge groups. This test had taken it for a push job, because it only looked at the line after the job's name and
-# that job's condition is written over several lines. Which jobs a push runs is now worked out from each job's own
-# condition, with the evaluator.
+# Which jobs run on which event is worked out from each job's own condition, with the evaluator: a condition
+# written over several lines is one condition (29/12: a test that read only the line after a job's name took
+# release-class for a push job).
 def job_condition(name: str) -> str | None:
     """The ``if:`` of a job of the calling workflow as one line, or None when it has none."""
     body = re.split(r"\n  [a-z0-9-]+:\n", caller.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
@@ -631,65 +805,33 @@ def job_condition(name: str) -> str | None:
     return " ".join(lines)
 
 
-PUSH = {"github.event_name": "push", "github.ref": "refs/heads/main", "github.event.action": "", "github.event.pull_request.draft": "", "true": "true",
-        "needs.release-class.outputs.docs_only": "", "needs.release-class.result": "skipped", "needs.stage-b-slices.result": "success"}
-runs_on_push = {name: (job_condition(name) is None or bool(evaluate(job_condition(name), PUSH))) for name in other_jobs}
-push_jobs = [name for name in other_jobs if runs_on_push[name]]
-not_on_push = [name for name in other_jobs if not runs_on_push[name]]
-check(all(job_condition(name) is not None for name in other_jobs), "every job of the calling workflow has a condition this test can read")
-check(sorted(push_jobs) == ["exact-head-core", "stage-b-slices", "stage-b-verdict"] and sorted(not_on_push) == ["legacy-merge-tree-equivalence", "release-class"],
-      f"by their own conditions a push to main runs three of the jobs; release-class and the merge-tree check are for pull requests ({runs_on_push})")
-shadow_needs = re.search(r"^    needs: \[(.*)\]$", shadow_job, flags=re.MULTILINE).group(1).split(", ")
-check(sorted(shadow_needs) == ["exact-head-core", "release-class", "stage-b-slices", "stage-b-verdict"], "the shadow job needs these four")
-RESULTS = ("success", "failure", "cancelled", "skipped")
-wrong = []
-for event in ("push", "pull_request", "workflow_dispatch", "merge_group", "schedule"):
-    for ref in ("refs/heads/main", "refs/heads/other", "refs/pull/7/merge", "refs/tags/v1"):
-        for lookup in ("", "reusable", "none", "rejected"):
-            for core in RESULTS:
-                for klass in RESULTS:
-                    for slices in RESULTS:
-                        for verdict in RESULTS:
-                            got = evaluate(mint_if, {"github.event_name": event, "github.ref": ref, "steps.shadow.outputs.lookup": lookup, "needs.exact-head-core.result": core,
-                                                     "needs.release-class.result": klass, "needs.stage-b-slices.result": slices, "needs.stage-b-verdict.result": verdict})
-                            want = (event == "push" and ref == "refs/heads/main" and lookup not in ("", "reusable") and (core, slices, verdict) == ("success",) * 3
-                                    and klass in ("success", "skipped"))
-                            if got != want:
-                                wrong.append((event, ref, lookup, core, klass, slices, verdict))
-check(not wrong, f"a verdict is minted only by a push to main whose every job that ran is green and none is red, and only when none can be reused: {wrong[:3]}")
-check(all(f"needs.{name}.result == 'success'" in mint_if and f"needs.{name}.result == 'skipped'" not in mint_if for name in push_jobs),
-      "each job a push runs is asked for success by name, and for nothing less, so a new job cannot be left out unnoticed")
-check(all(f"(needs.{name}.result == 'success' || needs.{name}.result == 'skipped')" in mint_if for name in shadow_needs if name not in push_jobs),
-      "a needed job that a push does not run may be skipped, and may not be red")
-green_push = {"github.event_name": "push", "github.ref": "refs/heads/main", "steps.shadow.outputs.lookup": "none",
-              **{f"needs.{name}.result": ("success" if name in push_jobs else "skipped") for name in shadow_needs}}
-check(evaluate(mint_if, green_push) is True,
-      f"the results a green push to main really has, worked out from the jobs' own conditions, mint a verdict: {green_push}")
-# What GitHub reported for run 52592624922 on fa7354d85c0fabfe2c100ceff5a42dc5dbf7ff7d, the push that should have minted the first verdict.
-seen_on_main = {"github.event_name": "push", "github.ref": "refs/heads/main", "steps.shadow.outputs.lookup": "none", "needs.exact-head-core.result": "success",
-                "needs.release-class.result": "skipped", "needs.stage-b-slices.result": "success", "needs.stage-b-verdict.result": "success"}
-as_landed = ("github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.exact-head-core.result == 'success' && needs.release-class.result == 'success' && "
-             "needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' && steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'")
-check(evaluate(mint_if, seen_on_main) is True and evaluate(as_landed, seen_on_main) is False,
-      "the first green push to main after the landing mints with this condition; with the condition as it landed it did not")
-for name, result in (("exact-head-core", "failure"), ("stage-b-slices", "failure"), ("stage-b-verdict", "failure"), ("release-class", "failure"), ("release-class", "cancelled"),
-                     ("exact-head-core", "skipped"), ("stage-b-slices", "skipped"), ("stage-b-verdict", "skipped"), ("stage-b-verdict", "cancelled")):
-    check(evaluate(mint_if, {**seen_on_main, f"needs.{name}.result": result}) is False, f"that push with {name} {result} does not mint")
+check(all(job_condition(name) is not None for name in job_names), "every job of the calling workflow has a condition this test can read")
+asking_if, slices_if = job_condition("stage-b-authority"), job_condition("stage-b-slices")
+check(asking_if == slices_if, "D15.16: the asking job runs under the condition of the chain, word for word")
+for label, event, runs in (
+    ("a push to main", {"github.event_name": "push", "github.event.action": "", "github.event.pull_request.draft": "", "needs.release-class.outputs.docs_only": ""}, True),
+    ("a dispatch", {"github.event_name": "workflow_dispatch", "github.event.action": "", "github.event.pull_request.draft": "", "needs.release-class.outputs.docs_only": ""}, True),
+    ("a pull request that is ready", {"github.event_name": "pull_request", "github.event.action": "synchronize", "github.event.pull_request.draft": "false", "needs.release-class.outputs.docs_only": "false"}, True),
+    ("a draft", {"github.event_name": "pull_request", "github.event.action": "synchronize", "github.event.pull_request.draft": "true", "needs.release-class.outputs.docs_only": "false"}, False),
+    ("a pull request of documentation only", {"github.event_name": "pull_request", "github.event.action": "opened", "github.event.pull_request.draft": "false", "needs.release-class.outputs.docs_only": "true"}, False),
+    ("a pull request that was closed", {"github.event_name": "pull_request", "github.event.action": "closed", "github.event.pull_request.draft": "false", "needs.release-class.outputs.docs_only": "false"}, False),
+    ("a merge group", {"github.event_name": "merge_group", "github.event.action": "checks_requested", "github.event.pull_request.draft": "", "needs.release-class.outputs.docs_only": "false"}, True),
+    ("a merge group of documentation only", {"github.event_name": "merge_group", "github.event.action": "checks_requested", "github.event.pull_request.draft": "", "needs.release-class.outputs.docs_only": "true"}, False),
+):
+    context = {**event, "true": "true"}
+    check(evaluate(asking_if, context) is runs and evaluate(slices_if, context) is runs and not evaluate(asking_if, context, cancelled=True),
+          f"D15.16: {label}: the question is asked exactly when the chain runs ({'both' if runs else 'neither'}), and never in a cancelled run")
+shadow_head = shadow_job.split("\n    steps:\n", 1)[0]
 shadow_if = " ".join(line.strip() for line in shadow_head.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0].split("\n") if line.strip())
+RESULTS = ("success", "failure", "cancelled", "skipped")
 check(all(evaluate(shadow_if, {"needs.stage-b-slices.result": result}) == (result in ("success", "failure")) for result in RESULTS)
-      and not any(evaluate(shadow_if, {"needs.stage-b-slices.result": result}, cancelled=True) for result in RESULTS),
-      "the shadow job runs next to a chain that ended green or red, whatever the other jobs ended as, and not in a cancelled run")
-check("          github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n          needs.exact-head-core.result == 'success' &&\n"
-      "          (needs.release-class.result == 'success' || needs.release-class.result == 'skipped') &&\n"
-      "          needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&\n          steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'\n" in shadow_job, "a verdict is minted only on a green push to main with no reusable verdict stored")
-check('--ref "$GITHUB_REF"' in shadow_job and '--all-jobs "$ACTUAL"' in shadow_job and '--run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"' in shadow_job, "the minted verdict names the ref, the run and the chain result as GitHub reports them")
-check("        if: steps.mint.outcome == 'success'\n" in shadow_job, "a verdict is stored only when minting succeeded")
-prefix = "modelrig-stage-b-chain-verdict-v1-${{ steps.chain.outputs.environment }}-${{ steps.chain.outputs.fingerprint }}-"
-check(shadow_job.count(prefix) == 3, "lookup, restore-keys and store share one key prefix: environment and fingerprint")
-check(f"          key: {prefix}lookup\n" in shadow_job and f"          restore-keys: |\n            {prefix}\n" in shadow_job, "the lookup matches by prefix, so a newer verdict replaces an expired one")
-check(f"          key: {prefix}${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}\n" in shadow_job, "the stored key ends in the minting run")
-check(shadow_job.count("actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9") == 1 and shadow_job.count("actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9") == 1, "the cache actions are pinned to the commit the repository already uses")
-check("actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" in workflow, "...which is the pin of the Stage B workflow itself")
+      and not any(evaluate(shadow_if, {"needs.stage-b-slices.result": result}, cancelled=True) for result in RESULTS) and "stage-b-authority" not in shadow_if,
+      "the shadow job runs next to a chain that ended green or red, whatever the asking job ended as, and not in a cancelled run")
+check(all(word not in caller for word in ("verdict-create", "verdict-verify", "--allowed-ref", "modelrig-stage-b-chain-verdict", "actions/cache/save", "actions/cache/restore"))
+      and "cache" not in shadow_job and "cache" not in asking_job and "mint" not in caller.lower(),
+      "D15.1: nothing is minted, stored or looked up in the calling workflow: there is no record")
+check("actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" in workflow, "the Stage B workflow's own cache action keeps its pin")
+
 
 # ADR-SYS-005 D4: every chain process runs in a directory that holds the listed files only.
 materialize_line = '        run: python3 scripts/stage_b_chain.py materialize --dest "$RUNNER_TEMP/modelrig-stage-b-chain" "$EXPECTED_SHA"\n'
@@ -701,11 +843,11 @@ check(workflow.index(materialize_line) < workflow.index("Run Stage-B admission c
 check(workflow.count("          EXPECTED_SHA: ${{ inputs.head_sha }}\n") >= 4, "the materialized commit is the qualified head")
 
 # --- 9. the shadow job states its outcome where it can be counted ---------------------
-shadow_step = shadow_job.split("      - name: Shadow comparison\n", 1)[1].split("      - name: Mint a chain verdict\n", 1)[0]
+shadow_step = shadow_job.split("      - name: Shadow comparison\n", 1)[1]
 notice_call = '          python3 scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true\n'
 check(shadow_step.count("shadow-notice") == 1 and notice_call in shadow_step and caller.count("shadow-notice") == 1
-      and shadow_step.index('echo "lookup=$lookup" >> "$GITHUB_OUTPUT"') < shadow_step.index("shadow-notice") < shadow_step.index('if [ "$status" = "3" ]; then'),
-      "the shadow step writes one notice, after its output and before the warning, and a notice that cannot be written does not end the step")
+      and shadow_step.index('python3 scripts/stage_b_authority.py shadow --lookup "$LOOKUP" --rule "$RULE" --actual "$ACTUAL"') < shadow_step.index("shadow-notice") < shadow_step.index('if [ "$status" = "3" ]; then'),
+      "the shadow step writes one notice, after the comparison and before the warning, and a notice that cannot be written does not end the step")
 check(chain.SHADOW_NOTICE_TITLE == "stage-b-chain-shadow" and chain.SHADOW_OUTCOMES == ("agree", "disagree", "would-miss", "not-comparable")
       and chain.SHADOW_LOOKUPS == ("reusable", "not-reusable", "none", "unreadable"), "the notice's title and words are pinned")
 

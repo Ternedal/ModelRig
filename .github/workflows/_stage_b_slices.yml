@@ -57,6 +57,15 @@ jobs:
         with:
           python-version: "3.12"
 
+      # ADR-SYS-005 D15.6: each of the nine chain jobs says itself which
+      # environment it ran in, as one notice on its own check run. The
+      # run-history authority (scripts/stage_b_authority.py) reads it there. A
+      # green chain whose nine jobs did not each say it once, and all the same,
+      # stands in for nothing.
+      - name: Report the environment of this job
+        shell: bash
+        run: echo "::notice title=stage-b-environment::${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+
       - name: Restore exact-head Stage-B shared cache
         id: stage_b_shared_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -196,6 +205,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
+      # ADR-SYS-005 D15.6, as in the admission job: one notice, on this shard's own check run.
+      - name: Report the environment of this job
+        shell: bash
+        run: echo "::notice title=stage-b-environment::${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
 
       - name: Download exact-head Stage-B cache
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

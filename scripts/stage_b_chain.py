@@ -30,6 +30,14 @@ reused for another commit.
   shadow period can be counted from the check runs
   (``scripts/stage_b_shadow_report.py``) instead of from job logs.
 
+Since ADR-SYS-005 section 15 was wired in (D15.16), no workflow mints, stores
+or looks up a verdict: the answer is read from GitHub's own run history at the
+moment of the decision (``scripts/stage_b_authority.py``), and the shadow job
+makes its report with that tool's ``shadow``. Of the commands here the
+workflows use ``fingerprint``, ``materialize`` and ``shadow-notice``.
+``verdict-create``, ``verdict-verify`` and ``shadow`` are what the record
+mechanism was; nothing calls them, and they are to be taken out by themselves.
+
 Usage::
 
     python scripts/stage_b_chain.py fingerprint [<sha>]

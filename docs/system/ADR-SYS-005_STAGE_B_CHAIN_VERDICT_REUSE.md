@@ -5,6 +5,7 @@
 **Rev. 11, 31-12-2026: review 6573711101 (NO ACCEPT på rev. 10, fire fund).** Afsnit 15 er skrevet om: et ja kræver nu en hel og afklaret historik (D15.8 til D15.13). Reviewet fastholdt selve flytningen af autoriteten.
 **Rev. 12, 31-12-2026: review 6574597588 (NO ACCEPT på rev. 11, fire smallere fund; P2-C og de to noter lukket).** Afsnit 15 læser nu historikken efter commit og ikke efter tidsrum (D15.9), et trin, der har vist rødt eller blev afbrudt, tæller med det samme (D15.3), formen på et svar holdes af både den, der laver det, og den, der læser det (D15.7), og tilstande, reglerne ikke kender, er ulæselige (D15.14).
 **Rev. 13, 31-12-2026: review 6577070441 (NO ACCEPT på rev. 12, to afgrænsede restfund; de fire tidligere fund lukket eller næsten lukket).** De to veje til en kørsel holdes nu til én kontrakt, begge veje og på hvert felt, en beslutning hviler på (D15.9), og kædejobbenes tider har én regel (D15.15). `main`s linje er skrevet ned som det, den er: historikken, som den står nu, ikke en log over, hvor `main` har peget (D15.9, afgrænsning).
+**Rev. 14, 31-12-2026: review 6578368502 (NO ACCEPT på rev. 13, to snævre restfund).** En afsluttet kørsels sidste ændring er nu en del af det, hver sammenligning af to svar holder kørslen op mod (D15.9, D15.11), og tidsreglen dækker hvert tidspunkt, et job viser (D15.15). Betingelserne for en senere aktivering er skrevet ned (trin 2).
 **Serie:** femte dokument i SYS-serien (efter ADR-SYS-001 til 004).
 **Stopreglen (A4-005):** dokumentet lander først, kontrakttestene i afsnit 5 skrives røde derefter. Intet i afsnit 6 må lande før V1-manifestet er samlet og bestået.
 **Målt på:** `main` @ `657f6f53ac1c5b3c0a704f7ac07c4acff304600e`, CI-kørsler 22/11–22/12, og en efterprøvning 23/12 (afsnit 9). Implementeringen i afsnit 10 er verificeret på `main` @ `c9c3eaa740e28a4fe42a2775cbc088defb2b4675` og siden rebaset uden konflikt til `123d5ba543d571c9dc8e2aeae80218347f04b4fa`.
@@ -291,7 +292,7 @@ Hører til trin 1 og 2 og ligger som fjerde commit på grenen `prep/stage-b-chai
 - En gren fra før notitsen skriver ingen notits. Dens kørsler tælles som "uden udsagn" og hverken for eller imod. Et skyggejob, hvis trin fejlede før notitsen, giver heller intet udsagn.
 - Optællingen bruger omkring 100 læsninger pr. døgn og tager halvandet minut pr. døgn i perioden. GitHub afkorter en filtreret liste ved 1000 kørsler; værktøjet læser derfor ét døgn ad gangen og nægter at svare, hvis et døgn når grænsen.
 
-## 15. Autoritet fra kørselshistorikken, 31/12 (rev. 13)
+## 15. Autoritet fra kørselshistorikken, 31/12 (rev. 14)
 
 ### Hvorfor
 
@@ -302,6 +303,8 @@ Review 6573711101 fastholdt flytningen af autoriteten og gav første udgave af v
 Review 6574597588 lukkede P2-C og de to noter og gav rev. 11 NO ACCEPT med fire smallere fund: horisonten hvilede på en antagelse om, hvor længe et forsøg kan vare (P2-A.1); et shard-trin, der allerede havde vist rødt, kunne stå som uafsluttet (P2-B.1); `accept` holdt ikke hele svarets form, og vinduet kunne sættes bredere end aftalt (P2-D.1); og en tilstand, reglerne ikke kendte, kunne blive læst som "intet bevis" (P2-D.2).
 
 Review 6577070441 lukkede P2-B.1 og P2-D.1, lukkede P2-A.1 for den nye læsning efter commit og gav rev. 12 NO ACCEPT på indholdet med to afgrænsede restfund: de to veje til en kørsel var ikke afstemt på alt det, en beslutning hviler på (P2-A.2), og tiderne for job og trin havde ingen samlet regel (P2-D.2a). Det bad desuden om, at linjens afgrænsning skrives ned før koblingen.
+
+Review 6578368502 fandt de 13 felter, den symmetriske afstemning, enkeltopslaget og genlæsningen på plads og gav rev. 13 NO ACCEPT med to snævre restfund: en afsluttet kørsels sidste ændring, som er øvre grænse for dens jobs sluttider, blev ikke afstemt mellem læsevejene (P2-A.2), og tidsreglen dækkede ikke hvert tidspunkt, et job viser (P2-D.2a).
 
 ### Beslutning (afløser D5, D6 og mekanikken i D10)
 
@@ -363,11 +366,13 @@ Et rødt tæller fra dem alle, så længe kørslen er dette repositorys egen. De
    - en liste må kun rumme det, der blev bedt om: en kørsel af et andet workflow, fra før de seneste dage eller på en anden gren gør svaret ulæseligt;
    - en kørsel, der nævner `main`, skal være for en commit på linjen;
    - **en kørsel, begge lister kan vise, skal stå i begge**, uanset hvilken af dem der mangler den. Begge kan vise en kørsel for en commit med samme input, når den er lavet inden for de seneste dage og står på den gren, workflowets liste er efter;
-   - **begge lister skal sige det samme om den** i hvert af de felter, en beslutning hviler på: nummer, forsøg, tilstand, konklusion, hvad der startede den, gren, commit, hvis den er, workflow og workflowets id, om den kalder kæden, og hvornår den blev lavet og startet.
+   - **begge lister skal sige det samme om den** i hvert af de felter, en beslutning hviler på: nummer, forsøg, tilstand, konklusion, hvad der startede den, gren, commit, hvis den er, workflow og workflowets id, om den kalder kæden, og hvornår den blev lavet og startet. **Er kørslen slut, hører tidspunktet for dens sidste ændring med**: det er øvre grænse for dens jobs sluttider (D15.15) og dermed en del af grundlaget. En kørsel, der er i gang, ændrer sig hele tiden og holdes til resten; den er under alle omstændigheder et åbent forsøg og et nej (D15.10).
 
-   - **en kørsel, kun commit'ens liste kan vise** (lavet før de seneste dage, eller på en anden gren end den, workflowets liste er efter), kræves ikke af en liste, der ikke kan vise den. Den læses i stedet én gang til for sig selv (ét kald pr. kørsel), og dens egen post skal sige det samme i de samme felter. En gammel kørsel, der blev startet igen for et øjeblik siden, bliver set, uanset hvilket af de to svar der er bagud.
+   - **en kørsel, kun commit'ens liste kan vise** (lavet før de seneste dage, eller på en anden gren end den, workflowets liste er efter), kræves ikke af en liste, der ikke kan vise den. Den læses i stedet én gang til for sig selv (ét kald pr. kørsel), og dens egen post skal sige det samme efter samme regel. En gammel kørsel, der blev startet igen for et øjeblik siden, bliver set, uanset hvilket af de to svar der er bagud.
 
-   Intet, en beslutning hviler på, kommer altså fra én liste alene. Er to svar uenige om noget af ovenstående, er svaret `incomplete`, uanset hvem af dem der har ret.
+   Der er én regel for, om to svar om samme kørsel er enige (`_differ`), og den bruges alle tre steder: mellem de to lister, mellem en liste og kørslens egen post, og mellem første og sidste læsning (D15.11). Hvert svar om en kørsel holdes desuden, hvor det læses og uanset hvilken vej det kom, til formen og rækkefølgen af kørslens egne tider og til, at ingen af dem ligger efter nu.
+
+   Intet, en beslutning hviler på, kommer altså fra ét svar alene. Er to svar uenige om noget af ovenstående, er svaret `incomplete`, uanset hvem af dem der har ret.
 5. **Jobbene i hvert forsøg** læses på samme måde. En kørsel, der siger `success` i første forsøg og ikke er en, der må træde i stedet, bliver ikke åbnet: den kan ikke være grøn og er ikke rød. Det hviler på, at ingen del af kæden kan fejle uden at fælde sin kørsel (testen holder det op mod workflow-filen), og hver kørsel, der bliver åbnet, holdes op mod det: siger kørslen `success`, mens et kædejob er rødt, er svaret ulæseligt.
 
 Én beslutning må højst bruge 400 kald. Går noget af dette ikke op, sluttes der intet af den del, der kom. En læsning koster omtrent ét kald pr. commit med samme input, ét pr. kørsel, der åbnes, og ét pr. kørsel, kun commit'ens liste kan vise; et ja læser to gange. Har `main` haft samme input i flere end omkring 120 commits (hver med sin egen kørsel på `main`), rækker budgettet ikke til et ja, og svaret er nej.
@@ -380,9 +385,9 @@ Et rødt tæller fra dem alle, så længe kørslen er dette repositorys egen. De
 
 **D15.10. Uafsluttede forsøg (Q19).** Et forsøg for samme input, der ikke er afsluttet, giver nej: `pending`. Svaret nævner det grønne, der ellers ville stå, og de åbne forsøg. Det er den forsigtige indstilling, og det er den, der er bygget, indtil Anders siger andet. Den har en målt pris: i tilbageblikket nedenfor ville 7 PR-beslutninger have fået ja; med denne indstilling får 3 af dem nej, fordi `main`s seneste push stadig kørte, og alle tre af de kørsler endte grønne. Den har også en følge: en kørsel for samme input, der aldrig starter, holder genbruget lukket, indtil nogen annullerer den, eller input ændrer sig; svaret nævner den.
 
-Den anden indstilling er bygget og prøvet, men slået fra (`OPEN_ATTEMPTS_BLOCK`): et åbent forsøg nævnes, det afsluttede grønne står, og hvert åbent forsøg ses efter en gang til i slutningen. Den kan kun slås til med Anders' udtrykkelige accept af restrisikoen: at et forsøg, der er åbent nu, senere bliver rødt. Gentjekket ved landing ser det kun, hvis det er sket inden da.
+Den anden indstilling er bygget og prøvet, men slået fra (`OPEN_ATTEMPTS_BLOCK`): et åbent forsøg nævnes, det afsluttede grønne står, og hvert åbent forsøg ses efter en gang til i slutningen. Den kan kun slås til med Anders' udtrykkelige accept af restrisikoen: at et forsøg, der er åbent nu, senere bliver rødt. Før det sker, skal reglen for kørsler i gang ses efter særskilt: i dag holdes en kørsel i gang ikke til sin sidste ændring, og det er forsvarligt, netop fordi et åbent forsøg er et nej. Gentjekket ved landing ser det kun, hvis det er sket inden da.
 
-**D15.11. Intet må flytte sig imens.** Når alt andet siger ja, læses `main`s ref og alle lister en gang til, afstemt mod hinanden på samme måde (D15.9). Hver kørsel holdes op mod hvert af de felter, en beslutning hviler på, og en kørsel, der er slut, desuden mod tidspunktet for sin sidste ændring (en kørsel, der er i gang, ændrer sig hele tiden og holdes til resten). Er `main` flyttet, er en kørsel kommet til eller forsvundet, eller siger en kørsel noget andet end første gang, er svaret `unsettled`. GitHub giver ikke ét samlet øjebliksbillede; to ens læsninger er det nærmeste.
+**D15.11. Intet må flytte sig imens.** Når alt andet siger ja, læses `main`s ref og alle lister en gang til, afstemt mod hinanden på samme måde (D15.9). Hver kørsel holdes op mod sig selv efter samme regel som mellem læsevejene (D15.9 punkt 4): hvert af de felter, en beslutning hviler på, og for en kørsel, der er slut, tidspunktet for dens sidste ændring. Er `main` flyttet, er en kørsel kommet til eller forsvundet, eller siger en kørsel noget andet end første gang, er svaret `unsettled`. GitHub giver ikke ét samlet øjebliksbillede; to ens læsninger er det nærmeste.
 
 **D15.12. Svaret har en alder.** Svaret bærer tidspunktet, læsningen begyndte. Det er godt i ti minutter. Den, der lander på et genbrug, spørger igen og lander inden for det vindue (trin 3; P2.5).
 
@@ -390,21 +395,28 @@ Den anden indstilling er bygget og prøvet, men slået fra (`OPEN_ATTEMPTS_BLOCK
 
 **D15.14. Tilstande, reglerne ikke kender, er ulæselige.** Status og konklusion for kørsler, job og trin skal være en af de værdier, GitHub oplyser; alt andet er ulæseligt. Det samme er svar, der modsiger sig selv: afsluttet uden konklusion, konklusion uden at være afsluttet, et kædejob, der siger `success`, mens dets eget trin er rødt, mangler eller står som kørende, et trin, der står to gange, et kædejob, der sluttede på en måde, reglerne ikke har et svar på (`neutral`, `stale`, `action_required`), og et job uden sin trinliste. Ét sted giver reglen efter for virkeligheden: et job, der er slut, kan stadig vise et trin som kørende (D15.3), og det er derfor ikke en modsigelse, men et afbrudt trin.
 
-**D15.15. Tiderne: én regel for et kædejob.** Et forsøgs tidsrum (D15.4) kommer af kædejobbenes egne tider, og et job, hvis tider bryder reglen, gør svaret ulæseligt; det bliver hverken brugt eller læst som "intet bevis":
+**D15.15. Tiderne: én regel for et kædejob.** Et forsøgs tidsrum (D15.4) kommer af kædejobbenes egne tider, og et job, hvis tider bryder reglen, gør svaret ulæseligt; det bliver hverken brugt eller læst som "intet bevis". Reglen gælder hvert tidspunkt, et job viser: hvornår dets post blev lavet, hvornår det begyndte og sluttede, og hvornår hvert af dets trin begyndte og sluttede. Den holdes, før noget klassificeres:
 
-- Ingen tid på jobbet eller dets trin ligger efter nu (ud over fem minutters urforskel).
-- Et job, der er begyndt eller slut, har en starttid, og intet job begyndte, før dets kørsel blev lavet.
-- Intet job i en kørsel, der er slut, sluttede efter kørslens sidste ændring.
-- Et job, der begyndte sit arbejde (det løb til sin egen ende som grønt, rødt eller timeout, eller det lister et trin, der begyndte), sluttede ikke, før det begyndte, og hvert af dets trin ligger inden for jobbets egen tid. I et første forsøg er dets post lavet, før det begyndte: kun et senere forsøg kan liste et job, et tidligere kørte.
-- Et trin, der er slut, har start og slut i den rækkefølge; et trin, der kører, har start og ingen slut; et trin, der venter, har ingen af delene.
-- En kørsel startede ikke, før den blev lavet, og ændrede sig ikke sidst, før den startede.
+- **Plausibelt.** Ingen af tidspunkterne ligger efter nu (ud over fem minutters urforskel), og ingen af jobbets egne ligger før, dets kørsel blev lavet.
+- **I tråd med tilstanden.** Et job, der venter, lister intet trin, der er begyndt. Et job, der er begyndt eller slut, eller som lister et trin, der er begyndt, har en starttid. Et trin, der er slut, har start og slut i den rækkefølge; et trin, der kører, har start og ingen slut; et trin, der venter, har ingen af delene.
+- **Inden for sin kørsel.** Intet job i en kørsel, der er slut, sluttede efter kørslens sidste ændring, og posten for et job, der begyndte sit arbejde, er ikke lavet efter den.
+- **I orden, for et job, der begyndte sit arbejde** (det løb til sin egen ende som grønt, rødt eller timeout, eller det lister et trin, der begyndte): det sluttede ikke, før det begyndte, og hvert tidspunkt for hvert trin, start som slut, ligger inden for jobbets egen tid. I et første forsøg er dets post lavet, før det begyndte.
+- **Hvornår en post blev lavet, bruges kun til plausibilitet.** Et senere forsøg lister de job, det ikke kørte igen, med en post lavet efter, at de sluttede (D15.3); det gør ikke arbejde, der blev udført tidligere, nyt.
+- En kørsel startede ikke, før den blev lavet, ændrede sig ikke sidst, før den startede, og har ikke ændret sig på et tidspunkt, der ikke har været endnu.
 - Et stykke bevis sluttede ikke, før det begyndte.
 
-Det, GitHub ses at gøre med job, der aldrig begyndte, er bevaret: et sprunget-over job og et job, der blev annulleret før sit første trin, har start og slut uden orden (set: starten fra et sekund til tolv minutter efter slutningen). Af sådan et job læses kun det seneste af dets tidspunkter, og dets start er aldrig et forsøgs start.
+Det, GitHub ses at gøre med job, der aldrig begyndte, er bevaret: et sprunget-over job og et job, der blev annulleret før sit første trin, har start og slut uden orden (set: starten fra et sekund til tolv minutter efter slutningen, og op til ti sekunder efter kørslens sidste ændring). Af sådan et job læses kun det seneste af dets tidspunkter, og dets start er aldrig et forsøgs start.
 
-Reglen er holdt op mod 860 rigtige kørsler med 5378 job og 40629 trin (se Efterprøvning): ingen af dem bryder den.
+Reglen er holdt op mod 860 rigtige kørsler med 5378 job og 40629 trin, og mod hvert af jobbene, ikke kun kædens (se Efterprøvning): ingen af dem bryder den.
 
 ### Sådan lukker det fundene
+
+| Fund (6578368502) | Lukning | Test |
+|---|---|---|
+| P2-A.2 (rest), sidste ændring | D15.9 punkt 4 og D15.11: én regel for to svar om samme kørsel (`_differ`), brugt mellem listerne, mod kørslens egen post og ved genlæsningen; en afsluttet kørsels sidste ændring hører med. Hvert svar holdes til form og plausibilitet, hvor det læses (`_run`) | en anden sidste ændring i den ene liste, i den anden og i kørslens egen post (3); en kørsel i gang med en anden sidste ændring er ikke en uenighed; et svar med en sidste ændring, der ikke har været endnu, eller tider i forkert orden, i hver af de tre veje (4); en kørsel, der er væk ved genlæsningen; reglen for sig: hvert af de 13 felter, sidste ændring for afsluttede, ikke for kørsler i gang |
+| P2-D.2a (rest), hvert tidspunkt | D15.15: reglen dækker postens tidspunkt, jobbets start og slut og hvert trins start og slut, før noget klassificeres | 46 observationer, der modsiger sig selv, hver ulæselig (42 af job og trin, 3 af kørsler, 1 af bevis); nye blandt dem: en post lavet i fremtiden, før kørslen eller efter kørslens sidste ændring; et job, der venter og lister et begyndt trin (med og uden starttid); et trin, der begyndte efter, eller sluttede før, sit jobs egen tid, også et trin, der stadig står som kørende; det observerede bevaret: sprungne-over job med post og start efter kørslens sidste ændring, et ventende job uden start, en delvis genkørsel |
+| Note: Q24 er en forudsætning, ikke opfyldt | Betingelserne for aktivering står under trin 2 nedenfor | |
+| Note: reglen for kørsler i gang, hvis den anden Q19-indstilling skal bruges | D15.10 | |
 
 | Fund (6577070441) | Lukning | Test |
 |---|---|---|
@@ -443,19 +455,22 @@ Reglen er holdt op mod 860 rigtige kørsler med 5378 job og 40629 trin (se Efter
 **Ikke bygget endnu (næste PR'er, i denne rækkefølge):**
 
 1. De ni job melder miljø; admission-jobbet henter `main`s hele historik som git-objekter (commits og træer, ingen filindhold), spørger værktøjet, før kode fra den bedømte commit har kørt, og melder svaret; skyggejobbet sammenligner svaret med kørslens udfald. Udstedelse, lagring og opslag af poster tages ud. Workflowet skal kunne læse Actions og checks (`actions: read`, `checks: read`). Hvis Anders vælger det (Q24): jobbet spørger også GitHubs aktivitetslog, om `main` er skrevet om eller slettet, siden inputlisten kom til. Afgør stadig intet.
-2. Genbrug bag kontakten (afløser #2761), kun gennem `accept` på et svar fra samme job, med landingsværktøjets egen friske forespørgsel inden for vinduet (P2.5), gate 1's krav om, at admission kørte i den dømte kørsel, og frisk admission for den dispatchede release-kørsel (P2.1).
+2. Genbrug bag kontakten (afløser #2761), kun gennem `accept` på et svar fra samme job, med landingsværktøjets egen friske forespørgsel inden for vinduet (P2.5), gate 1's krav om, at admission kørte i den dømte kørsel, og frisk admission for den dispatchede release-kørsel (P2.1). **Før genbrug slås til** (review 6578368502): reglen for `main` fremover og grenbeskyttelsen er verificeret; aktivitetsloggen læses hel og giver nej, når historikken mangler eller er usikker; risikoen ved slettede kørsler har en ejer; og skygge og kobling holdes adskilt fra det, der giver lov.
 3. Release-buildet (afløser #2763).
 
 ### Efterprøvning
 
 **Verificeret mod GitHub, 31/12:**
 
-- **En rigtig beslutning** kl. 19:35 for `main`s eget input, med denne sessions token, fra en klon med `main`s hele historik: 2113 commits på `main`s linje, 7 af dem med samme input, 21 kørsler for dem, 7 forsøg åbnet og 14 kørsler sprunget over (de siger `success` og må ikke træde i stedet). De to lister var enige om hver kørsel i hvert felt, og de syv grønne kæders tider holdt reglen. Svaret var `environment`: den nyeste grønne (kørsel 52988607279, slut 19:10) meldte intet miljø. 18 sekunder, 22 kald. Et ja for samme input ville koste omkring 50 kald: de 22, otte check runs mere med notitser (16) og den anden læsning (12). Det tal er udledt, ikke målt.
-- **Reglerne for form og tid holdt op mod alt, der kunne hentes** (31/12 kl. 18:54 til 19:08): 860 kørsler af de fire workflows (alle, der ikke sluttede grønt eller blev startet igen, og de 60 nyeste grønne) med 5378 job og 40629 trin. Hver kørsel, hvert job og hvert trin passerer grænsen, og **intet job bryder tidsreglen (D15.15)**. Det, der blev set, og som reglen er skrevet efter:
+- **To rigtige beslutninger** med denne sessions token, fra en klon med `main`s hele historik (2114 commits på linjen). For det input, `main` havde indtil kl. 20:47 (kl. 21:22): 7 commits med samme input, 21 kørsler, de to lister enige om hver kørsel, 7 forsøg åbnet og de syv grønne kæders tider inden for reglen, 14 kørsler sprunget over. Svaret var `environment`: den nyeste grønne (kørsel 52988607279) meldte intet miljø. 22 kald. For `main`s nye spids (kl. 21:20): `none`, med `main`s egen kørsel, der stadig var i gang, nævnt som åbent forsøg; 7 kald. Et ja for det første input ville koste omkring 50 kald: de 22, otte check runs mere med notitser (16) og den anden læsning (12). Det tal er udledt, ikke målt.
+- **Reglerne for form og tid holdt op mod alt, der kunne hentes** (hentet 31/12 kl. 18:54 til 19:08; holdt op mod reglen i rev. 14 kl. 21:17): 860 kørsler af de fire workflows (alle, der ikke sluttede grønt eller blev startet igen, og de 60 nyeste grønne) med 5378 job og 40629 trin. Hver kørsel, hvert job og hvert trin passerer grænsen, og **intet job, kædens eller andre, bryder tidsreglen (D15.15)**. Det, der blev set, og som reglen er skrevet efter:
   - sprungne-over job: 855 af 1538 har start efter slut (op til 743 sekunder); ingen af dem har trin;
   - annullerede job: 26 af 680 har start ét sekund efter slut, alle uden trin; ingen annulleret job med trin har det;
   - job, der løb til sin egen ende (2728 grønne, 429 røde): ingen sluttede, før de begyndte; ingen begyndte, før kørslen blev lavet; ingen sluttede efter en afsluttet kørsels sidste ændring; hvert trin ligger inden for sit job;
   - 76 job i senere forsøg er kopier fra et tidligere (post lavet efter, at jobbet sluttede); ingen i et første forsøg;
+  - ingen jobpost er lavet før sin kørsel (5378 af 5378), og intet job sluttede før den; 286 sprungne-over job har post og start op til ti sekunder efter kørslens sidste ændring, ingen job, der begyndte, har det;
+  - hvert af de 81254 trin-tidspunkter, start som slut, ligger inden for sit jobs egen tid;
+  - ingen job i udsnittet ventede (alle var i gang eller slut), så reglen for ventende job er ikke set mod rigtige data;
   - 5 shards i fire kørsler fejlede uden at liste et trin (to af dem på `main`: 17/12 og 22/12);
   - de eneste afvisninger er de kendte: admission-job fra før 29/12, hvis trin hed noget andet.
 - **GitHub siger selv, hvilke kørsler der kalder kæden:** i alle 860 kørsler og i kørslerne for 45 commits spredt over hele `main`s linje står feltet der altid, og kun de kendte workflows kalder kæden.
@@ -464,30 +479,30 @@ Reglen er holdt op mod 860 rigtige kørsler med 5378 job og 40629 trin (se Efter
 - **GitHubs grænser holder ikke som antagelse:** kørsler står som `queued` uden job siden 15/9 (blandt andre 34952510817) og 7/12 (47899496892 på `main`), langt ud over de 35 dage, GitHub oplyser.
 - **Et job, der er slut, kan vise et trin som kørende:** job `exact-head-core` i kørsel 52540083473 (29/12) er `cancelled`, og trinnet, det blev annulleret under, står stadig som `in_progress`. Optagelsen ligger i testen.
 - **Et rødt shard og en annulleret kørsel**, som GitHub lister dem (kørsel 44305462572 og 43186954411), ligger i testen og læses som rødt.
-- **Tilbageblik over alle fulde Stage B-kørsler siden 27/12** (miljøet ikke bedømt), med reglerne i rev. 13: 24 kunne sammenlignes, 13 af dem PR-beslutninger. Med åbne forsøg som nej (D15.10): **4 PR'er ville have fået ja, og alle 4 endte grønne; 0 uenige**; 3 nej, fordi en kørsel på `main` stadig var i gang; 6 nej, fordi `main` ikke havde en færdig kørsel for det input. Med den anden indstilling: 7 ja, alle 7 grønne, 0 uenige. Reglerne for lister og tider gav ingen nye afvisninger: de 19 kørsler, der ikke kan læses, er dem fra før 29/12 med de gamle trin-navne.
-- **To læsninger af den rigtige historik med 20 sekunder imellem** (kl. 19:29): 21 kørsler for 7 commits; alle 21 er kørsler, begge lister kan vise, og de to lister var enige om hver af dem; anden læsning sagde det samme om hver kørsel i hvert felt og i tidspunktet for sidste ændring.
-- **Hver af de 21 kørsler læst for sig selv** (med de seneste dage sat til at begynde nu, så ingen liste efter workflow kan vise dem): hver siger om sig selv det, dens commits liste siger. 21 kald.
+- **Tilbageblik over alle fulde Stage B-kørsler siden 27/12** (miljøet ikke bedømt), med reglerne i rev. 14: 25 kunne sammenlignes, 14 af dem PR-beslutninger. Med åbne forsøg som nej (D15.10): **4 PR'er ville have fået ja, og alle 4 endte grønne; 0 uenige**; 3 nej, fordi en kørsel på `main` stadig var i gang; 7 nej, fordi `main` ikke havde en færdig kørsel for det input. Med den anden indstilling: 7 ja, alle 7 grønne, 0 uenige. Reglerne gav ingen nye afvisninger: de 19 kørsler, der ikke kan læses, er dem fra før 29/12 med de gamle trin-navne.
+- **De tre veje til en kørsel er enige, også om sidste ændring** (kl. 21:18): for de 21 afsluttede kørsler på de 7 commits sagde listen efter commit, listen efter workflow og kørslens egen post det samme i alle 13 felter og om tidspunktet for sidste ændring, og en læsning 15 sekunder senere sagde det samme. For `main`s nye spids det samme for dens 3 kørsler (2 afsluttede, 1 i gang).
 - **GitHub har stadig job og trin for gamle kørsler:** kørsler fra 16/11 lister 10 job med trin, og røde kørsler fra 17/11 og 18/11 viser stadig, hvilket shard der var rødt.
 - **Release-kørsler** hedder det, D15.8 siger, og bliver startet igen: to af de fem seneste er i andet forsøg.
 
-**Prøvet i Actions med workflowets eget token:** kørsel 53018782646 på grenen `probe/stage-b-authority-contract` (commit `9958082241451239879b179a2f464ef8e22c07ef`, med samme værktøjsfil som denne PR: blob `f8e3f4af5d67033f44d610015212733ae38b2f99`). Grenen er ikke en PR og skal ikke landes. Jobbet var tjekket ud, som et job bliver det (kun sin egen commit, klonen skåret dér), og hentede så `main`s hele historik uden filindhold. Med `contents: read`, `actions: read` og `checks: read`:
+**Prøvet i Actions med workflowets eget token:** kørsel 53034636509 på grenen `probe/stage-b-authority-contract` (commit `adb67bdf317aa210a9295737ac9c7e20501e7571`, med samme værktøjsfil som denne PR: blob `753e75307e8604123d87c4883db2123ad04f04ad`). Grenen er ikke en PR og skal ikke landes. Jobbet var tjekket ud, som et job bliver det (kun sin egen commit, klonen skåret dér), og hentede så `main`s hele historik uden filindhold. Med `contents: read`, `actions: read` og `checks: read`:
 
-- **Historikken:** 1,3 sekunder, 22 MB på disken, 5623 commits, 2113 af dem på `main`s linje, tilbage til repositoryets første commit. Linjens spids var den commit, GitHub sagde, `main` stod på.
+- **Historikken:** 2,0 sekunder, 21 MB på disken, 5638 commits, 2114 af dem på `main`s linje, tilbage til repositoryets første commit. Linjens spids var den commit, GitHub sagde, `main` stod på.
 - **Notitsen:** jobbets egen notits kom tilbage bundet til jobbets check run: netop én (`ubuntu26-py3.14.4`), ved siden af en anden annotation, uden ventetid.
 - **En beslutning for prøvens egen commit** (input, `main` aldrig har haft): `none`, 5 kald, 8 sekunder.
-- **En beslutning for `main`s eget input:** `environment` efter at 7 forsøg, sammenligningen med `main`, et check run og dets notitser var læst for den grønne kørsel 52988607279; 22 kald, 17 sekunder. Det samme med den anden indstilling for åbne forsøg.
-- **De to lister:** 21 kørsler for 7 commits; alle 21 står i begge lister, og de siger det samme om hver i alle 13 felter.
-- **To læsninger med ti sekunder imellem** sagde det samme om hver kørsel, i hvert felt og i tidspunktet for sidste ændring.
-- **Tidsreglen:** alle 63 kædejob i de 21 kørsler holder den.
-- `accept` afviste begge svar. Intet træ og ingen blob blev hentet hos GitHub.
-- **Tokenets ramme** var 5000 kald i timen. Prøven brugte 105.
+- **En beslutning for `main`s spids** (nyt input siden kl. 20:47): `none`, med `main`s egen kørsel i gang nævnt som åbent forsøg; 7 kald, 9 sekunder.
+- **En beslutning for det input, `main` havde før:** `environment` efter at 7 forsøg, sammenligningen med `main`, et check run og dets notitser var læst for den grønne kørsel 52988607279; 22 kald, 20 sekunder. Det samme med den anden indstilling for åbne forsøg.
+- **De tre veje til en kørsel:** for begge input var listen efter commit og listen efter workflow enige om hver kørsel (21 og 3), i alle 13 felter og, for de afsluttede (21 og 2), om sidste ændring; hver kørsel læst for sig selv sagde det samme efter samme regel; og en læsning ti sekunder senere sagde det samme.
+- **Tidsreglen:** alle 72 kædejob i de 24 kørsler holder den (63 afsluttede og 9 i en kørsel i gang).
+- `accept` afviste alle fire svar. Intet træ og ingen blob blev hentet hos GitHub.
+- **Tokenets ramme** var 5000 kald i timen. Prøven brugte 174.
 - Et trin, der kører i et job, der kører, står som `in_progress` med start og uden slut (jobbets eget trin, læst imens).
 
-**Verificeret lokalt:** `tests/workflow_stage_b_authority.py`, 452 tjek, mod et rigtigt git-repository, testen selv laver (en `main`-linje med en merge, commits med og uden samme input, grene ved siden af, kloner skåret af, med grafts og uden et træ). 248 håndlavede mutationer af værktøjet og af den fælles udvælgelse; alle fanges. Første gennemløb i denne runde fangede 245; de tre overlevere blev hver fanget af en anden regel end den, mutationen fjernede, og har nu hver sin test. De to eksisterende kædetests består (129 og 400), og repositoryets gates er grønne. Hele suiten på 195 workflow-tests er kørt på grenen med `main` flettet ind: 189 grønne; de 6 røde er de samme, der er røde på urørt `main` i dette miljø.
+**Verificeret lokalt:** `tests/workflow_stage_b_authority.py`, 478 tjek, mod et rigtigt git-repository, testen selv laver (en `main`-linje med en merge, commits med og uden samme input, grene ved siden af, kloner skåret af, med grafts og uden et træ). 262 håndlavede mutationer af værktøjet og af den fælles udvælgelse; alle fanges. Første gennemløb i denne runde fangede 261; den ene overlever (en kørsel i gang som grænse for, hvornår en post blev lavet) blev fanget af en anden regel i de samme tests og har nu sin egen. De to eksisterende kædetests består (129 og 400), og repositoryets gates er grønne. Hele suiten på 195 workflow-tests er kørt på grenen med `main` flettet ind: 189 grønne; de 6 røde er de samme, der er røde på urørt `main` i dette miljø.
 
 **Ikke verificeret:**
 
-- **Et ja er aldrig givet mod rigtige data.** De ni kædejob melder ikke miljø endnu, så hver rigtig beslutning ender i `environment` eller tidligere. Vejen til et ja er kun gået i testen.
+- **Et ja er aldrig givet mod rigtige data.** De ni kædejob melder ikke miljø endnu, så hver rigtig beslutning ender i `environment` eller tidligere. Vejen til et ja, og dermed genlæsningen inde i en beslutning, er kun gået i testen; de rigtige læsninger ovenfor er lavet uden for en beslutning.
+- **Et job, der venter, er ikke set med sine felter** (udsnittet havde ingen). Reglen for det er sat af, hvad tilstanden betyder.
 - **Hvordan GitHub melder et job, der løber ind i sin tidsgrænse.** Repositoryet har ingen sådan kørsel. Reglen tager begge muligheder: `timed_out` er rødt, og et trin, der blev afbrudt, er rødt.
 - **At `main` ikke bliver skrevet om fremover** (D15.9, afgrænsning). Værktøjet ser det ikke, og grenbeskyttelsen kan ikke læses med denne sessions token.
 - **En kørsel, nogen sletter, er væk.** Dens røde tæller ikke mere. Det kræver skriveadgang til repositoryet.
