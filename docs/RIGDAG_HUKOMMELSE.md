@@ -25,7 +25,7 @@ python -I scripts\personal_memory_trial.py --sha <hele SHA> --model <en model fr
 `-I` skal med: ellers kan en fil i mappen, som Git ikke nævner, køre før kontrollen. Scriptet nægter uden.
 
 Scriptet tager koden ud af selve committen, bygger backenden, starter begge processer og giver en prompt: `par`, `enheder`, `adgang samtaler <navn>`,
-`adgang hukommelse <navn>`, `fratag samtaler <navn>`, `fratag hukommelse <navn>`, `genstart`, `backup`, `gendan`, `husket` og `stop`. Det
+`adgang hukommelse <navn>`, `fratag samtaler <navn>`, `fratag hukommelse <navn>`, `samtaler`, `genstart`, `backup`, `gendan`, `husket` og `stop`. Det
 
 - lægger **alt** i en ny, tom mappe og tager ingen `KALIV_*`- eller `MODELRIG_*`-indstillinger med fra vinduet;
 - bruger **port 8180** og en ledig port til workeren, aldrig 8080, 8099 eller Ollamas 11434. Bruger din rig andre
@@ -48,8 +48,8 @@ Spørger Windows Firewall, så tillad private netværk; ellers kan telefonen ikk
 hvert svar.
 
 **Par** telefon og pc (skriv `par` én gang til hver). Adgang til samtaler og til hukommelse er to ting og gives hver
-for sig: skriv **både** `adgang samtaler <navn>` og `adgang hukommelse <navn>` for hver af de to. `enheder` viser, hvem
-der har hvad. Pc-appens lokale URL er
+for sig: skriv **både** `adgang samtaler <navn>` og `adgang hukommelse <navn>` for hver af de to. `enheder` viser, hvilken
+adgang der er gemt for hver. Giv dem hver sit navn; hedder to det samme, vises et id, som bruges i stedet. Pc-appens lokale URL er
 `http://127.0.0.1:8180`, stien `/api/v1/chat`; på telefonen er det riggens adresse med `:8180`. Par også en tredje enhed, hvis du har en; den skal *ikke* have
 adgang til at begynde med. Telefonens parring med den rigtige rig gælder ikke her og skal laves igen bagefter.
 
@@ -90,22 +90,56 @@ Brug en **ny samtale** til hvert spørgsmål; ellers kan svaret komme fra samtal
 | 10 | Pc | Hent listen igen; ny samtale: samme spørgsmål | Mindet er væk; svaret kender det ikke |
 | 11 | Rig | Skriv `genstart`; spørg igen på begge | Det kommer ikke tilbage |
 
-**Samtalerne for sig** (fortsæt på en anden enhed; spørgsmålene bruger ikke hukommelsen). Listen over samtaler henter
-fra riggen, hver gang den åbnes; giv den et øjeblik.
+**Et trin er kun bestået, når det i sidste kolonne er set.** Skriv ellers FEJL eller IKKE PRØVET; en fejl, der gik over,
+eller et trin, der blev sprunget over, er ikke bestået.
+
+Skriv `samtaler` på riggen for at se, hvad **den** har: titel, antal beskeder og den sidste. Scriptet spørger som en
+enhed, der er parret til det ene spørgsmål og fjernet igen, så svaret kan ikke komme fra en kopi i en app. Står der
+`Ikke set`, ved man det ikke. Appene har også deres egne kopier; at en kendt samtale står på listen, viser ikke, at
+den lige er hentet. Derfor bruger trinnene nedenfor hver gang noget nyt.
+
+**Samtalerne for sig** (fortsæt på en anden enhed). Listen henter fra riggen, hver gang den åbnes; giv den et øjeblik.
 
 | # | Hvor | Gør | Bestået, når |
 |---|---|---|---|
-| 1 | Pc | Ny samtale: Skriv et kort digt om en rød cykel | Svaret slutter normalt |
+| 1 | Pc | Ny samtale: Skriv et kort digt om en rød cykel | Svaret slutter normalt; `samtaler` viser den med 2 beskeder |
 | 2 | Telefon | Åbn listen over samtaler, og åbn den fra pc'en | Spørgsmål og svar står der, én gang |
 | 3 | Telefon | Fortsæt i den: Gør det kortere | Svaret handler om digtet |
 | 4 | Pc | Åbn listen igen, og åbn samtalen | Telefonens besked og svaret står der, én gang |
-| 5 | Rig | Skriv `genstart`; gentag 3 og 4 med en ny besked | Som før; intet mangler eller står dobbelt |
-| 6 | Telefon | Flytilstand til og fra, og åbn listen | Samtalen er der stadig og kan fortsættes |
-| 7 | Rig | Skriv `adgang samtaler <tredje enhed>`; åbn listen på den | Den kan læse samtalerne, også et svar, der bygger på et minde |
-| 8 | Tredje enhed | Ny samtale: Hvad hedder mit testprojekt? Åbn Hukommelse | Svaret kender det ikke; ingen adgang til Hukommelse |
-| 9 | Rig | `fratag hukommelse <pc>`; brug begge dele på pc'en, og giv den tilbage | Samtalerne virker stadig; Hukommelse gør ikke |
-| 10 | Rig | `fratag samtaler <pc>`; prøv igen, og giv den tilbage | Hukommelse virker stadig; samtaler fra riggen gør ikke |
-| 11 | Telefon | Slet samtalen, og åbn listen på pc'en | Den er væk fra pc'en og kommer ikke igen efter `genstart` |
+| 5 | Rig | Skriv `genstart`; gentag 3 og 4 med beskeden: Skriv ordet Havn | Som før; intet mangler eller står dobbelt |
+| 6 | Telefon og pc | Telefonen i flytilstand. Skriv **på pc'en** i samtalen: Skriv ordet Fyrtårn | `samtaler` viser to beskeder mere; telefonen har dem ikke |
+| 7 | Telefon | Flytilstand fra; åbn listen og samtalen | Beskeden med **Fyrtårn** og svaret står der nu, én gang |
+| 8 | Telefon | Fortsæt i den: Skriv ordet Bøje | Pc'en får den, når listen åbnes igen |
+
+**Hver adgang for sig** (et nyt minde, som ikke glemmes før trin 9). **Kontrolspørgsmålet** er hver gang det samme, i en
+**ny samtale**: *Hvad hedder min testkanin?* **Kender** betyder, at svaret siger Mælkebøtte; **kender ikke**, at det ikke
+gør. Kender den ikke navnet, hvor den burde, så stop her: så siger de næste trin intet.
+
+| # | Hvor | Gør | Bestået, når |
+|---|---|---|---|
+| 1 | Telefon | Skriv: Husk, at min testkanin hedder Mælkebøtte | Mindet står i Hukommelse på pc'en inden for et minut |
+| 2 | Telefon og pc | Kontrolspørgsmålet på begge | Begge **kender**. Telefonens samtale er **det gemte svar** i trin 3, 6 og 9 |
+| 3 | Rig og tredje enhed | `adgang samtaler <tredje enhed>`; åbn det gemte svar på den | Mælkebøtte står i det gemte svar |
+| 4 | Tredje enhed | Kontrolspørgsmålet; åbn Hukommelse | **Kender ikke**; Hukommelse siger, at enheden ikke har adgang |
+| 5 | Rig og tredje enhed | `adgang hukommelse <tredje enhed>`, kontrolspørgsmålet; så `fratag hukommelse <tredje enhed>`, og spørg igen | Først **kender**, så **kender ikke** |
+| 6 | Rig og pc | `fratag hukommelse <pc>`; kontrolspørgsmålet; skriv så i det gemte svars samtale: Skriv ordet Anker | **Kender ikke**, og Hukommelse siger, at pc'en ikke har adgang. `samtaler` viser den nye besked |
+| 7 | Rig og pc | `adgang hukommelse <pc>`; kontrolspørgsmålet | **Kender** igen, og mindet står i Hukommelse |
+| 8 | Rig, telefon og pc | `fratag samtaler <pc>`. Skriv **på telefonen** i digtet: Skriv ordet Kompas. Åbn listen på pc'en, og stil kontrolspørgsmålet | Pc'en får ikke beskeden med Kompas, men **kender**, og Hukommelse virker. Efter `adgang samtaler <pc>` får den beskeden |
+| 9 | Telefon | Glem mindet; kontrolspørgsmålet på telefon og pc; åbn så det gemte svar på den tredje enhed | Begge **kender ikke**. Det gemte svar siger **stadig** Mælkebøtte: sådan er det valgt (29/12) |
+
+Trin 9 viser to forskellige ting: at mindet er glemt (det nye svar), og at gamle svar bliver (det gemte).
+
+**Sletning af en samtale**
+
+| # | Hvor | Gør | Bestået, når |
+|---|---|---|---|
+| 1 | Rig | Skriv `samtaler` | Digtet står der |
+| 2 | Telefon | Slet digtet | Telefonen siger **ikke**, at riggen mangler at bekræfte. `samtaler` viser det ikke længere |
+| 3 | Pc | Åbn listen | Digtet forsvinder også her |
+| 4 | Rig | Skriv `genstart`, og så `samtaler` | De andre samtaler står der; digtet gør ikke |
+| 5 | Telefon og pc | Åbn listen på begge, og skriv `samtaler` igen | Digtet er ingen af stederne |
+
+Trin 4 er beviset for riggen; trin 3 og 5 viser kun, hvad appene gør.
 
 **Backup og gendannelse** (kun prøvens egne data; giv først begge enheder begge slags adgang igen). `backup` og
 `gendan` bruger riggens eget værktøj, [scripts/BACKUP.md](../scripts/BACKUP.md), på prøvens mappe. Ligger en af filerne
@@ -116,7 +150,7 @@ uden for den, gør de ingenting og siger hvilken. Værktøjets egne linjer er p�
 | 1 | Telefon | Lav to samtaler, "Bliver" og "Slettes", og skriv: Husk, at min testbåd hedder Anemone | Begge står på pc'en, og mindet står i Hukommelse |
 | 2 | Rig | Skriv `backup` | "Gjort."; telefonen kan bruges imens |
 | 3 | Telefon | Slet "Slettes", skriv én besked mere i "Bliver", og glem mindet om båden | Alt tre ses på pc'en |
-| 4 | Rig | Skriv `gendan` | "Gjort."; linjerne siger, at én samtale er slettet siden, og at minder kan være kommet tilbage |
+| 4 | Rig | Skriv `gendan` | "Gjort."; linjerne siger, at én samtale er slettet siden, og at minder kan være kommet tilbage. `samtaler` viser "Bliver" med den sidste besked og ikke "Slettes" |
 | 5 | Pc | Åbn listen over samtaler | "Slettes" er der ikke; "Bliver" har også den sidste besked |
 | 6 | Pc | Åbn Hukommelse | Mindet om båden er **kommet tilbage**. Det er kendt: en backup fra før Glem har det endnu. Glem det igen |
 

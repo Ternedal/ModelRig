@@ -410,11 +410,35 @@ class Trial:
         return json.loads(file.read_text(encoding="utf-8")).get("devices") or [] if file.exists() else []
 
     def devices(self):
-        return {d["id"]: d["name"] for d in self._paired()}
+        """Id, name and saved access of each, from one reading: the words of the prompt."""
+        return [(d["id"], d["name"], [word for word, (_, written) in ACCESS.items() if written in (d.get("grants") or [])]) for d in self._paired()]
 
-    def access(self):
-        """What each may use, as the backend has written it down: the words of the prompt."""
-        return {d["id"]: [word for word, (_, written) in ACCESS.items() if written in (d.get("grants") or [])] for d in self._paired()}
+    def on_the_rig(self):
+        """Title, number of messages and the last one of each conversation, as the rig tells a device that is paired
+        for this one question: it has no copy of its own to show instead."""
+        def told(method, path, body=None, token=None, headers=None):
+            status, answer = self.ask(method, path, body, token, headers)
+            if status != 200:
+                raise Refused(f"Riggen svarede {status} på {method} {path.partition('?')[0]}.")
+            return json.loads(answer)
+
+        ours = told("POST", "/api/v1/pair/claim", {"device_name": "prøvens egen", "code": self.pairing_code()})
+        try:
+            told("PUT", f"/api/v1/admin/devices/{ours['device_id']}/grants/conversations", headers=self.admin)
+            page = told("GET", "/api/v1/conversations?limit=500", token=ours["token"])
+            if page["has_more"]:
+                raise Refused("Der er flere end 500 samtaler.")
+            found = []
+            for one in page["conversations"]:
+                if one.get("unavailable"):
+                    raise Refused(f"Riggen kan ikke læse samtalen {one['id']}.")
+                last = told("GET", f"/api/v1/conversations/{one['id']}/messages?after_seq={max(one['last_seq'] - 1, 0)}", token=ours["token"])["messages"]
+                found.append((one["title"], one["message_count"], last[-1]["content"] if last else ""))
+            return found
+        finally:
+            status = self.ask("DELETE", f"/api/v1/devices/{ours['device_id']}", token=ours["token"])[0]
+            if status != 200:
+                raise Refused(f"Prøvens egen enhed kunne ikke fjernes igen ({status}). Se: enheder")
 
 
 def _git(repo, *args, send=None):
@@ -559,11 +583,12 @@ sys.exit(backup.main(sys.argv[2:]))
 
 HELP = """
   par                         ny parringskode (én til hver enhed)
-  enheder                     hvem der er parret, og hvad de har adgang til
+  enheder                     hvem der er parret, og hvilken adgang der er gemt for dem
   adgang samtaler <navn>      giv enheden adgang til samtalerne på riggen
   adgang hukommelse <navn>    giv enheden adgang til hukommelsen
   fratag samtaler <navn>      tag den ene adgang tilbage; den anden bliver
-  fratag hukommelse <navn>
+  fratag hukommelse <navn>    (hele navnet; hedder flere det samme, så brug id'et, som enheder viser)
+  samtaler                    de samtaler, riggen selv har nu, spurgt uden om appene
   genstart                    stop og start backend og worker
   backup                      tag en backup af prøvens egne data, mens det hele kører
   gendan                      stop, læg den nyeste backup tilbage, og start igen
@@ -586,15 +611,28 @@ def at_the_rig(trial, say=print, read=input):
         elif word == "par":
             say(f"  Kode: {trial.pairing_code()}")
         elif word == "enheder":
-            may = trial.access()
-            say("\n".join(f"  {name}: {' og '.join(may.get(device) or ['ingen adgang'])}" for device, name in trial.devices().items()) or "  Ingen endnu.")
+            paired = trial.devices()
+            names = [name.casefold() for _, name, _ in paired]
+            say("\n".join(f"  {name}{f' (id {device})' if names.count(name.casefold()) > 1 else ''}: {' og '.join(may) or 'ingen adgang'}"
+                          for device, name, may in paired) or "  Ingen endnu.")
+        elif word == "samtaler":
+            try:
+                there = trial.on_the_rig()
+            except (Refused, OSError) as why:
+                if trial.lost:
+                    raise
+                say(f"  Ikke set: {why}")
+                continue
+            say("\n".join(f"  {title or '(uden titel)'}: {count} beskeder, sidst: {' '.join(last.split())[:80]}" for title, count, last in there)
+                or "  Riggen har ingen samtaler.")
         elif word in ("adgang", "fratag"):
             what, _, name = name.strip().partition(" ")
             if what.casefold() not in ACCESS:
-                say(f"  Skriv, hvad det gælder: {word} samtaler <navn> eller {word} hukommelse <navn>")
+                say(f"  Skriv, hvad det gælder, og så hele navnet: {word} samtaler <navn> eller {word} hukommelse <navn>")
                 continue
             what = what.casefold()
-            found = [i for i, n in trial.devices().items() if n.casefold() == name.strip().casefold()]
+            name = name.strip()
+            found = [i for i, n, _ in trial.devices() if name and (i == name or n.casefold() == name.casefold())]
             if len(found) != 1:
                 say(f"  {len(found)} enheder hedder {name!r}. Skriv: enheder")
                 continue
