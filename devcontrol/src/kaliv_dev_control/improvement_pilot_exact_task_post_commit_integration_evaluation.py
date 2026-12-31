@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from . import improvement_pilot_exact_task_local_commit_object_identity as identity_boundary
 from . import improvement_pilot_exact_task_local_commit_transaction as transaction_boundary
@@ -422,7 +422,13 @@ def _live_registry():
             weakref.ref(transaction),
         )
 
-    def get(receipt: Any) -> Mapping[str, Any] | None:
+    def observe(
+        receipt: Any,
+        below_before: Callable[[Any], Mapping[str, Any] | None] | None,
+        below_after: Callable[[Any], Mapping[str, Any] | None] | None,
+    ) -> Mapping[str, Any] | None:
+        """One look at this layer; see the execution transaction for the two walks."""
+        inputs: Mapping[str, Any] | None = None
         entry = records.get(id(receipt))
         if entry is None:
             return None
@@ -432,28 +438,45 @@ def _live_registry():
             pid != os.getpid()
             or receipt_ref() is not receipt
             or transaction is None
-            or transaction.transaction_authenticated is not True
+            or (
+                below_before is not None
+                and (inputs := below_before(transaction)) is None
+            )
             or receipt.sha256 != digest
             or receipt.local_commit_transaction_sha256 != transaction.sha256
         ):
             return None
-        inputs = transaction_boundary._get_live_local_commit_transaction_inputs(
-            transaction
-        )
+        if below_after is not None:
+            inputs = below_after(transaction)
         if inputs is None:
             return None
         result = dict(inputs)
         result["local_commit_transaction"] = transaction
         return MappingProxyType(result)
 
+    def get(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(
+            receipt,
+            transaction_boundary._observe_live_upwards,
+            transaction_boundary._observe_live_downwards,
+        )
+
+    def upwards(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(receipt, transaction_boundary._observe_live_upwards, None)
+
+    def downwards(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(receipt, None, transaction_boundary._observe_live_downwards)
+
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=records.clear)
-    return mark, get
+    return mark, get, upwards, downwards
 
 
 (
     _mark_post_commit_integration_evaluation_authenticated,
     _get_live_post_commit_integration_evaluation_inputs,
+    _observe_live_upwards,
+    _observe_live_downwards,
 ) = _live_registry()
 
 
