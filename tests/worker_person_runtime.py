@@ -176,10 +176,8 @@ class PersonRuntimeTests(unittest.TestCase):
         paths = list(without_one(whole))
         self.assertIn(("persons", 0, "active_person_revision"), paths)
         self.assertIn(("persons",), paths)
-        # A part of the review that is missing cannot be told from one never asked for.
         for path in paths:
-            if "review" not in path[:-1]:
-                broken["without " + ".".join(map(str, path))] = changed(lambda d, p=path: take(d, p))
+            broken["without " + ".".join(map(str, path))] = changed(lambda d, p=path: take(d, p))
         stamp = os.stat(self.store)
         for name, text in broken.items():
             with self.subTest(name):
@@ -215,15 +213,100 @@ class PersonRuntimeTests(unittest.TestCase):
 
     def test_a_registry_that_may_not_be_looked_at_is_not_a_missing_one(self) -> None:
         self._activate_kaliv()
-        real = os.stat
+        real = Path.read_text
 
         def refused(path, *args, **kwargs):
             if str(path) == str(self.store):
                 raise PermissionError(13, "refused")
             return real(path, *args, **kwargs)
 
-        with mock.patch("os.stat", refused):
+        with mock.patch.object(Path, "read_text", refused):
             self._asked_by_the_backend(503)
+
+    def test_every_value_is_held_to_its_kind_for_every_person(self) -> None:
+        # Review 6578646281 of #2801: the values were compared with themselves.
+        self._activate_kaliv()
+        self._activate_kaliv()  # two persons with everything; the last one is chosen
+        whole = json.loads(self.store.read_text(encoding="utf-8"))
+        nobody = {**whole, "selected_person_id": None}
+        self.assertIsNotNone(self._asked_by_the_backend()["person"])
+
+        def places(value, path=()):
+            items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+            for key, inner in items:
+                yield (*path, key), inner
+                yield from places(inner, (*path, key))
+
+        tried = 0
+        for start in (whole, nobody):
+            for path, value in places(start):
+                for wrong in (None, 0, 1, 1.5, True, "", " ", "x", [], {}):
+                    if type(wrong) is type(value) and wrong not in ("", " "):
+                        continue  # the same kind: another value, not a wrong one
+                    if wrong is None and path[-1] in ("active_person_revision", "selected_person_id"):
+                        continue  # null is an answer there
+                    if wrong in ("", " ") and path[-1] in ("note", "style_notes", "feedback"):
+                        continue  # and nothing to say is one here
+                    doc = json.loads(json.dumps(start))
+                    inner = doc
+                    for key in path[:-1]:
+                        inner = inner[key]
+                    inner[path[-1]] = wrong
+                    self.store.write_text(json.dumps(doc), encoding="utf-8")
+                    with self.assertRaises(Exception, msg=f"{path} = {wrong!r}"):
+                        person_runtime.read_chosen_person()
+                    tried += 1
+        self.assertGreater(tried, 800)
+
+        for name, change in {
+            "a check not passed": lambda p: p["person_revisions"][0]["review"].update(overall=False),
+            "a body that is not there": lambda p: p["person_revisions"][0].update(body="body-r0002"),
+            "a revision twice": lambda p: p["voice_revisions"].append(p["voice_revisions"][0]),
+            "a time that is none": lambda p: p.update(created_at="i går"),
+            "another person's id": lambda p: p.update(person_id=whole["persons"][1]["person_id"]),
+        }.items():
+            doc = json.loads(json.dumps(whole))
+            change(doc["persons"][0])  # not the chosen one
+            self.store.write_text(json.dumps(doc), encoding="utf-8")
+            with self.subTest(name):
+                self._asked_by_the_backend(503)
+        text = json.dumps(whole)
+        self.store.write_text(text[:-1] + ', "selected_person_id": null}', encoding="utf-8")
+        self._asked_by_the_backend(503)  # a name twice: two answers
+
+    def test_what_the_registry_writes_is_always_whole(self) -> None:
+        from dataclasses import fields
+        from app import person_registry as pr
+
+        for kind, record in {"body": pr.ComponentRevision, "voice": pr.ComponentRevision,
+                             "personality": pr.PersonalityRevision, "person": pr.PersonRevision}.items():
+            self.assertEqual(set(pr._REVISIONS_V1[kind][1]), {f.name for f in fields(record)}, kind)
+        self.assertEqual(
+            {f.name for f in fields(pr.Person)},
+            {*pr._PERSON_V1, *(listed for listed, _ in pr._REVISIONS_V1.values()), "active_person_revision"})
+
+        real, saved = PersonRegistry._save, []
+
+        def save(registry) -> None:
+            real(registry)
+            PersonRegistry.open_whole(self.store)
+            saved.append(1)
+
+        with mock.patch.object(PersonRegistry, "_save", save):
+            for _ in range(2):
+                pid = self._activate_kaliv()
+            reg = PersonRegistry(self.store)
+            for n in range(12):
+                reg.add_body_revision(pid, f"body {n}", "en note")
+                reg.add_voice_revision(pid, "unbound")
+                reg.add_personality_revision(
+                    pid, system_instructions="Æ\n\"Ø\"", default_language="dansk", feedback="mere ro")
+                rev = reg.propose_person_revision(
+                    pid, body=f"body-r{n + 2:04d}", voice="voice-r0001", personality="personality-r0002",
+                    review=FULL_REVIEW, reviewer=" Anders ", note="n")
+                reg.activate(pid, rev.id)
+        self.assertGreater(len(saved), 60)
+        self.assertEqual(self._asked_by_the_backend()["person"]["person_revision"], "person-r0013")
 
     def test_compose_prompt_orders_instructions_language_style(self) -> None:
         text = person_runtime.compose_personality_prompt({

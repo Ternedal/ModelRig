@@ -91,13 +91,10 @@ def read_chosen_person() -> tuple[str, dict[str, Any]] | None:
     """As resolve_system_prompt, for a caller that must know the difference: None only
     when the registry was read and nobody is chosen, or there is no registry. Anything
     else that stops it raises. Read from the file each time, not from the cache."""
-    path = registry_path()
     try:
-        os.stat(path)  # not exists(), which also says no to a file it may not look at
+        registry = PersonRegistry.open_whole(registry_path())
     except FileNotFoundError:
         return None
-    registry = PersonRegistry(path)
-    registry.require_whole()
     bindings = registry.active_bindings()
     return None if bindings is None else _as_told(bindings)
 

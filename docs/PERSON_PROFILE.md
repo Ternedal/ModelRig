@@ -114,8 +114,11 @@ arbejdsmappe).
   Svarer workeren ikke, kan den ikke læse registret (`503`), eller er svaret
   ikke helt, bruges appens egen tekst, og headeren er `unavailable`. Er workeren
   eller Ollama ikke på riggen, er den `not-local`. Chatten stopper ikke for det,
-  men den siger det. Et svar uden headeren betyder, at registret er læst, og at
-  ingen person er valgt.
+  men den siger det. Et svar uden headeren betyder, at der ikke er
+  et register, eller at det er læst, og ingen person med en aktiv revision er
+  valgt. Er registret beskadiget, også hos en anden person end den valgte, er
+  headeren `unavailable`; ture med værktøjer, tale og dokumenter bruger da
+  stadig den valgte person, hvis den kan læses.
 - Voice-binding: landet, og den virker mod VoiceRig som den er i dag.
   Personens voice-`source_id` er VoiceRigs **`.mrvoice`-pakkenavn** (fx
   `kaliv.mrvoice`). Med en aktiv person sender workeren `voice_package` til
