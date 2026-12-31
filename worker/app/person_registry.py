@@ -140,7 +140,8 @@ def _is_note(value: Any) -> bool:
 def _is_time(value: Any) -> bool:
     """A time exactly as _now writes it."""
     try:
-        return isinstance(value, str) and _stamp(datetime.fromisoformat(value.replace("Z", "+00:00"))) == value
+        return (isinstance(value, str) and value.endswith("Z")
+                and _stamp(datetime.fromisoformat(value[:-1] + "+00:00")) == value)
     except ValueError:
         return False
 
