@@ -97,13 +97,21 @@ arbejdsmappe).
   FØR workeren nås; kræver loopback-worker.
 - Runtime-binding: landet for `tools/chat` og `tools/chat/stream` (værktøjer
   slået til), for talte ture (`voice/converse/*`, U4-P1, kun når riggens egen
-  model svarer) og for spørgsmål til dokumenter (`rag/chat` og `rag/query`,
-  U4-P2a; reglen om kun at bruge konteksten står efter personens tekst). Med en valgt person med aktiv revision vinder
-  registrets personality over klientens `system`-tekst, og svaret bærer
-  `person` (person_id, person_revision, personality_revision). Uden valgt
-  person er adfærden uændret. Plain `/api/v1/chat` går direkte til Ollama
-  uden om workeren og er IKKE bundet — kendt hul for almindelig chat uden
-  værktøjer, på både Windows og Android (U4-P2b).
+  model svarer), for spørgsmål til dokumenter (`rag/chat` og `rag/query`,
+  U4-P2a; reglen om kun at bruge konteksten står efter personens tekst) og for
+  almindelig chat uden værktøjer (`/api/v1/chat`, U4-P2b). Med en valgt person
+  med aktiv revision vinder registrets personality over klientens
+  `system`-tekst. Uden valgt person er adfærden uændret.
+- Hvem der svarede: kun `tools/chat` og `tools/chat/stream` bærer `person`
+  (person_id, person_revision, personality_revision) i selve svaret.
+  Almindelig chat siger det i headeren `X-Kaliv-Person`
+  (`<person_id>/<person_revision>`). Talte ture og dokumentsvar siger det ikke.
+- Almindelig chat går fra backenden direkte til Ollama. Derfor henter backenden
+  først personens færdige tekst hos workeren (`GET /persons/active/prompt`, som
+  ikke er åben for klienter) og sætter den, hvor appens egen tekst stod, før
+  hukommelsen kobles på. Kun når både workeren og Ollama er på riggen selv.
+  Svarer workeren ikke inden for 2 sekunder, bruges appens egen tekst, og
+  headeren er `unavailable`: chatten stopper ikke, men den siger det.
 - Voice-binding: landet, og den virker mod VoiceRig som den er i dag.
   Personens voice-`source_id` er VoiceRigs **`.mrvoice`-pakkenavn** (fx
   `kaliv.mrvoice`). Med en aktiv person sender workeren `voice_package` til

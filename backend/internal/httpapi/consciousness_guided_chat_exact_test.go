@@ -48,7 +48,7 @@ func c24ExactWorker(
 	var turnHits atomic.Int32
 	var stepHits atomic.Int32
 	var guidanceHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "" {
 			t.Errorf("bearer leaked to worker path=%s: %q", r.URL.Path, got)
 		}
@@ -283,7 +283,7 @@ func TestC24ExactGuidanceSurvivesMemory4AndMemoryStillWrapsFinalUser(t *testing.
 
 	const guidance = "Svar med fokus på den relevante hukommelse."
 	var turnHits, stepHits, guidanceHits, memoryHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case consciousnessUserTurnPath:
 			turnHits.Add(1)

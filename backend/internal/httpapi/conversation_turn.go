@@ -246,11 +246,12 @@ func jsonIsObject(raw json.RawMessage) bool {
 }
 
 // handleConsciousnessChat is the /api/v1/chat entry: a turn without the
-// recording headers takes the existing path unchanged.
+// recording headers takes the existing path. Both kinds speak as the person chosen
+// on the rig (chatTurnAsPerson).
 func (s *server) handleConsciousnessChat(w http.ResponseWriter, r *http.Request) {
 	convID, clientID, requested, problem := conversationTurnRequest(r)
 	if !requested {
-		s.consciousnessChatTurn(w, r)
+		s.chatTurnAsPerson(w, r)
 		return
 	}
 	s.recordedChatTurn(w, r, convID, clientID, problem)
@@ -291,7 +292,7 @@ func (s *server) chatTurnKind() recordedTurnKind {
 		maxBody:  chatGuardMaxBody,
 		userText: conversationTurnUserText,
 		observer: func(w http.ResponseWriter) turnObserver { return newConversationReplyObserver(w) },
-		run:      s.consciousnessChatTurn,
+		run:      s.chatTurnAsPerson,
 	}
 }
 

@@ -54,7 +54,7 @@ func newMemory4AccessRig(t *testing.T, grants ...string) *memory4AccessRig {
 	t.Setenv(memory4ChatFlag, "1")
 	t.Setenv(memory4ChatWriteFlag, "1")
 	rig := &memory4AccessRig{}
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sent, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(sent))
 		run := func(count *int, hook func()) {
@@ -420,7 +420,7 @@ func TestMemory4UnpairingAsksAboutWritesFromBeforeARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	var asked atomic.Value
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		asked.Store(r.URL.Path + " " + string(body))
 		writeJSON(w, http.StatusOK, map[string]string{"schema": memory4SettledTurnSchema, "ticket": "ticket-1"})

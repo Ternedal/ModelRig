@@ -106,7 +106,7 @@ func (r *turnRig) restart() {
 		reply(w)
 	}))
 	r.t.Cleanup(ollama.Close)
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.workerHits.Add(1)
 		r.mu.Lock()
 		answer := r.worker

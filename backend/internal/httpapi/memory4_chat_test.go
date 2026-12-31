@@ -359,7 +359,7 @@ func TestMemory4ChatPublicRouteUsesR05BehindExistingBearerAuth(t *testing.T) {
 	t.Setenv(memory4ChatFlag, "1")
 	context := "----- BEGIN KALIV MEMORY DATA -----\n{\"items\":[{\"value\":\"route proof\"}]}\n----- END KALIV MEMORY DATA -----"
 	var workerHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		workerHits.Add(1)
 		if got := r.Header.Get("Authorization"); got != "" {
 			t.Errorf("paired-device Authorization leaked to worker: %q", got)

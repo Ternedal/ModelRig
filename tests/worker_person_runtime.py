@@ -98,6 +98,29 @@ class PersonRuntimeTests(unittest.TestCase):
         self.assertEqual(prompt, "client persona")
         self.assertIsNone(person)
 
+    def _asked_by_the_backend(self) -> dict:
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.person_api import build_person_router
+
+        app = FastAPI()
+        app.include_router(build_person_router(PersonRegistry(self.store)))
+        answer = TestClient(app).get("/persons/active/prompt")
+        self.assertEqual(answer.status_code, 200)
+        return answer.json()
+
+    def test_plain_chat_is_told_the_same_text_as_the_workers_own_turns(self) -> None:
+        # U4-P2b: backend/internal/httpapi/chat_person.go reads exactly these names.
+        self.assertEqual(self._asked_by_the_backend(), {"system": None, "person": None})
+        person_id = self._activate_kaliv()
+        answer = self._asked_by_the_backend()
+        prompt, person = person_runtime.resolve_system_prompt("client persona")
+        self.assertEqual(answer, {"system": prompt, "person": person})
+        self.assertIn("rolig assistent", answer["system"])
+        self.assertEqual(answer["person"]["person_id"], person_id)
+        self.assertRegex(answer["person"]["person_id"], r"^person-[0-9a-f]{32}$")
+        self.assertRegex(answer["person"]["person_revision"], r"^[A-Za-z0-9._-]{1,128}$")
+
     def test_compose_prompt_orders_instructions_language_style(self) -> None:
         text = person_runtime.compose_personality_prompt({
             "system_instructions": "A", "default_language": "engelsk", "style_notes": "B"})

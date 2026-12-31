@@ -55,7 +55,7 @@ func TestConsciousnessChatFlagOffPreservesBaselineAndSkipsWorker(t *testing.T) {
 	t.Setenv(memory4ChatWriteFlag, "0")
 
 	var workerHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		workerHits.Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -95,7 +95,7 @@ func TestConsciousnessChatEnabledSubmitsExactFinalUserAndPreservesModelBody(t *t
 	turnID := consciousnessBoundTurnID("memory4-device", requestID)
 	const userText = "  Jeg siger præcis dette.  "
 	var workerHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		workerHits.Add(1)
 		if r.URL.Path != consciousnessUserTurnPath {
 			t.Errorf("worker path=%q", r.URL.Path)
@@ -160,7 +160,7 @@ func TestConsciousnessChatRestoresOriginalTurnBeforeMemory4Context(t *testing.T)
 	const userText = " what do I like? "
 	var consciousnessHits atomic.Int32
 	var contextHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case consciousnessUserTurnPath:
 			consciousnessHits.Add(1)
@@ -236,7 +236,7 @@ func TestConsciousnessChatWorkerFailureIsSecondaryToNormalChat(t *testing.T) {
 	t.Setenv(memory4ChatWriteFlag, "0")
 
 	var workerHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		workerHits.Add(1)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no session"})
 	}))
@@ -270,7 +270,7 @@ func TestConsciousnessChatTamperedReceiptDoesNotRewriteChat(t *testing.T) {
 
 	const requestID = "req-c21b-tampered"
 	turnID := consciousnessBoundTurnID("memory4-device", requestID)
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bad := consciousnessValidReceipt(turnID, false)
 		bad["execution_authority"] = true
 		writeJSON(w, http.StatusOK, bad)
@@ -307,7 +307,7 @@ func TestConsciousnessChatDoesNotFollowWorkerRedirect(t *testing.T) {
 	defer external.Close()
 
 	var workerHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		workerHits.Add(1)
 		http.Redirect(w, r, external.URL+"/stolen", http.StatusTemporaryRedirect)
 	}))
@@ -341,7 +341,7 @@ func TestConsciousnessChatSkipsUnsupportedTurnShapesAndUnboundedRequestID(t *tes
 	t.Setenv(memory4ChatWriteFlag, "0")
 
 	var workerHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		workerHits.Add(1)
 		writeJSON(w, http.StatusOK, consciousnessValidReceipt("unused", false))
 	}))
@@ -490,7 +490,7 @@ func TestConsciousnessTurnCognitionFlagOffKeepsAdmissionOnly(t *testing.T) {
 	turnID := consciousnessBoundTurnID("memory4-device", requestID)
 	var admissionHits atomic.Int32
 	var cognitionHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case consciousnessUserTurnPath:
 			admissionHits.Add(1)
@@ -539,7 +539,7 @@ func TestConsciousnessTurnCognitionRunsExactNewEventBeforeNormalChat(t *testing.
 	var cognitionHits atomic.Int32
 	var cognitionDone atomic.Bool
 
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case consciousnessUserTurnPath:
 			admissionHits.Add(1)
@@ -609,7 +609,7 @@ func TestConsciousnessTurnCognitionReplayNeverSteps(t *testing.T) {
 	const requestID = "req-c22d-replay"
 	turnID := consciousnessBoundTurnID("memory4-device", requestID)
 	var cognitionHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case consciousnessUserTurnPath:
 			writeJSON(w, http.StatusOK, consciousnessValidReceipt(turnID, true))
@@ -650,7 +650,7 @@ func TestConsciousnessTurnCognitionFailureIsIsolatedAndNeverRetried(t *testing.T
 	turnID := consciousnessBoundTurnID("memory4-device", requestID)
 	eventID := "cevt-" + strings.Repeat("a", 32)
 	var cognitionHits atomic.Int32
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	worker := workerWithNobodyChosen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case consciousnessUserTurnPath:
 			receipt := consciousnessValidReceipt(turnID, false)
