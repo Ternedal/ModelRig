@@ -68,9 +68,10 @@ PREFIX_STEP = "Run Stage-B admission prefix"
 CHAIN_STEP = "Run Stage-B admission chain and publish canonical cache root"
 SHARD_STEP = "Run bounded Stage-B shard"
 ENVIRONMENT_NOTICE_TITLE = "stage-b-environment"
+#: How many of main's newest runs are read. All of them are read, however old
+#: the newest evidence is: a run created days ago can have been started again
+#: today. A run older than these cannot be seen, and so cannot stand in either.
 MAX_RUNS = 40
-#: A run created this long before the newest evidence can still have finished after it.
-OVERLAP = timedelta(hours=8)
 RED = ("failure", "timed_out")
 
 Api = Callable[[str], Any]
@@ -228,13 +229,10 @@ def gather(api: Api, repo: str, fingerprint: str, *, now: datetime, max_age_days
     fingerprints = {} if fingerprints is None else fingerprints
     evidence: list[dict] = []
     looked = {"runs_listed": len(runs), "runs_read": 0, "same_inputs": 0}
-    newest_created: datetime | None = None
     for run in runs[:MAX_RUNS]:
         created = _time(run.get("created_at"), "a run's creation time")
         if as_of is not None and created > as_of:
             continue
-        if newest_created is not None and created < newest_created - OVERLAP:
-            break
         if run.get("event") not in EVENTS or run.get("head_branch") != "main" or (run.get("head_repository") or {}).get("full_name") != repo:
             continue
         if not str(run.get("path", "")).endswith(tuple(f"/{workflow}" for workflow in WORKFLOWS)):
@@ -257,8 +255,6 @@ def gather(api: Api, repo: str, fingerprint: str, *, now: datetime, max_age_days
             if found["state"] == "none" or not found.get("at"):
                 continue
             evidence.append({**found, "run_id": run["id"], "run_attempt": attempt, "git_sha": sha, "event": run.get("event"), "workflow": str(run.get("path")).rsplit("/", 1)[-1], "created_at": run.get("created_at")})
-            if newest_created is None or created > newest_created:
-                newest_created = created
     evidence.sort(key=lambda item: (str(item["at"]), int(item["run_id"]), int(item["run_attempt"])), reverse=True)
     return evidence, looked
 

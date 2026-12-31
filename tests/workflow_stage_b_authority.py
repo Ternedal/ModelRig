@@ -265,9 +265,12 @@ history.run(7, 5, [nine(ended=3)])
 history.fingerprints = {}
 history.broken = "/git/trees/"
 check(history.decide()["rule"] == "unreadable", "nor when the tree of a run's commit cannot be read")
-many = History().run(9, 1, [nine(ended=0.5)]).run(8, 5, [nine(ended=3)]).run(7, 30, [red])
-check(rule(many) == (True, None, 9) and not any("/runs/7/" in call for call in many.calls) and any("/runs/8/" in call for call in many.calls),
-      "runs created long before the newest evidence are not read: they cannot have ended after it")
+again = History().run(9, 3, [nine(ended=1)]).run(7, 80, [nine(ended=78), nine(attempt=2, ended=0.2, stage_b_downstream_1={"conclusion": "failure"})])
+check(rule(again) == (False, "red", 7) and again.decide()["source"]["run_attempt"] == 2, "a run from days ago that is started again today and goes red ends the reuse: every listed run is read, however old")
+crowd = History()
+for number in range(1, tool.MAX_RUNS + 6):
+    crowd.run(number, 200 - number, [nine(ended=199.5 - number)], fingerprint=F if number in (1, 3) else G)
+check(rule(crowd) == (False, "none", None) and crowd.decide()["looked"]["runs_read"] == tool.MAX_RUNS, f"only main's {tool.MAX_RUNS} newest runs are read: evidence older than them is not seen and does not stand in")
 unjudged = History().run(7, 5, [nine(ended=3)], environment=None)
 check(unjudged.decide(environment=None)["reuse"] is True and not any("/annotations" in call for call in unjudged.calls), "with the environment left unjudged (looking back only) no report is asked for")
 late = History().run(7, 5, [nine(ended=3)])
