@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from ._improvement_physical_state_host_control import (
     PhysicalHostStateError,
@@ -529,7 +529,13 @@ def _live_registry():
             target_payload_sha256,
         )
 
-    def get(plan: Any) -> Mapping[str, Any] | None:
+    def observe(
+        plan: Any,
+        below_before: Callable[[Any], Mapping[str, Any] | None] | None,
+        below_after: Callable[[Any], Mapping[str, Any] | None] | None,
+    ) -> Mapping[str, Any] | None:
+        """One look at this layer; see the execution transaction for the two walks."""
+        inputs: Mapping[str, Any] | None = None
         entry = records.get(id(plan))
         if entry is None:
             return None
@@ -539,28 +545,47 @@ def _live_registry():
             pid != os.getpid()
             or plan_ref() is not plan
             or readiness is None
-            or readiness.readiness_authenticated is not True
+            or (
+                below_before is not None
+                and (inputs := below_before(readiness)) is None
+            )
             or plan.sha256 != digest
             or plan.integration_readiness_sha256 != readiness.sha256
             or plan.remote_target_config_sha256 != target_digest
             or plan.remote_target_config_sha256 != payload_digest
         ):
             return None
-        inputs = readiness_boundary._get_live_integration_readiness_inputs(readiness)
+        if below_after is not None:
+            inputs = below_after(readiness)
         if inputs is None:
             return None
         result = dict(inputs)
         result["integration_readiness"] = readiness
         return MappingProxyType(result)
 
+    def get(plan: Any) -> Mapping[str, Any] | None:
+        return observe(
+            plan,
+            readiness_boundary._observe_live_upwards,
+            readiness_boundary._observe_live_downwards,
+        )
+
+    def upwards(plan: Any) -> Mapping[str, Any] | None:
+        return observe(plan, readiness_boundary._observe_live_upwards, None)
+
+    def downwards(plan: Any) -> Mapping[str, Any] | None:
+        return observe(plan, None, readiness_boundary._observe_live_downwards)
+
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=records.clear)
-    return mark, get
+    return mark, get, upwards, downwards
 
 
 (
     _mark_remote_publication_plan_authenticated,
     _get_live_remote_publication_plan_inputs,
+    _observe_live_upwards,
+    _observe_live_downwards,
 ) = _live_registry()
 
 
