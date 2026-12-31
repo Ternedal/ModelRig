@@ -1,0 +1,118 @@
+name: stage-b-authority-probe
+
+# A one-off probe for ADR-SYS-005 section 15 (review 6573711101, P2-C): can the
+# run-history authority read what it needs with the workflow's own token, and
+# does a notice written by a job come back the way the tool expects?
+# It runs only on this branch, gates nothing, and is not meant to land.
+on:
+  push:
+    branches: [probe/stage-b-authority-contract]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      environment: ${{ steps.say.outputs.environment }}
+    steps:
+      - name: Report this job's environment as a notice, beside another annotation
+        id: say
+        shell: bash
+        run: |
+          environment="${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+          echo "environment=$environment" >> "$GITHUB_OUTPUT"
+          echo "::warning::another annotation on the same job"
+          echo "::notice title=stage-b-environment::$environment"
+
+  read:
+    needs: report
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Main's history as git objects (commits and trees, no file contents)
+        shell: bash
+        run: |
+          before=$(du -sk .git | cut -f1)
+          time git fetch --no-tags --filter=blob:none --shallow-since="$(date -u -d '46 days ago' +%Y-%m-%d)" origin '+refs/heads/main:refs/remotes/origin/main'
+          echo "main: $(git rev-parse origin/main); first-parent commits here: $(git rev-list --count --first-parent origin/main); .git grew by $(( $(du -sk .git | cut -f1) - before )) kB"
+      - name: Read with the workflow's own token
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: ${{ needs.report.outputs.environment }}
+        run: |
+          python3 - <<'PROBE'
+          import json, os, subprocess, sys, time
+          from datetime import datetime, timezone
+          from pathlib import Path
+          sys.dont_write_bytecode = True
+          sys.path.insert(0, "scripts")
+          import stage_b_authority as tool
+          chain = tool.chain
+          repo, run_id, attempt, env = os.environ["GITHUB_REPOSITORY"], int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]), os.environ["ENVIRONMENT"]
+          ok, calls = True, [0]
+          def api(path):
+              calls[0] += 1
+              return tool.gh_api(path)
+          def say(label, good, detail=""):
+              global ok
+              ok = ok and bool(good)
+              print(("PASS " if good else "FAIL ") + label + (f": {detail}" if detail != "" else ""), flush=True)
+          def clock():
+              return datetime.now(timezone.utc).replace(microsecond=0)
+
+          print("== 1. this run's jobs (actions: read) ==")
+          this = api(f"repos/{repo}/actions/runs/{run_id}")
+          run = {"id": this["id"], "head_sha": this["head_sha"]}
+          jobs = tool.jobs_of(api, repo, run, attempt)
+          report = next(job for job in jobs if job["name"] == "report")
+          say("the jobs of this run pass the tool's boundary", report["status"] == "completed" and report["conclusion"] == "success", f"{len(jobs)} jobs; report is job {report['id']}, run {run_id} attempt {attempt}, commit {run['head_sha']}")
+
+          print("== 2. the report job's notice (checks: read) ==")
+          notes, waited = None, 0
+          for pause in (0, 10, 20, 30, 60):
+              time.sleep(pause)
+              waited += pause
+              try:
+                  notes = tool.notices_of(api, repo, report["id"], run_id=run_id, git_sha=run["head_sha"], name="report")
+              except tool.AuthorityError as exc:
+                  print(f"  after {waited} s: {exc}", flush=True)
+                  continue
+              if any(note["title"] == tool.ENVIRONMENT_NOTICE_TITLE for note in notes):
+                  break
+              print(f"  after {waited} s: {len(notes)} annotations, none of them the report", flush=True)
+          print(json.dumps(notes, indent=1))
+          said = [note["message"].strip() for note in notes or [] if note["title"] == tool.ENVIRONMENT_NOTICE_TITLE and note["level"] == "notice"]
+          say("exactly one environment notice, bound to that job's check run, and it is the key the job gave as its output", said == [env], f"{said} against {env!r}; waited {waited} s; {len(notes or [])} annotations on the job")
+          say("the other annotation on the job came too and is not taken for the report", any(note["level"] == "warning" for note in notes or []))
+
+          print("== 3. a decision for this commit: new inputs, so the whole history and no evidence ==")
+          mine = tool.decide(api, repo, chain.compute(Path("."), "HEAD")["chain_fingerprint"], env, now=clock(), root=Path("."))
+          print(json.dumps(mine, indent=1, sort_keys=True))
+          say("a whole history was listed and read", mine["rule"] == "none" and mine["error"] is None and (mine["history"] or {}).get("listed", {}).get("exact-head-qualification.yml", 0) > 100, mine["history"])
+
+          print("== 4. the same for main's own inputs (main's list does not name the tool yet) ==")
+          chain.REQUIRED_SELF_INPUTS = tuple(path for path in chain.REQUIRED_SELF_INPUTS if path != "scripts/stage_b_authority.py")
+          main = subprocess.run(["git", "rev-parse", "origin/main"], capture_output=True, text=True, check=True).stdout.strip()
+          theirs_f = chain.compute(Path("."), main)["chain_fingerprint"]
+          before, started = calls[0], time.time()
+          theirs = tool.decide(api, repo, theirs_f, env, now=clock(), root=Path("."))
+          print(json.dumps(theirs, indent=1, sort_keys=True))
+          say("jobs, the comparison with main, a check run and its annotations were read for a real green run on main", theirs["error"] is None and theirs["rule"] == "environment" and theirs["newest"] == "green" and theirs["source"]["why"].endswith("reported no single environment"),
+              f"rule {theirs['rule']}, {calls[0] - before} calls, {time.time() - started:.0f} s, fingerprints git/api {(theirs['history'] or {}).get('fingerprints_from_git')}/{(theirs['history'] or {}).get('fingerprints_from_api')}")
+          say("accept refuses that answer", tool.accept(json.dumps(theirs), fingerprint=theirs_f, environment=env, now=clock())[0] is False)
+          print(f"::notice title=stage-b-authority-probe::{'pass' if ok else 'FAIL'} notice={said} mine={mine['rule']} main={theirs['rule']} calls={calls[0]}")
+          sys.exit(0 if ok else 1)
+          PROBE
