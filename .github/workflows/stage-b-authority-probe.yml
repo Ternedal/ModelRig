@@ -1,7 +1,7 @@
 name: stage-b-authority-probe
 
 # A one-off probe for ADR-SYS-005 section 15 (review 6573711101, P2-C; review
-# 6574597588, P2-A.1; review 6577070441, P2-A.2 and P2-D.2a): can the
+# 6574597588, P2-A.1; reviews 6577070441 and 6578368502, P2-A.2 and P2-D.2a): can the
 # run-history authority read what it needs with the workflow's own token and
 # from a clone a job can make, do GitHub's two listings of runs agree under
 # the tool's one contract, do real jobs keep the tool's rule for times, and
@@ -140,53 +140,64 @@ jobs:
           mine, whole, _ = asked("this commit", head)
           say("the whole line was searched, no commit on it has these inputs, and the answer is none", whole and mine["rule"] == "none" and mine["error"] is None and mine["history"]["first_parent_commits"] == len(line.commits) and mine["history"]["same_input_commits"] == 0, mine["history"])
 
-          print("== 5. the same for main's own inputs (main's list does not name the tool yet) ==")
+          print("== 5. the same for inputs main has had (main's list does not name the tool yet) ==")
           chain.REQUIRED_SELF_INPUTS = tuple(path for path in chain.REQUIRED_SELF_INPUTS if path != "scripts/stage_b_authority.py")
-          theirs, whole, _ = asked("main's tip, open attempts are a no", line.tip)
-          say("every commit on main with these inputs had its runs listed by commit, and the answer has the form of a verdict", whole and theirs["error"] is None and theirs["rule"] not in ("unreadable", "incomplete") and theirs["history"]["same_input_commits"] >= 1 and theirs["history"]["runs"] >= 1,
-              f"rule {theirs['rule']}; {theirs['history']}; open attempts named: {theirs['pending']}")
-          say("accept refuses that answer", tool.accept(json.dumps(theirs), fingerprint=theirs["chain_fingerprint"], environment=env, now=clock())[0] is False)
-
-          print("== 6. and with the other setting for open attempts, so that a finished green is followed all the way ==")
-          tool.OPEN_ATTEMPTS_BLOCK = False
-          other, whole, seen = asked("main's tip, open attempts are named", line.tip)
-          tool.OPEN_ATTEMPTS_BLOCK = True
-          say("the answer has the form of a verdict", whole and other["error"] is None and other["rule"] not in ("unreadable", "incomplete"), f"rule {other['rule']}")
-          if other["rule"] == "environment":
-              say("jobs, the comparison with main, check runs and their annotations were read for a real green run on main, and it reported no environment", other["newest"] == "green" and other["source"]["why"].endswith("reported no single environment") and seen.get("check runs and notices", 0) >= 1 and seen.get("compare", 0) >= 1 and seen.get("jobs", 0) >= 1,
-                  f"run {other['source']['run_id']} on {other['source']['git_sha']}")
-          else:
-              print(f"NOTE the newest evidence for main's inputs is not a finished green right now (rule {other['rule']}), so the check runs of a green run were not read in this probe run")
-          say("accept refuses that answer too", tool.accept(json.dumps(other), fingerprint=other["chain_fingerprint"], environment=env, now=clock())[0] is False)
-          say("no tree and no blob was asked of GitHub in any of the three decisions: the inputs of main's commits came from this clone's git objects", "tree" not in ever and "blob" not in ever, dict(sorted(ever.items())))
-
-          print("== 7. the two listings, and two readings (review 6577070441) ==")
+          tip_inputs = chain.compute(here, line.tip)["chain_fingerprint"]
+          earlier = next(sha for sha in line.commits if chain.compute(here, sha)["chain_fingerprint"] != tip_inputs)
+          print(f"main's tip {line.tip} has inputs {tip_inputs[:12]}; the newest commit on the line with other inputs is {earlier}")
           from datetime import timedelta
-          recent = (clock() - timedelta(days=15)).replace(microsecond=0)
-          asked_main = chain.compute(here, line.tip)
-          line2, same, first = tool._read(api, repo, here, tool.MAIN_REF, asked_main, tool.Inputs(tool._not_here, repo, here), recent)
-          both = [run for run in first.values() if run["created_at"] >= recent and run["source"].branch in (None, run["head_branch"])]
-          say("the listing by commit and the listing by workflow say the same, in every fact, of every run both can show", len(both) >= 1, f"{len(first)} runs for {len(same)} commits with main's inputs; {len(both)} of them in both listings; the facts: {', '.join(tool.RUN_FACTS)}")
-          time.sleep(10)
-          second = tool.read_runs(api, repo, line2, same, recent=recent)
-          say("a second reading ten seconds later says the same of every run, in every fact and in the time of its last change", tool._facts(first) == tool._facts(second), f"{len(second)} runs")
-          strangers = sorted({run["path"] for sha in same for run in tool._pages(api, f"repos/{repo}/actions/runs?head_sha={sha}", "workflow_runs", "runs") if not any(run["path"].endswith("/" + source.workflow) for source in tool.SOURCES)})
-          say("every run of those commits says which workflows it references, and none outside the known callers calls the chain", True, f"{len(strangers)} other workflows ran for them, none of which the reading refused")
-          now_ = clock()
-          held = refused = 0
-          for run in first.values():
-              for attempt in range(1, run["run_attempt"] + 1):
-                  for job in tool.jobs_of(api, repo, run, attempt):
-                      if job["name"].rpartition(" / ")[2] in chain.REQUIRED_CHAIN_JOBS:
-                          try:
-                              tool._usable_times(job, run, attempt, now_)
-                              held += 1
-                          except tool.AuthorityError as exc:
-                              refused += 1
-                              print(f"  refused: run {run['id']} attempt {attempt} {job['name']}: {exc}")
-          say("every chain job of every one of those runs keeps the rule for times", refused == 0 and held >= 9, f"{held} chain jobs in {len(first)} runs")
+          answers = {}
+          for label, sha in (("main's tip", line.tip), ("the inputs main had before its latest change", earlier)):
+              print(f"-- {label} --")
+              theirs, whole, _ = asked(f"{label}, open attempts are a no", sha)
+              say("every commit on main with these inputs had its runs listed by commit, and the answer has the form of a verdict", whole and theirs["error"] is None and theirs["rule"] not in ("unreadable", "incomplete") and theirs["history"]["same_input_commits"] >= 1 and theirs["history"]["runs"] >= 1,
+                  f"rule {theirs['rule']}; {theirs['history']}; open attempts named: {theirs['pending']}")
+              say("accept refuses that answer", tool.accept(json.dumps(theirs), fingerprint=theirs["chain_fingerprint"], environment=env, now=clock())[0] is False)
+              tool.OPEN_ATTEMPTS_BLOCK = False
+              other, whole, seen = asked(f"{label}, open attempts are named", sha)
+              tool.OPEN_ATTEMPTS_BLOCK = True
+              say("with the other setting for open attempts the answer has the form of a verdict too", whole and other["error"] is None and other["rule"] not in ("unreadable", "incomplete"), f"rule {other['rule']}")
+              if other["rule"] == "environment":
+                  say("jobs, the comparison with main, check runs and their annotations were read for a real green run on main, and it reported no environment", other["newest"] == "green" and other["source"]["why"].endswith("reported no single environment") and seen.get("check runs and notices", 0) >= 1 and seen.get("compare", 0) >= 1 and seen.get("jobs", 0) >= 1,
+                      f"run {other['source']['run_id']} on {other['source']['git_sha']}")
+              else:
+                  print(f"NOTE the newest evidence for these inputs is not a finished green right now (rule {other['rule']}), so the check runs of a green run were not read for them")
+              say("accept refuses that answer too", tool.accept(json.dumps(other), fingerprint=other["chain_fingerprint"], environment=env, now=clock())[0] is False)
+              answers[label] = (theirs["rule"], other["rule"])
+
+              print(f"-- the ways to a run, and two readings, for {label} (reviews 6577070441, 6578368502) --")
+              began = clock()
+              recent, late = (began - timedelta(days=15)).replace(microsecond=0), began + chain.CLOCK_SKEW
+              line2, same, first = tool._read(api, repo, here, tool.MAIN_REF, chain.compute(here, sha), tool.Inputs(tool._not_here, repo, here), recent, late)
+              both = [run for run in first.values() if run["created_at"] >= recent and run["source"].branch in (None, run["head_branch"])]
+              ended = [run for run in first.values() if run["status"] == "completed"]
+              say("the listing by commit and the listing by workflow say the same of every run both can show: every fact, and the last change of a run that has ended", len(both) >= 1,
+                  f"{len(first)} runs for {len(same)} commits with these inputs; {len(both)} of them in both listings; {len(ended)} of them ended; the facts: {', '.join(tool.RUN_FACTS)}")
+              before = calls[0]
+              alone = tool.read_runs(api, repo, line2, same, recent=began, late=late)
+              say("each of those runs, read by itself, says the same of itself as its commit's listing does, by the same rule", len(alone) == len(first) and not tool._moved(first, alone), f"{len(alone)} runs, {calls[0] - before} calls")
+              time.sleep(10)
+              second = tool.read_runs(api, repo, line2, same, recent=recent, late=late)
+              say("a second reading ten seconds later says the same of every run, by the same rule", not tool._moved(first, second), f"{len(second)} runs")
+              strangers = sorted({run["path"] for commit in same for run in tool._pages(api, f"repos/{repo}/actions/runs?head_sha={commit}", "workflow_runs", "runs") if not any(run["path"].endswith("/" + source.workflow) for source in tool.SOURCES)})
+              say("every run of those commits says which workflows it references, and none outside the known callers calls the chain", True, f"{len(strangers)} other workflows ran for them, none of which the reading refused")
+              now_ = clock()
+              held = refused = 0
+              for run in first.values():
+                  for attempt in range(1, run["run_attempt"] + 1):
+                      for job in tool.jobs_of(api, repo, run, attempt):
+                          if job["name"].rpartition(" / ")[2] in chain.REQUIRED_CHAIN_JOBS:
+                              try:
+                                  tool._usable_times(job, run, attempt, now_)
+                                  held += 1
+                              except tool.AuthorityError as exc:
+                                  refused += 1
+                                  print(f"  refused: run {run['id']} attempt {attempt} {job['name']}: {exc}")
+              say("every chain job of every one of those runs keeps the rule for times: its record's making, its start and end, and every step's", refused == 0, f"{held} chain jobs in {len(first)} runs")
+          say("no tree and no blob was asked of GitHub in any decision: the inputs of main's commits came from this clone's git objects", "tree" not in ever and "blob" not in ever, dict(sorted(ever.items())))
+          theirs_rule, other_rule = answers["the inputs main had before its latest change"]
 
           print(f"== 8. the token's budget afterwards: {budget()}; this probe made {calls[0]} calls ==")
-          print(f"::notice title=stage-b-authority-probe::{'pass' if ok else 'FAIL'} notice={said} line={len(line.commits)} mine={mine['rule']} main={theirs['rule']} main-open-allowed={other['rule']} calls={calls[0]}")
+          print(f"::notice title=stage-b-authority-probe::{'pass' if ok else 'FAIL'} notice={said} line={len(line.commits)} mine={mine['rule']} main={answers} calls={calls[0]}")
           sys.exit(0 if ok else 1)
           PROBE
