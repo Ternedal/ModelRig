@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .contract import DevelopmentTask, normalize_repo_path
 from . import improvement_pilot_exact_task_local_commit_plan as commit_plan_boundary
@@ -477,7 +477,13 @@ def _live_registry():
             weakref.ref(plan),
         )
 
-    def get(identity: Any) -> Mapping[str, Any] | None:
+    def observe(
+        identity: Any,
+        below_before: Callable[[Any], Mapping[str, Any] | None] | None,
+        below_after: Callable[[Any], Mapping[str, Any] | None] | None,
+    ) -> Mapping[str, Any] | None:
+        """One look at this layer; see the execution transaction for the two walks."""
+        inputs: Mapping[str, Any] | None = None
         entry = records.get(id(identity))
         if entry is None:
             return None
@@ -487,26 +493,45 @@ def _live_registry():
             pid != os.getpid()
             or identity_ref() is not identity
             or plan is None
-            or plan.plan_authenticated is not True
+            or (
+                below_before is not None
+                and (inputs := below_before(plan)) is None
+            )
             or identity.sha256 != digest
             or identity.local_commit_plan_sha256 != plan.sha256
         ):
             return None
-        inputs = commit_plan_boundary._get_live_local_commit_plan_inputs(plan)
+        if below_after is not None:
+            inputs = below_after(plan)
         if inputs is None:
             return None
         result = dict(inputs)
         result["local_commit_plan"] = plan
         return MappingProxyType(result)
 
+    def get(identity: Any) -> Mapping[str, Any] | None:
+        return observe(
+            identity,
+            commit_plan_boundary._observe_live_upwards,
+            commit_plan_boundary._observe_live_downwards,
+        )
+
+    def upwards(identity: Any) -> Mapping[str, Any] | None:
+        return observe(identity, commit_plan_boundary._observe_live_upwards, None)
+
+    def downwards(identity: Any) -> Mapping[str, Any] | None:
+        return observe(identity, None, commit_plan_boundary._observe_live_downwards)
+
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=records.clear)
-    return mark, get
+    return mark, get, upwards, downwards
 
 
 (
     _mark_local_commit_object_identity_authenticated,
     _get_live_local_commit_object_identity_inputs,
+    _observe_live_upwards,
+    _observe_live_downwards,
 ) = _live_registry()
 
 
