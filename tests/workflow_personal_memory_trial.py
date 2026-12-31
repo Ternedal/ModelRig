@@ -835,15 +835,15 @@ class AtTheRig(unittest.TestCase):
         self.assertEqual(self._asked(*empty)[0].on_the_rig(), [(a, 1, "T", [])])
         for told in (good, empty):  # and the same wrong thing all three times
             for field, right in {"id": str, "revision": int, "title": str, "message_count": int, "last_seq": int, "unavailable": bool}.items():
-                for other in [*wrong, -1]:
-                    if type(other) is right and (field == "title" or other == told[0][1]["conversations"][0][field]):
+                for bad in [*wrong, -1]:
+                    if type(bad) is right and (field == "title" or bad == told[0][1]["conversations"][0][field]):
                         continue
                     answers = json.loads(json.dumps(told))
                     for at in (answers[0][1]["conversations"][0], answers[1][1]["conversation"], answers[2][1]["conversations"][0]):
-                        at[field] = other
-                    if (field, other) == ("revision", 7) and type(other) is int:
+                        at[field] = bad
+                    if (field, bad) == ("revision", 7) and type(bad) is int:
                         continue  # a revision that fits
-                    with self.subTest(messages=len(told[1][1]["messages"]), field=field, other=other), self.assertRaises(trial.Refused):
+                    with self.subTest(messages=len(told[1][1]["messages"]), field=field, value=bad), self.assertRaises(trial.Refused):
                         self._asked(*[tuple(one) for one in answers] * 3, *[(500, "{}")] * 3)[0].on_the_rig()
         for what, answers in {"named twice": [twice, twice], "another than was asked for": [listed(a=3), other, listed(a=3)]}.items():
             with self.subTest(what), self.assertRaises(trial.Refused):
