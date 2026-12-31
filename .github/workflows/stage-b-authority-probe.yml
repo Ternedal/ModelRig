@@ -1,8 +1,9 @@
 name: stage-b-authority-probe
 
-# A one-off probe for ADR-SYS-005 section 15 (review 6573711101, P2-C): can the
-# run-history authority read what it needs with the workflow's own token, and
-# does a notice written by a job come back the way the tool expects?
+# A one-off probe for ADR-SYS-005 section 15 (review 6573711101, P2-C, and
+# review 6574597588, P2-A.1): can the run-history authority read what it needs
+# with the workflow's own token and from a clone a job can make, and does a
+# notice written by a job come back the way the tool expects?
 # It runs only on this branch, gates nothing, and is not meant to land.
 on:
   push:
@@ -41,12 +42,13 @@ jobs:
       checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Main's history as git objects (commits and trees, no file contents)
+      - name: Main's whole history as git objects (commits and trees, no file contents)
         shell: bash
         run: |
           before=$(du -sk .git | cut -f1)
-          time git fetch --no-tags --filter=blob:none --shallow-since="$(date -u -d '46 days ago' +%Y-%m-%d)" origin '+refs/heads/main:refs/remotes/origin/main'
-          echo "main: $(git rev-parse origin/main); first-parent commits here: $(git rev-list --count --first-parent origin/main); .git grew by $(( $(du -sk .git | cut -f1) - before )) kB"
+          time git fetch --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main'
+          echo "main: $(git rev-parse origin/main); commits on main's first-parent line here: $(git rev-list --count --first-parent origin/main); commits in all: $(git rev-list --count origin/main); .git grew by $(( $(du -sk .git | cut -f1) - before )) kB"
+          echo "the checkout itself is shallow: $(wc -l < .git/shallow 2>/dev/null || echo 0) commit(s) in .git/shallow; the first commit on main's line: $(git rev-list --first-parent origin/main | tail -1)"
       - name: Read with the workflow's own token
         shell: bash
         env:
@@ -62,9 +64,13 @@ jobs:
           import stage_b_authority as tool
           chain = tool.chain
           repo, run_id, attempt, env = os.environ["GITHUB_REPOSITORY"], int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]), os.environ["ENVIRONMENT"]
-          ok, calls = True, [0]
+          here = Path(".").resolve()
+          ok, calls, kinds, ever = True, [0], {}, {}
           def api(path):
               calls[0] += 1
+              kind = next((name for part, name in (("/check-runs/", "check runs and notices"), ("/compare/", "compare"), ("/jobs", "jobs"), ("/git/ref/", "main's ref"), ("/actions/workflows/", "runs of a workflow"), ("head_sha=", "runs of a commit"), ("/git/trees/", "tree"), ("/git/blobs/", "blob")) if part in path), "other")
+              kinds[kind] = kinds.get(kind, 0) + 1
+              ever[kind] = ever.get(kind, 0) + 1
               return tool.gh_api(path)
           def say(label, good, detail=""):
               global ok
@@ -72,6 +78,27 @@ jobs:
               print(("PASS " if good else "FAIL ") + label + (f": {detail}" if detail != "" else ""), flush=True)
           def clock():
               return datetime.now(timezone.utc).replace(microsecond=0)
+          def budget():
+              try:
+                  core = tool.gh_api("rate_limit")["resources"]["core"]
+                  return f"{core['remaining']} of {core['limit']} calls left this hour"
+              except Exception as exc:  # the probe goes on without it
+                  return f"not readable ({exc})"
+          def asked(label, sha):
+              before, started = calls[0], time.time()
+              kinds.clear()
+              said = tool.decide(api, repo, sha, env, now=clock(), root=here)
+              print(json.dumps(said, indent=1, sort_keys=True))
+              try:
+                  tool.check_verdict(said)
+                  whole = True
+              except Exception as exc:
+                  whole = False
+                  print(f"  not the form of a verdict: {exc}")
+              print(f"  {label}: rule {said['rule']}, {calls[0] - before} calls in {time.time() - started:.0f} s: {dict(sorted(kinds.items()))}", flush=True)
+              return said, whole, dict(kinds)
+
+          print(f"== 0. the token's budget: {budget()} ==")
 
           print("== 1. this run's jobs (actions: read) ==")
           this = api(f"repos/{repo}/actions/runs/{run_id}")
@@ -79,6 +106,8 @@ jobs:
           jobs = tool.jobs_of(api, repo, run, attempt)
           report = next(job for job in jobs if job["name"] == "report")
           say("the jobs of this run pass the tool's boundary", report["status"] == "completed" and report["conclusion"] == "success", f"{len(jobs)} jobs; report is job {report['id']}, run {run_id} attempt {attempt}, commit {run['head_sha']}")
+          mine_step = next((step for job in jobs if job["name"] == "read" for step in job["steps"] if step["status"] == "in_progress"), None)
+          print(f"NOTE this job's own running step, as GitHub lists it now: {mine_step}")
 
           print("== 2. the report job's notice (checks: read) ==")
           notes, waited = None, 0
@@ -98,21 +127,38 @@ jobs:
           say("exactly one environment notice, bound to that job's check run, and it is the key the job gave as its output", said == [env], f"{said} against {env!r}; waited {waited} s; {len(notes or [])} annotations on the job")
           say("the other annotation on the job came too and is not taken for the report", any(note["level"] == "warning" for note in notes or []))
 
-          print("== 3. a decision for this commit: new inputs, so the whole history and no evidence ==")
-          mine = tool.decide(api, repo, chain.compute(Path("."), "HEAD")["chain_fingerprint"], env, now=clock(), root=Path("."))
-          print(json.dumps(mine, indent=1, sort_keys=True))
-          say("a whole history was listed and read", mine["rule"] == "none" and mine["error"] is None and (mine["history"] or {}).get("listed", {}).get("exact-head-qualification.yml", 0) > 100, mine["history"])
+          print("== 3. main's line in this clone ==")
+          started = time.time()
+          line = tool.Mainline(here, tool.MAIN_REF)
+          say("main's first-parent line is whole in a clone this job made: it ends at a commit without a parent, not where the clone was cut", len(line.commits) > 2000, f"{len(line.commits)} commits back to {line.commits[-1]}, read in {time.time() - started:.1f} s")
+          say("and its tip is the commit GitHub says main is at", tool.github_main(api, repo) == line.tip, line.tip)
 
-          print("== 4. the same for main's own inputs (main's list does not name the tool yet) ==")
+          print("== 4. a decision for this commit: inputs main has never had ==")
+          head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+          mine, whole, _ = asked("this commit", head)
+          say("the whole line was searched, no commit on it has these inputs, and the answer is none", whole and mine["rule"] == "none" and mine["error"] is None and mine["history"]["first_parent_commits"] == len(line.commits) and mine["history"]["same_input_commits"] == 0, mine["history"])
+
+          print("== 5. the same for main's own inputs (main's list does not name the tool yet) ==")
           chain.REQUIRED_SELF_INPUTS = tuple(path for path in chain.REQUIRED_SELF_INPUTS if path != "scripts/stage_b_authority.py")
-          main = subprocess.run(["git", "rev-parse", "origin/main"], capture_output=True, text=True, check=True).stdout.strip()
-          theirs_f = chain.compute(Path("."), main)["chain_fingerprint"]
-          before, started = calls[0], time.time()
-          theirs = tool.decide(api, repo, theirs_f, env, now=clock(), root=Path("."))
-          print(json.dumps(theirs, indent=1, sort_keys=True))
-          say("jobs, the comparison with main, a check run and its annotations were read for a real green run on main", theirs["error"] is None and theirs["rule"] == "environment" and theirs["newest"] == "green" and theirs["source"]["why"].endswith("reported no single environment"),
-              f"rule {theirs['rule']}, {calls[0] - before} calls, {time.time() - started:.0f} s, fingerprints git/api {(theirs['history'] or {}).get('fingerprints_from_git')}/{(theirs['history'] or {}).get('fingerprints_from_api')}")
-          say("accept refuses that answer", tool.accept(json.dumps(theirs), fingerprint=theirs_f, environment=env, now=clock())[0] is False)
-          print(f"::notice title=stage-b-authority-probe::{'pass' if ok else 'FAIL'} notice={said} mine={mine['rule']} main={theirs['rule']} calls={calls[0]}")
+          theirs, whole, _ = asked("main's tip, open attempts are a no", line.tip)
+          say("every commit on main with these inputs had its runs listed by commit, and the answer has the form of a verdict", whole and theirs["error"] is None and theirs["rule"] not in ("unreadable", "incomplete") and theirs["history"]["same_input_commits"] >= 1 and theirs["history"]["runs"] >= 1,
+              f"rule {theirs['rule']}; {theirs['history']}; open attempts named: {theirs['pending']}")
+          say("accept refuses that answer", tool.accept(json.dumps(theirs), fingerprint=theirs["chain_fingerprint"], environment=env, now=clock())[0] is False)
+
+          print("== 6. and with the other setting for open attempts, so that a finished green is followed all the way ==")
+          tool.OPEN_ATTEMPTS_BLOCK = False
+          other, whole, seen = asked("main's tip, open attempts are named", line.tip)
+          tool.OPEN_ATTEMPTS_BLOCK = True
+          say("the answer has the form of a verdict", whole and other["error"] is None and other["rule"] not in ("unreadable", "incomplete"), f"rule {other['rule']}")
+          if other["rule"] == "environment":
+              say("jobs, the comparison with main, check runs and their annotations were read for a real green run on main, and it reported no environment", other["newest"] == "green" and other["source"]["why"].endswith("reported no single environment") and seen.get("check runs and notices", 0) >= 1 and seen.get("compare", 0) >= 1 and seen.get("jobs", 0) >= 1,
+                  f"run {other['source']['run_id']} on {other['source']['git_sha']}")
+          else:
+              print(f"NOTE the newest evidence for main's inputs is not a finished green right now (rule {other['rule']}), so the check runs of a green run were not read in this probe run")
+          say("accept refuses that answer too", tool.accept(json.dumps(other), fingerprint=other["chain_fingerprint"], environment=env, now=clock())[0] is False)
+          say("no tree and no blob was asked of GitHub in any of the three decisions: the inputs of main's commits came from this clone's git objects", "tree" not in ever and "blob" not in ever, dict(sorted(ever.items())))
+
+          print(f"== 7. the token's budget afterwards: {budget()}; this probe made {calls[0]} calls ==")
+          print(f"::notice title=stage-b-authority-probe::{'pass' if ok else 'FAIL'} notice={said} line={len(line.commits)} mine={mine['rule']} main={theirs['rule']} main-open-allowed={other['rule']} calls={calls[0]}")
           sys.exit(0 if ok else 1)
           PROBE
