@@ -377,14 +377,17 @@ class Trial:
         status, body = self.ask("POST", "/api/v1/pair/start", headers=self.admin)
         if status != 200:
             raise Refused(f"Ingen parringskode ({status}).")
-        return json.loads(body)["code"]
+        try:
+            return read_json(body)["code"]
+        except (ValueError, KeyError, TypeError) as why:
+            raise Refused("Riggens svar om en parringskode kan ikke læses.") from why
 
     def grant(self, device, give=True, what="personal-memory"):
         return self.ask("PUT" if give else "DELETE", f"/api/v1/admin/devices/{device}/grants/{what}", headers=self.admin)[0]
 
     def _paired(self):
         file = Path(self.env["MODELRIG_DATA"])
-        return json.loads(file.read_text(encoding="utf-8")).get("devices") or [] if file.exists() else []
+        return read_json(file.read_text(encoding="utf-8")).get("devices") or [] if file.exists() else []
 
     def devices(self):
         """Id, name and saved access of each but the script's own, from one reading: the words of the prompt."""
@@ -396,8 +399,8 @@ class Trial:
         where = f"{method} {path.partition('?')[0]}"
         try:
             status, answer = self.ask(method, path, body, token, headers)
-            said = json.loads(answer) if status == 200 else None
-        except (http.client.HTTPException, OSError, ValueError) as why:
+            said = read_json(answer) if status == 200 else None
+        except (http.client.HTTPException, OSError, ValueError, RecursionError) as why:
             raise Refused(f"Intet helt svar på {where} ({type(why).__name__}).") from why
         if not isinstance(said, dict):
             raise Refused(f"Riggen svarede {status} på {where}.")
@@ -462,6 +465,19 @@ def _about(one):
     if one["unavailable"]:
         raise Refused(f"Riggen kan ikke læse samtalen {one['id']}.")
     return one
+
+
+def read_json(text):
+    """As Python reads it, but with one meaning: no name twice in the same object, of which Python would keep the last,
+    and no number that is not JSON."""
+    def once(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a name is there twice")
+        return dict(pairs)
+
+    def no(name):
+        raise ValueError(f"{name} is not JSON")
+    return json.loads(text, object_pairs_hook=once, parse_constant=no)
 
 
 def _with(said, **fields):

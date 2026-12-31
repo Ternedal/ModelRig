@@ -851,6 +851,25 @@ class AtTheRig(unittest.TestCase):
                     self.assertEqual(it.on_the_rig()[0][1], about_revision)
                 else:
                     self.assertRaises(trial.Refused, it.on_the_rig)
+        # Said twice, in the text itself: Python's own reading keeps the last, which is the one that fits.
+        text = [json.dumps(said) for _, said in good]
+        self.assertEqual(self._asked(*((200, one) for one in text))[0].on_the_rig(), whole)
+        for n in range(3):
+            for name in ('"schema": ', '"has_more": ', '"title": ', '"revision": ', '"source": ', '"unavailable": ', '"id": ') + (('"content": ', '"seq": ', '"role": ', '"messages": ') if n == 1 else ('"next_cursor": ',)):
+                for first in ('"x", ', "null, ", "0, "):
+                    twice = list(text)
+                    self.assertIn(name, twice[n])
+                    twice[n] = twice[n].replace(name, name + first + name, 1)
+                    with self.subTest(answer=n, twice=name, first=first), self.assertRaises(trial.Refused):
+                        self._asked(*((200, one) for one in twice * 3), *[(500, "{}")] * 3)[0].on_the_rig()
+        for unknown, right in (('{"deep": [{"q": 1}]}', True), ('{"deep": [{"q": 1, "q": 1}]}', False), ('{"q": 1, "\\u0071": 1}', False), ("NaN", False), ("-Infinity", False), ("[" * 100000, False)):
+            answers = [one.replace('"title": ', f'"new": {unknown}, "title": ') for one in text]
+            it = self._asked(*((200, one) for one in answers * 3), *[(500, "{}")] * 3)[0]
+            with self.subTest(unknown[:40]):
+                if right:
+                    self.assertEqual(it.on_the_rig(), whole)
+                else:
+                    self.assertRaises(trial.Refused, it.on_the_rig)
         empty = (listed(a=1), read(1), listed(a=1))
         self.assertEqual(self._asked(*empty)[0].on_the_rig(), [(a, 1, "T", [])])
         for told in (good, empty):  # and the same wrong thing all three times
@@ -878,7 +897,7 @@ class AtTheRig(unittest.TestCase):
         self.assertEqual(list(given), [])
         Path(it.env["MODELRIG_DATA"]).write_text(json.dumps({"devices": [{"id": "s1", "name": "scriptet selv"}, {"id": "a1", "name": "pc"}]}), encoding="utf-8")
         self.assertEqual(it.devices(), [("a1", "pc", [])])
-        for answers in ([(500, "")], [code, TimeoutError()], [code, (200, "{")], [code, (200, {"device_id": "s1"})], [code, (429, "{}")],
+        for answers in ([(500, "")], [(200, "{")], [(200, "{}")], [(200, "[]")], [(200, '{"code": "A", "code": "B"}')], [code, TimeoutError()], [code, (200, "{")], [code, (200, {"device_id": "s1"})], [code, (429, "{}")],
                         [code, (200, {"device_id": "s1", "token": ""})], [code, ours, (503, "{}")], [code, ours, ConnectionResetError()], [code, ours, (200, {})],
                         *([code, ours, (200, {**said, key: other})] for key, other in (("device_id", "s2"), ("grant", "personal_memory"), ("enabled", False), ("enabled", 1)))):
             with self.subTest(answers), self.assertRaises((trial.Refused, OSError)):
