@@ -1273,6 +1273,9 @@ private fun ChatScreen(
         val voiceTokenAtStart = store.token
         val voiceKeyAtStart = if (voiceUsesCloud) store.cloudKey else null
         val voiceCloudModelAtStart = store.voiceCloudModel
+        // U4: the instructions a typed turn to the rig carries, so Kaliv is the same when spoken to.
+        // Not for a cloud answer: there only the spoken words leave the rig (the client drops them too).
+        val voiceSystemAtStart = if (voiceKeyAtStart == null) store.rigSystem.trim() else null
         // Per turn: a Stop of this turn can never be undone by the next turn
         // resetting a shared flag, and every callback below checks it.
         val cancellation = dk.ternedal.modelrig.voice.VoiceTurnCancellation()
@@ -1391,6 +1394,7 @@ private fun ChatScreen(
                         // turn's cleanup must not clear a text call's handle.
                         registerCall = { c -> cancellation.register(c) },
                         record = voiceRecord,
+                        system = voiceSystemAtStart,
                         // After Stop or barge-in nothing from this turn may
                         // touch the message list: by then it may belong to a
                         // new conversation ("Ny samtale" clears it in place).
@@ -2021,7 +2025,7 @@ private fun ChatScreen(
                                     ragSource = if (toolsWithRag) srcFilter else null,
                                     allowRagCloud = allowRagCloud,
                                     imageB64 = imageB64,
-                                    system = sys,
+                                    system = if (viaCloud) dk.ternedal.modelrig.logic.KalivPersona.forCloud(sys) else sys,
                                     registerCall = hook,
                                     onPhase = onPhase,
                                     conversationImageJobs = pictureJobs,
@@ -2058,7 +2062,7 @@ private fun ChatScreen(
                             bind = { rigKey != null && db.bindRig(cid, rigKey) },
                             stop = turnStop,
                         ) { rigClient, recorded, _ ->
-                            rigClient.ragChatStream(t, rigModel, srcFilter, registerCall = hook, record = recorded,
+                            rigClient.ragChatStream(t, rigModel, srcFilter, system = sys, registerCall = hook, record = recorded,
                                 onSources = onSources, onDelta = onDelta, onPhase = onPhase)
                         }
                         useCloud -> {
@@ -2325,7 +2329,7 @@ private fun ChatScreen(
                                     ragSource = if (toolsWithRag) srcFilter else null,
                                     allowRagCloud = allowRagCloud,
                                     imageB64 = null,
-                                    system = sys,
+                                    system = if (viaCloud) dk.ternedal.modelrig.logic.KalivPersona.forCloud(sys) else sys,
                                     registerCall = hook,
                                     onPhase = onPhase,
                                     conversationImageJobs = pictureJobs,
@@ -2358,7 +2362,7 @@ private fun ChatScreen(
                             bind = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
                             stop = turnStop,
                         ) { rigClient, recorded, _ ->
-                            rigClient.ragChatStream(t, rigModel, srcFilter, registerCall = hook, record = recorded,
+                            rigClient.ragChatStream(t, rigModel, srcFilter, system = sys, registerCall = hook, record = recorded,
                                 onSources = onSources, onDelta = onDelta, onPhase = onPhase)
                         }
                         useCloud -> {

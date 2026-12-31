@@ -248,6 +248,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         // U1-S3e: the rig records this voice turn (#2628, design doc section 15). Null:
         // unrecorded, exactly as before.
         record: RecordedTurn? = null,
+        /** The instructions a typed turn to the rig carries; without them the bare model answers aloud. */
+        system: String? = null,
         onTranscript: (String) -> Unit,
         onChunk: (index: Int, text: String, audioB64: String, utteranceId: String?) -> Unit,
         onDone: (reply: String, model: String?, viaCloud: Boolean) -> Unit,
@@ -266,6 +268,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
             payload.put("history", previous)
         }
         if (model != null) payload.put("model", model)
+        // Like the history: a cloud answer gets the spoken words alone.
+        if (cloudBaseUrl == null && cloudKey == null) system?.takeIf { it.isNotBlank() }?.let { payload.put("system", it) }
         if (cloudBaseUrl != null && cloudKey != null) {
             payload.put("llm_base_url", cloudBaseUrl)
             payload.put("llm_api_key", cloudKey)
@@ -509,6 +513,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         query: String,
         model: String?,
         sourceFilter: String?,
+        /** The instructions a typed turn to the rig carries (U4-P2a); the person chosen there comes first. */
+        system: String? = null,
         registerCall: ((okhttp3.Call) -> Unit)? = null,
         // U1-S3d: the rig records this document turn (#2628, design doc section 13). Null:
         // unrecorded, exactly as before.
@@ -523,6 +529,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
             .apply {
                 if (model != null) put("model", model)
                 if (sourceFilter != null) put("source", sourceFilter)
+                if (!system.isNullOrBlank()) put("system", system)
             }
             .toString()
             .toRequestBody(jsonType)
