@@ -189,7 +189,7 @@ def main():
     real = Path(tempfile.mkdtemp(prefix="a-real-rig-"))
     (real / "devices.json").write_text("not yours")
     before = everything_in(real)
-    for name in ("KALIV_DATA_DIR", "LOCALAPPDATA", "XDG_DATA_HOME", "MODELRIG_CONVERSATIONS_DIR"):
+    for name in ("KALIV_DATA_DIR", "KALIV_TOOLS_DIR", "LOCALAPPDATA", "XDG_DATA_HOME", "MODELRIG_CONVERSATIONS_DIR"):
         os.environ[name] = str(real)
     for name in ("MODELRIG_DATA", "MODELRIG_DB", "KALIV_AGENT3_MEMORY_DB", "KALIV_AUDIT_DB", "KALIV_TOOLS_STATE", "KALIV_SCHEDULES_DB"):
         os.environ[name] = str(real / "devices.json")
@@ -373,6 +373,33 @@ def main():
                 check(held(rig.env[store], lock), f"while it runs, a restore does not get the lock beside {store}")
             check(known_after := [m["value"] for m in rig.memories(watch)], "after one more restart the rig still remembers")
             check(not any("bar" in value for value in known_after), "but not what was forgotten or corrected", known_after)
+
+        print("a backup and a restore, on the trial's own files")
+        with Rig(folder, ollama) as rig:
+            assert rig.grant(tablet_id, what="conversations") == 200 and rig.grant(tablet_id) == 200
+            path, kept, dropped = "/api/v1/conversations", "5b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a21", "5b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a22"
+
+            def write(ident, number, text):
+                body = {"client_message_id": f"0a0f2f52-8f0a-4a7e-b3a5-55b1f6f1c{number}", "role": "user", "content": text}
+                return rig.ask("POST", f"{path}/{ident}/messages", body, tablet)[0]
+
+            for ident, number in ((kept, "101"), (dropped, "102")):
+                assert rig.ask("PUT", f"{path}/{ident}", {"title": "Test"}, tablet)[0] == 201 and write(ident, number, "før backuppen") == 201
+            code, told = rig.back_up()
+            check(code == 0 and "verified" in told, "a backup is made while it runs", told)
+            for cat in known("Kornblomst") or rig.memories(tablet)[:1]:
+                forgotten = cat["value"]
+                assert rig.ask("POST", FORGET, {"id": cat["id"], "version": cat["version"]}, tablet)[0] == 200
+            assert rig.ask("DELETE", f"{path}/{dropped}", token=tablet)[0] == 200 and write(kept, "103", "efter backuppen") == 201
+            code, told = rig.restore()
+            check(code == 0 and "stay so" in told and "kept as they are" in told, "it is put back, and says what is deleted since and what is newer here", (code, told))
+            check(rig.ask("GET", f"{path}/{dropped}", token=tablet)[0] == 410, "the conversation that was deleted stays deleted")
+            body = rig.ask("GET", f"{path}/{kept}/messages", token=tablet)[1]
+            check("før backuppen" in body and "efter backuppen" in body, "the other has what was said after the backup too", body)
+            check(any(m["value"] == forgotten for m in rig.memories(tablet)) and "NOTE" in told, "a memory that was forgotten after the backup is back, and a note says that it can be", told)
+            rig.env["KALIV_TOOLS_DIR"] = str(real)
+            code, told = rig.back_up()
+            check(code != 0 and "uden for" in told and str(real) in told, "and with one folder that is not the trial's, nothing is done", (code, told))
 
         print("the switches are off, as they are by default")
         with Rig(folder, ollama, memory=False) as rig:

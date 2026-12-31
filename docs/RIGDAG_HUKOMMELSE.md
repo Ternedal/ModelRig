@@ -25,7 +25,7 @@ python -I scripts\personal_memory_trial.py --sha <hele SHA> --model <en model fr
 `-I` skal med: ellers kan en fil i mappen, som Git ikke nævner, køre før kontrollen. Scriptet nægter uden.
 
 Scriptet tager koden ud af selve committen, bygger backenden, starter begge processer og giver en prompt: `par`, `enheder`, `adgang samtaler <navn>`,
-`adgang hukommelse <navn>`, `fratag samtaler <navn>`, `fratag hukommelse <navn>`, `genstart`, `husket` og `stop`. Det
+`adgang hukommelse <navn>`, `fratag samtaler <navn>`, `fratag hukommelse <navn>`, `genstart`, `backup`, `gendan`, `husket` og `stop`. Det
 
 - lægger **alt** i en ny, tom mappe og tager ingen `KALIV_*`- eller `MODELRIG_*`-indstillinger med fra vinduet;
 - bruger **port 8180** og en ledig port til workeren, aldrig 8080, 8099 eller Ollamas 11434. Bruger din rig andre
@@ -107,6 +107,21 @@ fra riggen, hver gang den åbnes; giv den et øjeblik.
 | 10 | Rig | `fratag samtaler <pc>`; prøv igen, og giv den tilbage | Hukommelse virker stadig; samtaler fra riggen gør ikke |
 | 11 | Telefon | Slet samtalen, og åbn listen på pc'en | Den er væk fra pc'en og kommer ikke igen efter `genstart` |
 
+**Backup og gendannelse** (kun prøvens egne data; giv først begge enheder begge slags adgang igen). `backup` og
+`gendan` bruger riggens eget værktøj, [scripts/BACKUP.md](../scripts/BACKUP.md), på prøvens mappe. Ligger en af filerne
+uden for den, gør de ingenting og siger hvilken. Værktøjets egne linjer er på engelsk.
+
+| # | Hvor | Gør | Bestået, når |
+|---|---|---|---|
+| 1 | Telefon | Lav to samtaler, "Bliver" og "Slettes", og skriv: Husk, at min testbåd hedder Anemone | Begge står på pc'en, og mindet står i Hukommelse |
+| 2 | Rig | Skriv `backup` | "Gjort."; telefonen kan bruges imens |
+| 3 | Telefon | Slet "Slettes", skriv én besked mere i "Bliver", og glem mindet om båden | Alt tre ses på pc'en |
+| 4 | Rig | Skriv `gendan` | "Gjort."; linjerne siger, at én samtale er slettet siden, og at minder kan være kommet tilbage |
+| 5 | Pc | Åbn listen over samtaler | "Slettes" er der ikke; "Bliver" har også den sidste besked |
+| 6 | Pc | Åbn Hukommelse | Mindet om båden er **kommet tilbage**. Det er kendt: en backup fra før Glem har det endnu. Glem det igen |
+
+Backups med samtaler eller minder slettes efter 30 dage. Det kan ikke ses her; det er prøvet i CI med ændrede datoer.
+
 **2. Når noget går i stykker** (skriv et nyt opdigtet minde først)
 
 | # | Gør | Bestået, når |
@@ -124,6 +139,6 @@ fra riggen, hver gang den åbnes; giv den et øjeblik.
 
 ## Hvad prøven ikke afgør
 
-Det krypterede lager og dets indeks, rigtige oplysninger, backup og opbevaring (O4), Ollamas egress-lås og de
+Det krypterede lager og dets indeks, rigtige oplysninger, riggens egen backup og de 30 dage (O4), Ollamas egress-lås og de
 øvrige stop under "Activation stops". **En grøn prøve tænder ikke for noget.** Send SHA, model, tabellerne og det,
 der undrede dig; skriv aldrig rigtige oplysninger ind.

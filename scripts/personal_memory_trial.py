@@ -191,6 +191,7 @@ class Trial:
             "KALIV_DATA_DIR": inside("data"), "LOCALAPPDATA": inside("local"), "XDG_DATA_HOME": inside("local"),
             "MODELRIG_DB": inside("rag.db"), "KALIV_AGENT3_MEMORY_DB": inside("memory.db"), "KALIV_AGENT3_MEMORY_STORE": "legacy",
             "MODELRIG_DATA": inside("devices.json"), "MODELRIG_CONVERSATIONS_DIR": inside("conversations"),
+            "KALIV_TOOLS_DIR": inside("notes"),  # or notes would be written to, and restored over, the real ones in Documents
             "MODELRIG_HOST": host, "MODELRIG_PORT": str(port), "MODELRIG_WORKER_URL": f"http://127.0.0.1:{self.worker_port}",
             "MODELRIG_OLLAMA_URL": ollama, "MODELRIG_GEN_MODEL": model, "MODELRIG_ADMIN_KEY": admin_key,
             "KALIV_PERSONAL_MEMORY_GRANT_ADMIN": "1", "KALIV_CONVERSATIONS_GRANT_ADMIN": "1",
@@ -206,6 +207,7 @@ class Trial:
             # A venv's python.exe only starts the real one, which would then be a process we did not
             # start. As multiprocessing does it: the real one, told which venv it is in.
             python, more = sys._base_executable, {"__PYVENV_LAUNCHER__": sys.executable}
+        self._python = [python], {**self.env, **more}
         return (([python, "-m", "uvicorn", "app.entrypoint:app", "--host", "127.0.0.1", "--port", str(self.worker_port)],
                  self.worker_port, {**self.env, **more}),
                 ([str(self.backend)], self.port, self.env))
@@ -380,6 +382,29 @@ class Trial:
     def grant(self, device, give=True, what="personal-memory"):
         return self.ask("PUT" if give else "DELETE", f"/api/v1/admin/devices/{device}/grants/{what}", headers=self.admin)[0]
 
+    def _backup_tool(self, *args):
+        """The rig's own tool, on the trial's files. It refuses before it does anything if one of them is not the trial's."""
+        self.commands()
+        python, env = self._python
+        done = subprocess.run([*python, "-c", ON_OUR_FILES, str(self.folder), *args], cwd=self.folder, env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+        return done.returncode, done.stdout.decode("utf-8", "replace")
+
+    def back_up(self):
+        """While both run, as the scheduled one does."""
+        return self._backup_tool("create", "--out", str(self.folder / "backups"))
+
+    def restore(self):
+        """The newest backup, over what is there. Both are stopped for it, and started again whatever came of it."""
+        made = sorted((self.folder / "backups").glob("kaliv-backup-*.tar.gz"), key=lambda path: path.stat().st_mtime_ns)
+        if not made:
+            return 1, "Der er ingen backup endnu. Skriv: backup"
+        self.stop()
+        try:
+            return self._backup_tool("restore", str(made[-1]), "--force")
+        finally:
+            self.start()
+
     def _paired(self):
         file = Path(self.env["MODELRIG_DATA"])
         return json.loads(file.read_text(encoding="utf-8")).get("devices") or [] if file.exists() else []
@@ -517,6 +542,21 @@ def check_model(model, ollama=OLLAMA):
 # The two are given and taken each for itself: the word of the prompt, the name in the address, and the name in the file.
 ACCESS = {"samtaler": ("conversations", "conversations"), "hukommelse": ("personal-memory", "personal_memory")}
 
+ON_OUR_FILES = """
+import os, sys
+from app import backup
+ours, outside = os.path.realpath(sys.argv[1]), []
+for path in [item.path for item in backup.items()] + [backup._folders_file(), backup._alone_file()]:
+    try:
+        inside = os.path.commonpath([ours, os.path.realpath(path)]) == ours
+    except ValueError:  # another drive
+        inside = False
+    outside += [] if inside else [path]
+if outside:
+    sys.exit(f"Ikke gjort: {', '.join(outside)} ligger uden for proevens mappe.")
+sys.exit(backup.main(sys.argv[2:]))
+"""
+
 HELP = """
   par                         ny parringskode (én til hver enhed)
   enheder                     hvem der er parret, og hvad de har adgang til
@@ -525,6 +565,8 @@ HELP = """
   fratag samtaler <navn>      tag den ene adgang tilbage; den anden bliver
   fratag hukommelse <navn>
   genstart                    stop og start backend og worker
+  backup                      tag en backup af prøvens egne data, mens det hele kører
+  gendan                      stop, læg den nyeste backup tilbage, og start igen
   husket                      hvad der kom ud af de seneste beskeder (ikke hvad der stod i dem)
   stop                        stop det hele og ryd op
 """
@@ -565,6 +607,10 @@ def at_the_rig(trial, say=print, read=input):
             trial.stop()
             trial.start()
             say("  Startet igen.")
+        elif word in ("backup", "gendan"):
+            code, told = trial.back_up() if word == "backup" else trial.restore()
+            say("\n".join("  " + line for line in told.splitlines()))
+            say("  Gjort." if code == 0 else f"  Ikke gjort, eller ikke det hele ({code}). Læs linjerne ovenfor.")
         elif word == "husket":
             say("\n".join("  " + line for line in trial.written().splitlines() if "audit=personal_memory_turn" in line) or "  Intet endnu.")
         elif word:

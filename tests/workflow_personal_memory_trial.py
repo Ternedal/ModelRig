@@ -710,6 +710,32 @@ class AtTheRig(unittest.TestCase):
             self.assertEqual("også dem uden adgang til hukommelsen" in told[-1], before)  # said before it is given
 
 
+    def test_a_backup_and_a_restore_say_what_came_of_them(self):
+        it = mock.Mock(lost=None)
+        it.back_up.return_value, it.restore.return_value = (0, "backup: x\nverified"), (1, "NOTE: y")
+        typed, said = iter(["backup", "gendan", "stop"]), []
+        trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
+        self.assertEqual(said[1:], ["  backup: x\n  verified", "  Gjort.", "  NOTE: y", "  Ikke gjort, eller ikke det hele (1). Læs linjerne ovenfor."])
+
+    def test_a_restore_starts_the_trial_again_whatever_came_of_it(self):
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        it, order = trial.Trial(folder, "backend", model="m", admin_key="k"), []
+        it.stop, it.start = lambda: order.append("stop"), lambda: order.append("start")
+        self.assertIn("ingen backup", it.restore()[1])
+        self.assertEqual(order, [])
+        (folder / "backups").mkdir()
+        (folder / "backups" / "kaliv-backup-20261231-120000.tar.gz").write_bytes(b"x")
+        with mock.patch.object(it, "_backup_tool", side_effect=OSError("away")), self.assertRaises(OSError):
+            it.restore()
+        self.assertEqual(order, ["stop", "start"])
+
+    def test_nothing_of_the_trial_is_kept_among_the_real_notes(self):
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        self.assertEqual(trial.Trial(folder, "backend", model="m", admin_key="k").env["KALIV_TOOLS_DIR"], str(folder / "notes"))
+
+
 MISSING = [name for name, there in (("go", shutil.which("go")), ("fastapi", importlib.util.find_spec("fastapi")), ("uvicorn", importlib.util.find_spec("uvicorn"))) if not there]
 
 
