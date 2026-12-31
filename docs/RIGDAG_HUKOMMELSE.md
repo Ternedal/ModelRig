@@ -154,8 +154,8 @@ Trin 4 er beviset for riggen; trin 3 og 5 viser kun, hvad appene gør.
 |---|---|---|
 | 1 | Telefon: Husk, at min testhest hedder Rønnebær; luk appen, så snart svaret er færdigt | Mindet står i Hukommelse, når appen åbnes igen, inden for et minut |
 | 2 | Telefon i flytilstand, tryk Glem ved Rønnebær | "Riggen kan ikke nås. Intet er ændret." Slå flytilstand fra, og hent listen igen: mindet er der stadig |
-| 3 | Telefon: Glem Rønnebær, og tryk straks Tilbage; åbn Hukommelse igen | Der står, hvad der skete, og listen på pc'en siger det samme |
-| 4 | Telefon: Husk, at min testfugl hedder Lavendel. Ret det til: Husk, at min testfugl hedder Timian; vend skærmen under rettelsen | Appen går ikke ned, og telefon og pc viser det samme ene minde om fuglen |
+| 3 | Telefon: Glem Rønnebær, og tryk straks Tilbage; åbn Hukommelse igen | Der står, om det lykkedes; notér det. Hent listen igen på begge: lykkedes det, er mindet væk på begge; ellers står det på begge |
+| 4 | Telefon: Husk, at min testfugl hedder Lavendel. Ret det til: Husk, at min testfugl hedder Timian; vend skærmen under rettelsen | Appen går ikke ned og siger, om det lykkedes; notér det. Hent listen igen på begge: lykkedes det, står der Timian og ikke Lavendel; ellers kun Lavendel. Begge viser det samme |
 | 5 | Rig: `fratag hukommelse <telefonens navn>` med Hukommelse åben; tryk Hent igen på telefonen | Listen ryddes, og appen siger hvorfor. Efter `adgang hukommelse <telefonens navn>` og Hent igen står mindet om fuglen der |
 | 6 | Telefon: skærmbillede af Hukommelse, mens mindet står der, og se på listen over åbne apps | Intet minde kan ses |
 | 7 | Telefon: skriv to gange lige efter hinanden: Husk, at min testged hedder Kløver. Glem mindet på pc'en, så snart det står der | Det er der ikke efter et minut, og heller ikke efter `genstart` |
