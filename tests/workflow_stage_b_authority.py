@@ -543,7 +543,8 @@ class GitHub:
         self.corrupt: tuple[int, object] | None = None
 
     def run(self, run_id: int, created: float, attempts: list[list[dict]], *, on: str = "f6", sha: str | None = None, event: str = "push", branch: str = "main", repo: str = REPO, workflow: str = MAIN.workflow,
-            status: str = "completed", conclusion: str | None = None, environment: object = ENV, behind_main: bool | None = None, other_notes: list | None = None, calls_chain: bool | None = None) -> "GitHub":
+            status: str = "completed", conclusion: str | None = None, environment: object = ENV, behind_main: bool | None = None, other_notes: list | None = None, calls_chain: bool | None = None,
+            references: tuple = ()) -> "GitHub":
         sha = sha or C[on]
         calls_chain = any(workflow == source.workflow for source in tool.SOURCES) if calls_chain is None else calls_chain
         if conclusion is None and status == "completed":
@@ -554,7 +555,7 @@ class GitHub:
         self.runs.append({"id": run_id, "head_sha": sha, "event": event, "head_branch": branch, "head_repository": {"full_name": repo}, "repository": {"full_name": REPO}, "path": f".github/workflows/{workflow}",
                           "workflow_id": 1000 + sum(map(ord, workflow)), "run_attempt": max(len(attempts), 1), "status": status, "conclusion": conclusion if status == "completed" else None, "created_at": at(created),
                           "run_started_at": min(newest) if len(attempts) > 1 and newest else at(created), "updated_at": max([at(created), *times]) if status == "completed" else at(0),
-                          "referenced_workflows": [{"path": f"{REPO}/.github/workflows/_tests.yml@{sha}", "sha": sha, "ref": f"refs/heads/{branch}"}, {"path": f"{REPO}/{tool.CHAIN_WORKFLOW}@{sha}", "sha": sha, "ref": f"refs/heads/{branch}"}] if calls_chain else []})
+                          "referenced_workflows": [{"path": path, "sha": sha, "ref": f"refs/heads/{branch}"} for path in (*references, *((f"{REPO}/.github/workflows/_tests.yml@{sha}", f"{REPO}/{tool.CHAIN_WORKFLOW}@{sha}") if calls_chain else ()))]})
         behind_main = sha in (C[name] for name in ("f6", "f5", "g4", "f3", "f2", "f1", "nolist")) if behind_main is None else behind_main
         self.compare[sha] = {"status": "ahead" if behind_main else "diverged", "base_commit": {"sha": sha}, "merge_base_commit": {"sha": sha if behind_main else "0" * 40}}
         for number, jobs in enumerate(attempts or [[]], start=1):
@@ -841,6 +842,15 @@ check(rule(one_green().run(8, 2, [], workflow="nightly.yml", on="f5")) == (True,
 stranger = one_green().run(8, 2, [], workflow="nightly.yml", on="f5", calls_chain=True)
 check(stranger.decide()["rule"] == "unreadable" and "nightly.yml calls the chain, and that workflow is not one of the known callers" in stranger.decide()["error"],
       "P2-A.2: a run of a workflow that calls the chain and is not one of the four known callers, for a commit with these inputs: its jobs' names are not known, so it is not passed by: unreadable")
+near = (f"{REPO}/.github/workflows/_tests.yml@{C['f5']}", f"{REPO}/.github/workflows/not_stage_b_slices.yml@{C['f5']}", f"{REPO}/{tool.CHAIN_WORKFLOW}.old@{C['f5']}", f"{REPO}/.github/workflows/other.yml@refs/heads/_stage_b_slices.yml")
+check(rule(one_green().run(8, 2, [], workflow="nightly.yml", on="f5", references=near)) == (True, None, 7),
+      "P2-A.2: a run that references other reusable workflows, also ones whose names are near the chain's, does not call the chain: the chain is its whole path, up to the @")
+elsewhere = one_green().run(8, 2, [], workflow="nightly.yml", on="f5", references=(f"other/place/{tool.CHAIN_WORKFLOW}@{C['f5']}",))
+check(elsewhere.decide()["rule"] == "unreadable" and "calls the chain" in elsewhere.decide()["error"], "a workflow of that path in another repository counts as the chain: a doubt is not passed by")
+record = one_green().runs[0]
+check(tool._run(record, REPO)["calls_chain"] is True and tool._run(dict(record, run_started_at=record["created_at"], updated_at=record["created_at"]), REPO)["id"] == 7, "(a run made, started and last changed in one second is in order)")
+for label, changed in (("started before it was made", {"run_started_at": at(7)}), ("last changed before it started", {"updated_at": at(6.5)}), ("last changed before it was made", {"run_started_at": at(7), "updated_at": at(6.5)})):
+    refused(lambda: tool._run(dict(record, **changed), REPO), f"P2-D.2a: a run's record that says it {label} is refused where it is read, whatever else is read later")
 check(rule(one_green().run(8, 2, [], workflow="nightly.yml", on="g4", calls_chain=True)) == (True, None, 7) and rule(one_green().run(8, 2, [], workflow="nightly.yml", on="f5", calls_chain=True, repo="fork/repo")) == (True, None, 7),
       "the same for a commit with other inputs, or in another repository's name, is not read")
 check(rule(GitHub().run(7, 6, [nine()[-1:]], calls_chain=False)) == (False, "none", None), "a run of a known caller that does not say it calls the chain, and lists none of the chain's jobs (a caller from before it called the chain), shows nothing")
