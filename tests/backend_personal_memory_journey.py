@@ -356,6 +356,12 @@ def main():
             check(read()[0] == 403, "a device without access to conversations cannot read it")
             check(rig.grant(reader_id, what="conversations") == 200 and "Pjuske" in read()[1], "one with access to conversations can", read())
             check(rig.ask("POST", LIST, {"cursor": ""}, reader)[0] == 403, "although it has no access to memory")
+            check(untouched(rig.say(reader, QUESTION)), "and a question of its own reaches the model without the memory")
+            check(rig.access()[reader_id] == ["samtaler"] and rig.access()[tablet_id] == ["samtaler", "hukommelse"], "the prompt shows what each may use", rig.access())
+            check(rig.grant(tablet_id, give=False) == 200 and rig.ask("GET", f"/api/v1/conversations/{told}/messages", token=tablet)[0] == 200
+                  and rig.ask("POST", LIST, {"cursor": ""}, tablet)[0] == 403, "taking memory from the tablet leaves it the conversations")
+            check(rig.grant(tablet_id) == 200 and rig.grant(tablet_id, give=False, what="conversations") == 200 and rig.ask("GET", f"/api/v1/conversations/{told}/messages", token=tablet)[0] == 403
+                  and rig.ask("POST", LIST, {"cursor": ""}, tablet)[0] == 200, "and taking the conversations leaves it memory")
             for cat in known("Pjuske"):
                 assert rig.ask("POST", FORGET, {"id": cat["id"], "version": cat["version"]}, watch)[0] == 200
             check(not known("Pjuske") and "Pjuske" in read()[1], "and it can also after the memory is forgotten, as the text says", read())

@@ -24,8 +24,8 @@ python -I scripts\personal_memory_trial.py --sha <hele SHA> --model <en model fr
 
 `-I` skal med: ellers kan en fil i mappen, som Git ikke nævner, køre før kontrollen. Scriptet nægter uden.
 
-Scriptet tager koden ud af selve committen, bygger backenden, starter begge processer og giver en prompt: `par`, `enheder`, `adgang <navn>`,
-`fratag <navn>`, `genstart`, `husket` og `stop`. Det
+Scriptet tager koden ud af selve committen, bygger backenden, starter begge processer og giver en prompt: `par`, `enheder`, `adgang samtaler <navn>`,
+`adgang hukommelse <navn>`, `fratag samtaler <navn>`, `fratag hukommelse <navn>`, `genstart`, `husket` og `stop`. Det
 
 - lægger **alt** i en ny, tom mappe og tager ingen `KALIV_*`- eller `MODELRIG_*`-indstillinger med fra vinduet;
 - bruger **port 8180** og en ledig port til workeren, aldrig 8080, 8099 eller Ollamas 11434. Bruger din rig andre
@@ -47,9 +47,11 @@ Spørger Windows Firewall, så tillad private netværk; ellers kan telefonen ikk
 **Modellen** er den, der foreslår, hvad der skal huskes. Chat med den samme, ellers skal Ollama skifte model efter
 hvert svar.
 
-**Par** telefon og pc (skriv `par` én gang til hver), og skriv `adgang <navn>` for begge. Pc-appens lokale URL er
+**Par** telefon og pc (skriv `par` én gang til hver). Adgang til samtaler og til hukommelse er to ting og gives hver
+for sig: skriv **både** `adgang samtaler <navn>` og `adgang hukommelse <navn>` for hver af de to. `enheder` viser, hvem
+der har hvad. Pc-appens lokale URL er
 `http://127.0.0.1:8180`, stien `/api/v1/chat`; på telefonen er det riggens adresse med `:8180`. Par også en tredje enhed, hvis du har en; den skal *ikke* have
-adgang. Telefonens parring med den rigtige rig gælder ikke her og skal laves igen bagefter.
+adgang til at begynde med. Telefonens parring med den rigtige rig gælder ikke her og skal laves igen bagefter.
 
 **I appene:** riggen er valgt (ikke skyen), og **værktøjer og dokumenter er slået fra**. Kun almindelige
 beskeder til riggen læser og skriver hukommelse. Tale gør det heller ikke.
@@ -88,6 +90,23 @@ Brug en **ny samtale** til hvert spørgsmål; ellers kan svaret komme fra samtal
 | 10 | Pc | Hent listen igen; ny samtale: samme spørgsmål | Mindet er væk; svaret kender det ikke |
 | 11 | Rig | Skriv `genstart`; spørg igen på begge | Det kommer ikke tilbage |
 
+**Samtalerne for sig** (fortsæt på en anden enhed; spørgsmålene bruger ikke hukommelsen). Listen over samtaler henter
+fra riggen, hver gang den åbnes; giv den et øjeblik.
+
+| # | Hvor | Gør | Bestået, når |
+|---|---|---|---|
+| 1 | Pc | Ny samtale: Skriv et kort digt om en rød cykel | Svaret slutter normalt |
+| 2 | Telefon | Åbn listen over samtaler, og åbn den fra pc'en | Spørgsmål og svar står der, én gang |
+| 3 | Telefon | Fortsæt i den: Gør det kortere | Svaret handler om digtet |
+| 4 | Pc | Åbn listen igen, og åbn samtalen | Telefonens besked og svaret står der, én gang |
+| 5 | Rig | Skriv `genstart`; gentag 3 og 4 med en ny besked | Som før; intet mangler eller står dobbelt |
+| 6 | Telefon | Flytilstand til og fra, og åbn listen | Samtalen er der stadig og kan fortsættes |
+| 7 | Rig | Skriv `adgang samtaler <tredje enhed>`; åbn listen på den | Den kan læse samtalerne, også et svar, der bygger på et minde |
+| 8 | Tredje enhed | Ny samtale: Hvad hedder mit testprojekt? Åbn Hukommelse | Svaret kender det ikke; ingen adgang til Hukommelse |
+| 9 | Rig | `fratag hukommelse <pc>`; brug begge dele på pc'en, og giv den tilbage | Samtalerne virker stadig; Hukommelse gør ikke |
+| 10 | Rig | `fratag samtaler <pc>`; prøv igen, og giv den tilbage | Hukommelse virker stadig; samtaler fra riggen gør ikke |
+| 11 | Telefon | Slet samtalen, og åbn listen på pc'en | Den er væk fra pc'en og kommer ikke igen efter `genstart` |
+
 **2. Når noget går i stykker** (skriv et nyt opdigtet minde først)
 
 | # | Gør | Bestået, når |
@@ -96,7 +115,7 @@ Brug en **ny samtale** til hvert spørgsmål; ellers kan svaret komme fra samtal
 | 2 | Telefon i flytilstand, tryk Glem | "Riggen kan ikke nås. Intet er ændret." Mindet er der stadig bagefter |
 | 3 | Telefon: Glem, og tryk straks Tilbage; åbn Hukommelse igen | Der står, hvad der skete, og listen passer |
 | 4 | Telefon: vend skærmen under en rettelse | Appen går ikke ned, og listen passer |
-| 5 | Rig: `fratag <telefonens navn>` med Hukommelse åben; tryk Hent igen på telefonen | Listen ryddes, og appen siger hvorfor |
+| 5 | Rig: `fratag hukommelse <telefonens navn>` med Hukommelse åben; tryk Hent igen på telefonen | Listen ryddes, og appen siger hvorfor |
 | 6 | Telefon: skærmbillede af Hukommelse, og se på listen over åbne apps | Intet minde kan ses |
 | 7 | Skriv den samme "Husk …" to gange lige efter hinanden, og glem mindet på pc'en med det samme | Det kommer ikke tilbage af sig selv |
 | 8 | Slå TalkBack til (telefon) og Oplæser (pc): Ret og Glem | Knapper og beskeder læses op |
