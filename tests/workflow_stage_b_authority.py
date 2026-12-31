@@ -1481,6 +1481,99 @@ check(run(["fingerprint-of", "e" * 40, "--repo", REPO], api=TREES["e" * 40].__ge
 check(run(["fingerprint-of", four, "--repo", REPO], api=tree_api(CLONE, four).__getitem__)[:2] == (1, "none\n"), "for a commit without an input list it prints the one word none, with exit 1")
 code, text, why = run(["fingerprint-of", "e" * 40, "--repo", REPO], api=down)
 check((code, text, why) == (1, "", "no network\n"), "and when GitHub does not answer it prints nothing but the reason, with exit 1")
+
+print("== the wiring: one question, and the answer held against the run that happened (D15.16) ==")
+
+
+def asks(hub: GitHub, ask: str = "pr", environment: object = ENV, clock=None, **more: object) -> dict:
+    return tool.ask(hub.api, REPO, C[ask] if ask in C else ask, environment, clock=clock or (lambda: NOW), root=more.pop("root", CLONE), **more)
+
+
+def instead_of_decide(answer):
+    """Run ``ask`` with ``decide`` giving something else: what its answer is turned into, or the thing itself."""
+    real = tool.decide
+    tool.decide = lambda *a, **k: answer(real(*a, **k)) if callable(answer) else answer
+    try:
+        return asks(one_green())
+    finally:
+        tool.decide = real
+
+
+hub = one_green()
+asked = asks(hub)
+check(sorted(asked) == ["lookup", "rule", "verdict", "why"] and (asked["lookup"], asked["rule"], asked["why"]) == ("reusable", None, "a whole, fresh yes") and asked["verdict"] == yes,
+      "D15.16: asked for inputs a green chain run on main may stand in for, the answer is the yes decide gives, and accept takes it: reusable")
+check(asked["verdict"]["history"]["api_calls"] == len(hub.calls), "taking the answer reads nothing more from GitHub: every call was the decision's own")
+kinds = []
+for want, hub, more in (("environment", one_green(), {"environment": OTHER_ENV}), ("red", also_red(one_green(), 1.5, 1), {}), ("pending", waiting(), {}), ("none", GitHub(), {}), ("age", edge(1), {}),
+                        ("unsettled", red_at(7, 4).run(7, 6, [nine(began=5, ended=3)]), {}), ("ref", GitHub().run(7, 6, [nine()], behind_main=False), {}), ("incomplete", behind, {}),
+                        ("unreadable", GitHub(), {"environment": None}), ("unreadable", one_green(), {"ask": "no-such-commit"})):
+    got = asks(hub, **more)
+    kinds.append(want)
+    check((got["lookup"], got["rule"]) == ("not-reusable", want) and got["verdict"]["reuse"] is False and got["verdict"]["rule"] == want and well_formed(got["verdict"]) and got["why"] != "a whole, fresh yes",
+          f"D15.16: a whole no is not-reusable with its own rule: {want}{' (the asker cannot reckon its own inputs)' if more.get('ask') else ''}")
+check(sorted(set(kinds)) == sorted(tool.RULES), "every rule the tool has was asked for here")
+ticks = iter((NOW, NOW + tool.LANDING_WINDOW + timedelta(seconds=1)))
+late = asks(one_green(), clock=lambda: next(ticks))
+check((late["lookup"], late["rule"]) == ("unreadable", None) and late["verdict"] == yes and "seconds old" in late["why"],
+      "D15.16: a yes that took longer to make than a yes is good for is not taken: the clock is read again after the decision, not carried over from before it")
+ticks = iter((NOW, NOW + tool.LANDING_WINDOW))
+check(asks(one_green(), clock=lambda: next(ticks))["lookup"] == "reusable", "(a yes exactly as old as a yes may be is taken)")
+for label, answer in (("a yes that names other inputs than the asker reckons for the commit", lambda said: {**said, "chain_fingerprint": FP["G"]}), ("a whole yes for another environment than the asker's", lambda said: {**said, "environment": OTHER_ENV, "source": {**said["source"], "environment": OTHER_ENV}}),
+                      ("a yes whose source ran in another environment than it names", lambda said: {**said, "environment": OTHER_ENV}),
+                      ("a yes with a field too many", lambda said: {**said, "note": "trust me"}), ("a yes of another schema", lambda said: {**said, "schema": "kaliv-stage-b-chain-authority/v2"}),
+                      ("a yes without its source", lambda said: {**said, "source": None}), ("a bare yes", {"reuse": True, "rule": None}), ("the word yes", "yes"), ("nothing", None), ("a list", [yes]),
+                      ("a no without a rule", lambda said: {**said, "reuse": False}), ("a no with a rule the tool does not have", lambda said: {**said, "reuse": False, "rule": "probably"})):
+    got = instead_of_decide(answer)
+    check((got["lookup"], got["rule"]) == ("unreadable", None) and got["why"] != "a whole, fresh yes", f"D15.16: {label} in place of the decision is unreadable, never reusable and never a no with a rule")
+check(instead_of_decide(lambda said: said)["lookup"] == "reusable" and tool.decide.__name__ == "decide", "(the same route with the decision left as it was gives the yes, and the tool is as it was afterwards)")
+check(well_formed({**yes, "environment": OTHER_ENV, "source": {**yes["source"], "environment": OTHER_ENV}}) and well_formed({**yes, "chain_fingerprint": FP["G"]}),
+      "(a yes for another environment, and one for other inputs, each have the form of a verdict: what refuses them is that they are not for what the asker asked)")
+refused(lambda: tool.ask(one_green().api, REPO, C["pr"], ENV, clock=None, root=CLONE), "ask without a clock does not guess the time", TypeError)
+
+words = []
+for lookup, rule_, actual, want in (("reusable", "", "success", ("agree", "reusable", None)), ("reusable", "", "failure", ("disagree", "reusable", None)), ("reusable", "", "cancelled", ("not-comparable", "reusable", None)),
+                                    ("reusable", "", "skipped", ("not-comparable", "reusable", None)), ("reusable", None, "success", ("agree", "reusable", None)),
+                                    ("none", "", "success", ("would-miss", "none", None)), ("", "", "failure", ("would-miss", "none", None)), (None, None, "success", ("would-miss", "none", None)),
+                                    ("unreadable", "", "success", ("would-miss", "unreadable", None)), ("unreadable", "", "failure", ("would-miss", "unreadable", None)),
+                                    *((("not-reusable", name, actual, ("would-miss", "not-reusable", name))) for name in tool.RULES for actual in chain.ACTUAL_RESULTS)):
+    report = tool.shadow(lookup, rule_, actual)
+    words.append(report["lookup"])
+    check((report["outcome"], report["lookup"], report["rule"]) == want and report["actual"] == actual and report["ok"] is True and sorted(report) == ["actual", "lookup", "ok", "outcome", "rule"]
+          and chain.parse_shadow_notice(chain.shadow_notice(report)) == {key: report[key] for key in ("outcome", "lookup", "rule", "actual")},
+          f"D15.16: the asking job said {lookup or 'nothing'!s}{' ' + rule_ if rule_ else ''}, the chain ended {actual}: {want[0]}, and the report is one the notice can carry and the count can read back")
+check(sorted(set(words)) == sorted(chain.SHADOW_LOOKUPS), "the four words of the notice are the four the wiring can say")
+for label, lookup, rule_ in (("a yes with a rule", "reusable", "red"), ("a no without a rule", "not-reusable", ""), ("a no with a rule the tool does not have", "not-reusable", "probably"), ("nothing asked, with a rule", "none", "red"),
+                             ("an unreadable answer with a rule", "unreadable", "age"), ("a word the wiring does not have", "maybe", ""), ("the right word in capitals", "REUSABLE", ""), ("a yes with a space after it", "reusable ", ""),
+                             ("a number", 1, ""), ("a rule that is a number", "not-reusable", 7), ("a rule that is a list", "not-reusable", ["red"])):
+    for actual in chain.ACTUAL_RESULTS:
+        report = tool.shadow(lookup, rule_, actual)
+        check((report["outcome"], report["lookup"], report["rule"]) == ("would-miss", "unreadable", None) and chain.parse_shadow_notice(chain.shadow_notice(report)) is not None,
+              f"D15.16: {label}, next to a chain that ended {actual}, is unreadable: it is never a yes, so it can neither agree nor disagree")
+for actual in ("", "green", "SUCCESS", None, "neutral", "timed_out"):
+    refused(lambda: tool.shadow("reusable", "", actual), f"D15.16: a chain result GitHub does not give a called workflow ({actual!r}) is refused, not compared")
+
+code, text, _ = run(["ask", "--environment", ENV, "--repo", REPO, C["pr"]], api=one_green().api, root=CLONE, now=NOW)
+check(code == 0 and json.loads(text)["lookup"] == "reusable" and json.loads(text)["verdict"] == yes, "ask prints the word and the answer as JSON, with exit 0")
+code, text, _ = run(["ask", "--environment", ENV, "--repo", REPO, C["pr"]], api=down, root=CLONE, now=NOW)
+check(code == 0 and (json.loads(text)["lookup"], json.loads(text)["rule"]) == ("not-reusable", "unreadable"), "when GitHub cannot be reached ask still exits 0, and the word is a no")
+none = GitHub()
+check(run(["ask", "--environment", "not a key!", "--repo", REPO], api=none.api, root=CLONE)[0] == 2 and run(["ask", "--environment", ENV, "--repo", "norepo"], api=none.api, root=CLONE)[0] == 2 and run(["ask", "--repo", REPO], api=none.api, root=CLONE)[0] == 2
+      and run(["ask", "--environment", ENV, "--repo", REPO, "--max-age-days", "31"], api=none.api, root=CLONE)[0] == 2 and not none.calls, "ask called wrongly: exit 2, and nothing is read")
+written = WORK / "outputs.txt"
+for label, hub, want in (("a yes", one_green(), "lookup=reusable\nrule=\n"), ("a no", waiting(), "lookup=not-reusable\nrule=pending\n"), ("an answer that could not be read", None, "lookup=not-reusable\nrule=unreadable\n")):
+    written.write_text("earlier=kept\n", encoding="utf-8")
+    code, text, _ = run(["ask", "--environment", ENV, "--repo", REPO, "--outputs", str(written), C["pr"]], api=down if hub is None else hub.api, root=CLONE, now=NOW)
+    check(code == 0 and written.read_text(encoding="utf-8") == "earlier=kept\n" + want and json.loads(text)["lookup"] == want.split("\n")[0].split("=")[1],
+          f"D15.16: asked to, ask adds its two words to the job's outputs after what is there: {label} is {want.strip().replace(chr(10), ', ')!r}; a yes has an empty rule, which is what the shadow job reads as none")
+check(run(["ask", "--environment", "not a key!", "--repo", REPO, "--outputs", str(written)], api=none.api, root=CLONE)[0] == 2 and written.read_text(encoding="utf-8").count("lookup=") == 1, "called wrongly it writes no word")
+for arguments, want in ((["--lookup", "reusable", "--actual", "success"], (0, "agree")), (["--lookup", "reusable", "--actual", "failure"], (tool.chain.SHADOW_DISAGREE_EXIT, "disagree")), (["--lookup", "reusable", "--rule", "", "--actual", "cancelled"], (0, "not-comparable")),
+                        (["--lookup", "not-reusable", "--rule", "pending", "--actual", "failure"], (0, "would-miss")), (["--lookup", "", "--rule", "", "--actual", "success"], (0, "would-miss")), (["--actual", "failure"], (0, "would-miss"))):
+    code, text, _ = run(["shadow", *arguments])
+    check((code, json.loads(text)["outcome"]) == want, f"shadow {' '.join(arguments)}: exit {want[0]}, {want[1]}")
+check(chain.SHADOW_DISAGREE_EXIT == 3 and run(["shadow", "--lookup", "reusable", "--actual", "red"])[0] == 2 and run(["shadow", "--lookup", "reusable"])[0] == 2,
+      "only a yes next to a red chain exits 3; a result that is not one, or none at all, is exit 2")
+
 check(not malformed, f"every answer decide gave in this test passed its own form {malformed[:1] or ''}")
 
 print(f"{passed} passed, {failed} failed")

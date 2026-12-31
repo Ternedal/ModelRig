@@ -3,9 +3,11 @@
 
 During the shadow period the chain still runs in full on every head, and the
 job ``stage-b-chain-shadow`` states, in one notice on its own check run, what
-reusing a stored verdict would have decided next to that run. This tool reads
-those notices for a period and counts them. It reads only: it changes nothing
-on GitHub and switches nothing on.
+the run-history authority answered at the start of that run next to how the
+chain ended (ADR-SYS-005 D15.16; until that wiring landed, what reusing a
+stored verdict would have decided). This tool reads those notices for a period
+and counts them. It reads only: it changes nothing on GitHub and switches
+nothing on.
 
 What it reads (read-only ``gh api``)
 ------------------------------------
@@ -18,15 +20,17 @@ What it reads (read-only ``gh api``)
 
 What it counts
 --------------
-- ``agree``: a reusable verdict, and the full run was green. Reuse would have
+- ``agree``: the answer was a yes, and the full run was green. Reuse would have
   been right.
-- ``disagree``: a reusable verdict, and the full run was red. Reuse would have
+- ``disagree``: the answer was a yes, and the full run was red. Reuse would have
   passed a red chain. One of these stops step 3 until it is explained. The
   shadow job's warning annotation counts as a disagreement too, whatever the
   notice says and also when there is none.
-- ``would-miss``: no reusable verdict; the chain would have run anyway. Split
-  by why (nothing stored, unreadable, or the rule that rejected the verdict).
-- ``not-comparable``: a reusable verdict, but the full run did not finish, or
+- ``would-miss``: no yes; the chain would have run anyway. Split by why
+  (``none``: nothing was asked, as when the commit's own copy of the deciding
+  code is not main's; ``unreadable``: an answer that could not be used; or
+  ``not-reusable`` with the rule of the no).
+- ``not-comparable``: the answer was a yes, but the full run did not finish, or
   its red was in the prefix.
 - Runs without a statement, and why: the run was skipped, it has no shadow
   job, the shadow job was skipped (a draft, documentation only), the shadow
@@ -210,7 +214,7 @@ def _where(run: Mapping[str, Any]) -> dict[str, Any]:
 def judge(outcomes: Mapping[str, int], covered_days: float, min_agree: int, min_days: int) -> tuple[str, str]:
     agree, disagree = outcomes["agree"], outcomes["disagree"]
     if disagree:
-        return DISAGREEMENT, f"{disagree} run(s) where a reusable verdict stood next to a red chain; step 3 waits until each is explained"
+        return DISAGREEMENT, f"{disagree} run(s) where a yes stood next to a red chain; step 3 waits until each is explained"
     if agree >= min_agree:
         return MET, f"{agree} agreeing runs (at least {min_agree}) and no disagreement"
     if agree >= 1 and covered_days >= min_days:

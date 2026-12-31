@@ -68,6 +68,8 @@ Usage::
     python scripts/stage_b_authority.py accept --fingerprint <f> --environment <key> [<file>]
     python scripts/stage_b_authority.py look-back --as-of <UTC> [<sha>]   # never a verdict
     python scripts/stage_b_authority.py fingerprint-of <sha>              # via the API
+    python scripts/stage_b_authority.py ask --environment <key> [--outputs <file>] [<sha>]   # the wiring: decide, then accept
+    python scripts/stage_b_authority.py shadow --lookup <word> --rule <rule> --actual <result>
 
 ``decide`` prints one JSON object and exits 0 whatever happened: "no" is an
 answer, and so is every answer GitHub gave that could not be used. ``accept``
@@ -77,6 +79,13 @@ for a whole, fresh yes for exactly these inputs and this environment, and
 not where the answer came from: the caller must hand it an answer that a
 trusted step of the same job has just made. Both exit 2 only when called
 wrongly. Read-only.
+
+``ask`` is how the workflow asks (ADR D15.16): it decides and hands the answer
+to ``accept`` in the same process, and prints the answer with one word for
+what a job that may reuse would do with it; with ``--outputs`` it also writes
+the word and the rule of a no as two lines for the job's outputs. ``shadow``
+holds that word against the full run that happened and exits 3 when a yes
+stood next to a red chain. Neither gates anything.
 """
 from __future__ import annotations
 
@@ -1107,6 +1116,54 @@ def accept(text: object, *, fingerprint: str, environment: str, now: datetime, w
         return False, f"not a usable verdict: {exc}"[:200]
 
 
+# ----------------------------------------------------------------- wiring ---
+def ask(api: Api, repo: str, sha: str, environment: str, *, clock: Callable[[], datetime], root: Path, main_ref: str = MAIN_REF, max_age_days: int = chain.DEFAULT_MAX_AGE_DAYS) -> dict:
+    """One question, and what a job that may reuse would do with the answer: ``decide``, then ``accept`` on the answer just made.
+
+    For the wiring (ADR-SYS-005 D15.16). The answer does not leave this
+    process between the two: it is read from no file, cache or output. The
+    inputs ``accept`` binds the answer to are the asker's own reckoning, not
+    the answer's word for them. What comes out is the answer and one of three
+    words for it, the ones the shadow notice already has:
+
+    * ``reusable``: a whole, fresh yes for exactly these inputs and this
+      environment;
+    * ``not-reusable``: a whole no, with its rule;
+    * ``unreadable``: not a verdict, or a yes that ``accept`` does not take.
+
+    The fourth word, ``none``, is the wiring's own: nothing was asked.
+    """
+    said = decide(api, repo, sha, environment, now=clock(), root=root, main_ref=main_ref, max_age_days=max_age_days)
+    try:
+        mine = chain.compute(root, sha)["chain_fingerprint"]
+        taken, why = accept(json.dumps(said, sort_keys=True), fingerprint=mine, environment=environment, now=clock())
+    except Exception as exc:  # noqa: BLE001 - the asker cannot say what it asks about: nothing is taken
+        taken, why = False, f"not a usable verdict: {exc}"[:200]
+    if taken:
+        return {"lookup": "reusable", "rule": None, "why": why, "verdict": said}
+    try:
+        no = check_verdict(said)["reuse"] is False
+    except Exception:  # noqa: BLE001
+        no = False
+    return {"lookup": "not-reusable" if no else "unreadable", "rule": said["rule"] if no else None, "why": why, "verdict": said}
+
+
+def shadow(lookup: object, rule: object, actual: object) -> dict:
+    """What the asking job said, held against the full chain run that happened: the report ``chain.shadow_notice`` writes as one line.
+
+    The two words come through a job output, so they are held to what ``ask``
+    can say. Nothing at all is ``none`` (the asking job did not ask, or did not
+    get that far); anything that does not hang together is ``unreadable``.
+    Neither is ever a yes.
+    """
+    if actual not in chain.ACTUAL_RESULTS:
+        raise AuthorityError("actual must be one of " + ", ".join(chain.ACTUAL_RESULTS))
+    lookup, rule = lookup or "none", rule or None
+    if not isinstance(lookup, str) or lookup not in chain.SHADOW_LOOKUPS or ((isinstance(rule, str) and rule in RULES) if lookup == "not-reusable" else rule is None) is not True:
+        lookup, rule = "unreadable", None
+    return {"ok": True, "actual": actual, "lookup": lookup, "rule": rule, "outcome": chain._shadow_outcome(lookup, actual)}
+
+
 def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Path | None = None, now: datetime | None = None) -> int:
     api = gh_api if api is None else api
     root = ROOT if root is None else root
@@ -1132,8 +1189,28 @@ def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Pat
     four = sub.add_parser("fingerprint-of")
     four.add_argument("sha")
     four.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    five = sub.add_parser("ask")
+    five.add_argument("sha", nargs="?", default="HEAD")
+    five.add_argument("--environment", required=True)
+    five.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    five.add_argument("--main-ref", default=MAIN_REF)
+    five.add_argument("--max-age-days", type=int, default=chain.DEFAULT_MAX_AGE_DAYS)
+    five.add_argument("--outputs")
+    six = sub.add_parser("shadow")
+    six.add_argument("--lookup", default="")
+    six.add_argument("--rule", default="")
+    six.add_argument("--actual", required=True)
     args = parser.parse_args(list(argv) if argv is not None else None)
-    now = datetime.now(timezone.utc).replace(microsecond=0) if now is None else now
+    clock = (lambda: datetime.now(timezone.utc).replace(microsecond=0)) if now is None else (lambda: now)
+    now = clock()
+    if args.command == "shadow":
+        try:
+            report = shadow(args.lookup, args.rule, args.actual)
+        except AuthorityError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return chain.SHADOW_DISAGREE_EXIT if report["outcome"] == "disagree" else 0
     if args.command == "accept":
         if not _HEX64.match(args.fingerprint) or not chain._ENVIRONMENT.match(args.environment) or not 1 <= args.window_minutes <= LANDING_WINDOW.total_seconds() // 60:
             print(f"--fingerprint must be 64 hex digits, --environment a plain key and --window-minutes 1 to {int(LANDING_WINDOW.total_seconds() // 60)}", file=sys.stderr)
@@ -1172,6 +1249,14 @@ def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Pat
     if not chain._ENVIRONMENT.match(args.environment):
         print("--environment must be a plain key", file=sys.stderr)
         return 2
+    if args.command == "ask":
+        asked = ask(api, args.repo, args.sha, args.environment, clock=clock, root=root, main_ref=args.main_ref, max_age_days=args.max_age_days)
+        print(json.dumps(asked, indent=2, sort_keys=True))
+        if args.outputs:
+            # The two words as a job's outputs (GITHUB_OUTPUT), written last: a question that did not get this far has said nothing.
+            with open(args.outputs, "a", encoding="utf-8") as outputs:
+                outputs.write(f"lookup={asked['lookup']}\nrule={asked['rule'] or ''}\n")
+        return 0
     print(json.dumps(decide(api, args.repo, args.sha, args.environment, now=now, root=root, main_ref=args.main_ref, max_age_days=args.max_age_days), indent=2, sort_keys=True))
     return 0
 
