@@ -95,7 +95,7 @@ arbejdsmappe).
 - Backend-forwarding `/api/v1/persons` bag device-token: landet. Lukket
   allowlist af under-ruter; ugyldige id'er og ukendte handlinger afvises
   FØR workeren nås; kræver loopback-worker.
-- Runtime-binding: landet for `tools/chat` og `tools/chat/stream` (værktøjer
+- Runtime-binding: gælder for `tools/chat` og `tools/chat/stream` (værktøjer
   slået til), for talte ture (`voice/converse/*`, U4-P1, kun når riggens egen
   model svarer), for spørgsmål til dokumenter (`rag/chat` og `rag/query`,
   U4-P2a; reglen om kun at bruge konteksten står efter personens tekst) og for
@@ -110,8 +110,12 @@ arbejdsmappe).
   først personens færdige tekst hos workeren (`GET /persons/active/prompt`, som
   ikke er åben for klienter) og sætter den, hvor appens egen tekst stod, før
   hukommelsen kobles på. Kun når både workeren og Ollama er på riggen selv.
-  Svarer workeren ikke inden for 2 sekunder, bruges appens egen tekst, og
-  headeren er `unavailable`: chatten stopper ikke, men den siger det.
+  Opslaget må højst tage 2 sekunder; resten af chatten har sine egne grænser.
+  Svarer workeren ikke, kan den ikke læse registret (`503`), eller er svaret
+  ikke helt, bruges appens egen tekst, og headeren er `unavailable`. Er workeren
+  eller Ollama ikke på riggen, er den `not-local`. Chatten stopper ikke for det,
+  men den siger det. Et svar uden headeren betyder, at registret er læst, og at
+  ingen person er valgt.
 - Voice-binding: landet, og den virker mod VoiceRig som den er i dag.
   Personens voice-`source_id` er VoiceRigs **`.mrvoice`-pakkenavn** (fx
   `kaliv.mrvoice`). Med en aktiv person sender workeren `voice_package` til

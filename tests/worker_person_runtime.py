@@ -10,11 +10,13 @@ degrades to the client prompt rather than taking the chat down.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "worker"))
@@ -98,15 +100,15 @@ class PersonRuntimeTests(unittest.TestCase):
         self.assertEqual(prompt, "client persona")
         self.assertIsNone(person)
 
-    def _asked_by_the_backend(self) -> dict:
+    def _asked_by_the_backend(self, status: int = 200) -> dict:
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from app.person_api import build_person_router
 
         app = FastAPI()
-        app.include_router(build_person_router(PersonRegistry(self.store)))
+        app.include_router(build_person_router())
         answer = TestClient(app).get("/persons/active/prompt")
-        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(answer.status_code, status, answer.text)
         return answer.json()
 
     def test_plain_chat_is_told_the_same_text_as_the_workers_own_turns(self) -> None:
@@ -120,6 +122,63 @@ class PersonRuntimeTests(unittest.TestCase):
         self.assertEqual(answer["person"]["person_id"], person_id)
         self.assertRegex(answer["person"]["person_id"], r"^person-[0-9a-f]{32}$")
         self.assertRegex(answer["person"]["person_revision"], r"^[A-Za-z0-9._-]{1,128}$")
+
+    def test_plain_chat_is_told_nobody_only_when_that_was_read(self) -> None:
+        # Review 6577353694 of #2801: a registry that could not be read looked like nobody chosen.
+        nobody = {"system": None, "person": None}
+        reg = PersonRegistry(self.store)
+        person = reg.create_person("Kaliv")
+        self.assertEqual(self._asked_by_the_backend(), nobody)  # persons, none chosen
+        reg.select(person.person_id)
+        self.assertEqual(self._asked_by_the_backend(), nobody)  # chosen, nothing activated
+
+    def test_plain_chat_is_told_when_the_registry_cannot_be_read(self) -> None:
+        self._activate_kaliv()
+        self.assertIsNotNone(self._asked_by_the_backend()["person"])  # and is now in the cache
+        whole = json.loads(self.store.read_text(encoding="utf-8"))
+
+        def changed(change) -> str:
+            doc = json.loads(json.dumps(whole))
+            change(doc)
+            return json.dumps(doc)
+
+        broken = {
+            "cut": json.dumps(whole)[:-20],
+            "empty": "",
+            "not json": "{not json",
+            "another schema": changed(lambda d: d.update(schema="x")),
+            "no word on who is chosen": changed(lambda d: d.pop("selected_person_id")),
+            "chosen person gone": changed(lambda d: d.update(persons=[])),
+            "active revision gone": changed(lambda d: d["persons"][0].update(person_revisions=[])),
+            "personality gone": changed(lambda d: d["persons"][0].update(personality_revisions=[])),
+        }
+        stamp = os.stat(self.store)
+        for name, text in broken.items():
+            with self.subTest(name):
+                self.store.write_text(text, encoding="utf-8")
+                os.utime(self.store, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                answer = self._asked_by_the_backend(503)
+                self.assertEqual(answer, {"detail": "the person registry could not be read"})
+                # The worker's own turns go on as before, with the client's text.
+                person_runtime._cache.update(path=None, mtime=None, registry=None)
+                self.assertEqual(person_runtime.resolve_system_prompt("client"), ("client", None))
+        self.store.unlink()
+        self.store.mkdir()
+        self._asked_by_the_backend(503)
+        self.store.rmdir()
+        self.assertEqual(self._asked_by_the_backend(), {"system": None, "person": None})
+
+    def test_a_registry_that_may_not_be_looked_at_is_not_a_missing_one(self) -> None:
+        self._activate_kaliv()
+        real = os.stat
+
+        def refused(path, *args, **kwargs):
+            if str(path) == str(self.store):
+                raise PermissionError(13, "refused")
+            return real(path, *args, **kwargs)
+
+        with mock.patch("os.stat", refused):
+            self._asked_by_the_backend(503)
 
     def test_compose_prompt_orders_instructions_language_style(self) -> None:
         text = person_runtime.compose_personality_prompt({

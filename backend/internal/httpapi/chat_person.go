@@ -21,10 +21,11 @@ import (
 
 const (
 	chatPersonPath = "/persons/active/prompt"
-	// chatPersonHeader says which person revision the model was given, or that the rig
-	// could not be asked. No header: no person is chosen, and the app's text stood.
+	// chatPersonHeader says which person revision the model was given, or why the app's text
+	// stood although a person may be chosen. An answered chat without it: nobody is chosen.
 	chatPersonHeader      = "X-Kaliv-Person"
 	chatPersonUnavailable = "unavailable"
+	chatPersonNotLocal    = "not-local"
 	chatPersonMaxResponse = 256 << 10
 )
 
@@ -56,6 +57,7 @@ func (s *server) putPersonInChat(w http.ResponseWriter, r *http.Request) {
 	// The person is only told to a model on this machine, and only asked for here.
 	if s.Ollama == nil || !scheduleWorkerIsLoopback(s.Ollama.BaseURL) ||
 		s.Worker == nil || !scheduleWorkerIsLoopback(s.Worker.BaseURL) {
+		w.Header().Set(chatPersonHeader, chatPersonNotLocal)
 		return
 	}
 	length := r.ContentLength
@@ -77,6 +79,7 @@ func (s *server) putPersonInChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := chatBodyAs(raw, "x"); err != nil {
+		w.Header().Set(chatPersonHeader, chatPersonUnavailable)
 		return
 	}
 	person, err := s.requestChatPerson(r.Context())
@@ -150,7 +153,8 @@ func marshalAsWritten(v any) ([]byte, error) {
 	return bytes.TrimRight(out.Bytes(), "\n"), nil
 }
 
-// requestChatPerson asks the worker who is chosen; nil without an error is nobody.
+// requestChatPerson asks the worker who is chosen. Nil without an error only when the worker
+// has read its registry and nobody is; everything it cannot vouch for is an error.
 func (s *server) requestChatPerson(ctx context.Context) (*chatPerson, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Worker.BaseURL+chatPersonPath, nil)
 	if err != nil {
@@ -171,35 +175,35 @@ func (s *server) requestChatPerson(ctx context.Context) (*chatPerson, error) {
 	if len(raw) > chatPersonMaxResponse {
 		return nil, errors.New("person text exceeds bound")
 	}
-	var answer struct {
-		System *string          `json:"system"`
-		Person *json.RawMessage `json:"person"`
-	}
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		return nil, err
-	}
+	// The names exactly as they are, and both of them: null is an answer, a missing one is not.
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	if _, ok := fields["person"]; !ok {
-		return nil, errors.New("worker answer has no person")
+	systemRaw, hasSystem := fields["system"]
+	personRaw, hasPerson := fields["person"]
+	if !hasSystem || !hasPerson {
+		return nil, errors.New("worker answer is not whole")
 	}
-	if answer.Person == nil {
-		return nil, nil
+	var system *string
+	if err := json.Unmarshal(systemRaw, &system); err != nil {
+		return nil, err
 	}
-	var person struct {
+	var person *struct {
 		ID       string `json:"person_id"`
 		Revision string `json:"person_revision"`
 	}
-	if err := json.Unmarshal(*answer.Person, &person); err != nil {
+	if err := json.Unmarshal(personRaw, &person); err != nil {
 		return nil, err
+	}
+	if system == nil && person == nil {
+		return nil, nil
+	}
+	if system == nil || person == nil || strings.TrimSpace(*system) == "" {
+		return nil, errors.New("worker answer has a person without a text, or a text without a person")
 	}
 	if !personIDRe.MatchString(person.ID) || !chatPersonRevisionRe.MatchString(person.Revision) {
 		return nil, errors.New("worker answer names no valid person")
 	}
-	if answer.System == nil || strings.TrimSpace(*answer.System) == "" {
-		return nil, nil // a person without a text of their own: the app's stands, as in the worker
-	}
-	return &chatPerson{system: *answer.System, id: person.ID + "/" + person.Revision}, nil
+	return &chatPerson{system: *system, id: person.ID + "/" + person.Revision}, nil
 }

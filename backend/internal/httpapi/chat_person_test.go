@@ -119,12 +119,6 @@ func TestNobodyChosenLeavesTheChatByteForByte(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Header().Get(chatPersonHeader) != "" || r.modelBody[0] != personChat {
 		t.Fatalf("%d %q %s", rec.Code, rec.Header().Get(chatPersonHeader), r.modelBody)
 	}
-	// A person without a text of their own: the app's stands, as on the worker's own turns.
-	choose(t, says(`{"system":null,"person":{"person_id":"`+testPersonID+`","person_revision":"r"}}`))
-	r.call("POST", "/api/v1/chat", convWinToken, personChat, nil)
-	if r.modelBody[1] != personChat {
-		t.Fatalf("changed: %s", r.modelBody[1])
-	}
 }
 
 func TestAWorkerThatCannotAnswerDoesNotStopTheChat(t *testing.T) {
@@ -132,14 +126,26 @@ func TestAWorkerThatCannotAnswerDoesNotStopTheChat(t *testing.T) {
 	chatPersonTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { chatPersonTimeout = old })
 	for name, answer := range map[string]http.HandlerFunc{
-		"hangs":            func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
-		"an older worker":  func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
-		"redirects":        func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) },
-		"not json":         says(`hej`),
-		"no person field":  says(`{"system":"x"}`),
-		"not a person id":  says(`{"system":"x","person":{"person_id":"../x","person_revision":"r"}}`),
-		"a bad revision":   says(`{"system":"x","person":{"person_id":"` + testPersonID + `","person_revision":"r\r\nX: y"}}`),
-		"too long an text": says(`{"system":"` + strings.Repeat("x", chatPersonMaxResponse) + `","person":null}`),
+		"hangs":           func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+		"an older worker": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
+		"redirects":       func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) },
+		"not json":        says(`hej`),
+		"cannot read its registry": func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "x"})
+		},
+		"null":                    says(`null`),
+		"an empty answer":         says(`{}`),
+		"no person field":         says(`{"system":null}`),
+		"no system field":         says(`{"person":null}`),
+		"names in another case":   says(`{"System":null,"Person":null}`),
+		"a text without a person": says(`{"system":"x","person":null}`),
+		"a person without a text": says(`{"system":null,"person":{"person_id":"` + testPersonID + `","person_revision":"r"}}`),
+		"a person with a blank":   says(`{"system":" ","person":{"person_id":"` + testPersonID + `","person_revision":"r"}}`),
+		"a text that is a number": says(`{"system":1,"person":{"person_id":"` + testPersonID + `","person_revision":"r"}}`),
+		"a person that is a name": says(`{"system":"x","person":"Freja"}`),
+		"not a person id":         says(`{"system":"x","person":{"person_id":"../x","person_revision":"r"}}`),
+		"a bad revision":          says(`{"system":"x","person":{"person_id":"` + testPersonID + `","person_revision":"r\r\nX: y"}}`),
+		"too long an text":        says(`{"system":"` + strings.Repeat("x", chatPersonMaxResponse) + `","person":null}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			choose(t, answer)
@@ -256,8 +262,8 @@ func TestOnlyAModelOnThisMachineIsToldThePerson(t *testing.T) {
 		rec := httptest.NewRecorder()
 		s.putPersonInChat(rec, r)
 		body, _ := io.ReadAll(r.Body)
-		if c.asked == 0 && rec.Header().Get(chatPersonHeader) != "" {
-			t.Fatalf("%+v: tried to ask", c)
+		if want := map[int]string{0: chatPersonNotLocal, 1: chosenHeader}[c.asked]; rec.Header().Get(chatPersonHeader) != want {
+			t.Fatalf("%+v: header %q", c, rec.Header().Get(chatPersonHeader))
 		}
 		if asked != c.asked || strings.Contains(string(body), "Freja") != (c.asked == 1) {
 			t.Fatalf("%+v: asked=%d body=%s", c, asked, body)
@@ -341,5 +347,23 @@ func TestThePromptRouteIsNotOpenToClients(t *testing.T) {
 	r := newTurnRig(t)
 	if rec := r.call("GET", "/api/v1/persons/active/prompt", convWinToken, "", nil); rec.Code == http.StatusOK {
 		t.Fatalf("open: %s", rec.Body.String())
+	}
+}
+
+// A body Ollama might still answer, but where the person has no certain place.
+func TestAChatWithoutAPlaceForThePersonSaysSo(t *testing.T) {
+	choose(t, func(http.ResponseWriter, *http.Request) { t.Error("the worker was asked") })
+	r := newTurnRig(t)
+	body := `{"model":"qwen","Messages":[{"role":"user","content":"a"}]}`
+	rec := r.call("POST", "/api/v1/chat", convWinToken, body, nil)
+	if rec.Code == http.StatusOK && rec.Header().Get(chatPersonHeader) != chatPersonUnavailable {
+		t.Fatalf("header %q", rec.Header().Get(chatPersonHeader))
+	}
+	s := &server{Deps: Deps{Ollama: proxy.New("http://127.0.0.1:1", time.Second), Worker: proxy.New("http://127.0.0.1:1", time.Second)}}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/chat", strings.NewReader(body))
+	s.putPersonInChat(w, req)
+	if got, _ := io.ReadAll(req.Body); string(got) != body || w.Header().Get(chatPersonHeader) != chatPersonUnavailable {
+		t.Fatalf("%s header %q", got, w.Header().Get(chatPersonHeader))
 	}
 }

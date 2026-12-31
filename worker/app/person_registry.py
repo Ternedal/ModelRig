@@ -121,6 +121,7 @@ class PersonRegistry:
         self._lock = threading.RLock()
         self._persons: dict[str, Person] = {}
         self._selected: str | None = None
+        self._selection_lost = False
         self._load()
 
     # ---- persistence -------------------------------------------------------
@@ -145,6 +146,7 @@ class PersonRegistry:
             self._persons[person.person_id] = person
         self._selected = doc.get("selected_person_id")
         if self._selected not in self._persons:
+            self._selection_lost = self._selected is not None or "selected_person_id" not in doc
             self._selected = None
 
     def _save(self) -> None:
@@ -287,12 +289,29 @@ class PersonRegistry:
         with self._lock:
             person = self.get(person_id)
             self._selected = person.person_id
+            self._selection_lost = False
             self._save()
             return person
 
     @property
     def selected_person_id(self) -> str | None:
         return self._selected
+
+    def require_whole_selection(self) -> None:
+        """Raise when the file names a choice that it does not hold.
+
+        active_bindings() answers None then, as when nobody is chosen: right for a
+        turn that must go on, wrong for one that has to say which of the two it is.
+        """
+        with self._lock:
+            if self._selection_lost:
+                raise Invalid("the selected person is not in the registry")
+            if self._selected is None:
+                return
+            person = self._persons[self._selected]
+            active = person.active_person_revision
+            if active is not None and person.revision(active) is None:
+                raise Invalid("the active person revision is not in the registry")
 
     def active_bindings(self) -> dict[str, Any] | None:
         """Resolved body/voice/personality for the selected person, or None.

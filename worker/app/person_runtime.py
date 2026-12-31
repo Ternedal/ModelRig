@@ -73,14 +73,33 @@ def resolve_system_prompt(client_system: str | None) -> tuple[str | None, dict[s
     bindings = active_person()
     if bindings is None:
         return (client_system or None), None
-    prompt = compose_personality_prompt(bindings["personality"])
-    descriptor = {
+    prompt, descriptor = _as_told(bindings)
+    return (prompt or (client_system or None)), descriptor
+
+
+def _as_told(bindings: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The person's text, and who it is."""
+    return compose_personality_prompt(bindings["personality"]), {
         "person_id": bindings["person_id"],
         "display_name": bindings["display_name"],
         "person_revision": bindings["person_revision"],
         "personality_revision": bindings["personality"]["id"],
     }
-    return (prompt or (client_system or None)), descriptor
+
+
+def read_chosen_person() -> tuple[str, dict[str, Any]] | None:
+    """As resolve_system_prompt, for a caller that must know the difference: None only
+    when the registry was read and nobody is chosen, or there is no registry. Anything
+    else that stops it raises. Read from the file each time, not from the cache."""
+    path = registry_path()
+    try:
+        os.stat(path)  # not exists(), which also says no to a file it may not look at
+    except FileNotFoundError:
+        return None
+    registry = PersonRegistry(path)
+    registry.require_whole_selection()
+    bindings = registry.active_bindings()
+    return None if bindings is None else _as_told(bindings)
 
 
 UNBOUND_SOURCES = {"", "unbound", "none", "-"}
