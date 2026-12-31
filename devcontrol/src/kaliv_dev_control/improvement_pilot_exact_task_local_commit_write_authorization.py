@@ -279,7 +279,13 @@ def _live_registry():
             lock_payload,
         )
 
-    def get(receipt: Any) -> Mapping[str, Any] | None:
+    def observe(
+        receipt: Any,
+        below_before: Callable[[Any], Mapping[str, Any] | None] | None,
+        below_after: Callable[[Any], Mapping[str, Any] | None] | None,
+    ) -> Mapping[str, Any] | None:
+        """One look at this layer; see the execution transaction for the two walks."""
+        inputs: Mapping[str, Any] | None = None
         entry = records.get(id(receipt))
         if entry is None:
             return None
@@ -300,26 +306,45 @@ def _live_registry():
             or identity is None
             or receipt.sha256 != digest
             or receipt.local_commit_object_identity_sha256 != identity.sha256
-            or identity.identity_authenticated is not True
+            or (
+                below_before is not None
+                and (inputs := below_before(identity)) is None
+            )
             or _read_bound_file(final_path) != final_payload
             or _read_bound_file(lock_path) != lock_payload
         ):
             return None
-        inputs = identity_boundary._get_live_local_commit_object_identity_inputs(identity)
+        if below_after is not None:
+            inputs = below_after(identity)
         if inputs is None:
             return None
         result = dict(inputs)
         result["local_commit_object_identity"] = identity
         return MappingProxyType(result)
 
+    def get(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(
+            receipt,
+            identity_boundary._observe_live_upwards,
+            identity_boundary._observe_live_downwards,
+        )
+
+    def upwards(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(receipt, identity_boundary._observe_live_upwards, None)
+
+    def downwards(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(receipt, None, identity_boundary._observe_live_downwards)
+
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=records.clear)
-    return mark, get
+    return mark, get, upwards, downwards
 
 
 (
     _mark_local_commit_write_authorization_authenticated,
     _get_live_local_commit_write_authorization_inputs,
+    _observe_live_upwards,
+    _observe_live_downwards,
 ) = _live_registry()
 
 
