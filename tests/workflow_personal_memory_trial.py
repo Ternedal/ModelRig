@@ -831,12 +831,33 @@ class AtTheRig(unittest.TestCase):
                                         ('"unavailable": false', '"unavailable": true'), ('conversation/v1', 'conversation/v2')):  # the same in all three
             with self.subTest(wrong_everywhere), self.assertRaises(trial.Refused):
                 self._asked(*[(200, json.dumps(said).replace(right, wrong_everywhere)) for _, said in good])[0].on_the_rig()
+        # A field that is not known here may be there, but must be the same too, down to its type and however deep it lies.
+        def more(*values):
+            answers = json.loads(json.dumps(good))
+            for at, value in zip((answers[0][1]["conversations"][0], answers[1][1]["conversation"], answers[2][1]["conversations"][0]), values):
+                at["new"] = {"deep": [value]}
+            return self._asked(*[tuple(one) for one in answers] * 3, *[(500, "{}")] * 3)[0].on_the_rig()
+        self.assertEqual(more(1, 1, 1), whole)
+        for values in ((1, 1.0, 1), (1, 1, True), (0, False, 0), (1, 1, 1.0), (1.0, 1, 1)):
+            with self.subTest(values), self.assertRaises(trial.Refused):
+                more(*values)
+        for first, about_revision, right in ((1, 3, False), (2, 2, False), (2, 3, True), (2, 7, True), (4, 7, True)):  # a new title is a revision too
+            answers = json.loads(json.dumps(good).replace('"revision": 3, "last_seq"', f'"revision": {about_revision}, "last_seq"'))
+            for n, one in enumerate(answers[1][1]["messages"]):
+                one["revision"] = first + n
+            it = self._asked(*[tuple(one) for one in answers] * 3, *[(500, "{}")] * 3)[0]
+            with self.subTest(first=first, about=about_revision):
+                if right:
+                    self.assertEqual(it.on_the_rig()[0][1], about_revision)
+                else:
+                    self.assertRaises(trial.Refused, it.on_the_rig)
         empty = (listed(a=1), read(1), listed(a=1))
         self.assertEqual(self._asked(*empty)[0].on_the_rig(), [(a, 1, "T", [])])
         for told in (good, empty):  # and the same wrong thing all three times
-            for field, right in {"id": str, "revision": int, "title": str, "message_count": int, "last_seq": int, "unavailable": bool}.items():
+            for field, right in {"id": str, "revision": int, "title": str, "message_count": int, "last_seq": int, "unavailable": bool,
+                                 **dict.fromkeys(("source", "model", "created_at", "updated_at", "created_by_device"), str)}.items():
                 for bad in [*wrong, -1]:
-                    if type(bad) is right and (field == "title" or bad == told[0][1]["conversations"][0][field]):
+                    if type(bad) is right and (right is str and field != "id" or bad == told[0][1]["conversations"][0][field]):
                         continue
                     answers = json.loads(json.dumps(told))
                     for at in (answers[0][1]["conversations"][0], answers[1][1]["conversation"], answers[2][1]["conversations"][0]):
