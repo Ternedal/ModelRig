@@ -430,43 +430,73 @@ class Trial:
     def begin_reading(self):
         """The script's own device, for [on_the_rig]: one for the whole trial, paired before the prompt opens. Whatever
         goes wrong here ends the trial, and it goes with the folder, so there is never one that nobody knows about."""
-        said = self._told("POST", "/api/v1/pair/claim", {"device_name": "scriptet selv", "code": self.pairing_code()})
-        if not all(isinstance(said.get(key), str) and said[key] for key in ("device_id", "token")):
+        said = _with(self._told("POST", "/api/v1/pair/claim", {"device_name": "scriptet selv", "code": self.pairing_code()}), device_id=str, token=str)
+        if not said["device_id"] or not said["token"]:
             raise Refused("Riggen svarede ikke, hvem scriptet er.")
         self._reader = said["device_id"], said["token"]
-        self._told("PUT", f"/api/v1/admin/devices/{self._reader[0]}/grants/conversations", headers=self.admin)
+        given = self._told("PUT", f"/api/v1/admin/devices/{self._reader[0]}/grants/conversations", headers=self.admin)
+        if (given.get("device_id"), given.get("grant"), given.get("enabled")) != (self._reader[0], ACCESS["samtaler"][1], True):
+            raise Refused("Riggen bekræftede ikke scriptets egen adgang.")
 
     def _revisions(self):
-        page = self._told("GET", "/api/v1/conversations?limit=500", token=self._reader[1])
-        if page["has_more"] is not False:
-            raise Refused("Der er flere end 500 samtaler.")
+        page = _with(self._told("GET", "/api/v1/conversations?limit=500", token=self._reader[1]), conversations=list, has_more=bool)
+        found = {}
         for one in page["conversations"]:
-            if one.get("unavailable"):
+            _with(one, id=str, revision=int, unavailable=bool)
+            if not CONVERSATION.fullmatch(one["id"]) or one["id"] in found or one["revision"] < 1:
+                raise Refused("Riggens liste over samtaler hænger ikke sammen.")
+            if one["unavailable"]:
                 raise Refused(f"Riggen kan ikke læse samtalen {one['id']}.")
-        return {one["id"]: one["revision"] for one in page["conversations"]}
+            found[one["id"]] = one["revision"]
+        if page["has_more"]:
+            raise Refused("Der er flere end 500 samtaler.")
+        return found
+
+    def _whole(self, ident):
+        said = _with(self._told("GET", f"/api/v1/conversations/{ident}/messages?limit=500", token=self._reader[1]), conversation=dict, messages=list, has_more=bool)
+        about = _with(said["conversation"], id=str, revision=int, title=str, message_count=int, last_seq=int)
+        messages = [_with(one, seq=int, role=str, content=str) for one in said["messages"]]
+        if (said["has_more"] or about["id"] != ident or not about["message_count"] == about["last_seq"] == len(messages)
+                or [one["seq"] for one in messages] != list(range(1, len(messages) + 1)) or any(one["role"] not in ROLES for one in messages)):
+            raise Refused(f"Samtalen {ident} kom ikke hel.")
+        return ident, about["revision"], about["title"], [(one["role"], one["content"]) for one in messages]
 
     def on_the_rig(self):
         """Every conversation as the rig has it, whole, and all from the same moment: id, revision, title and messages. The
         script has no copy to show instead. A list before and one after must name the revisions that were read."""
-        try:
-            for _ in range(3):
-                before, found = self._revisions(), []
-                for ident in before:
-                    try:
-                        said = self._told("GET", f"/api/v1/conversations/{ident}/messages?limit=500", token=self._reader[1])
-                    except Refused:
-                        if self._revisions() != before:  # it was deleted meanwhile
-                            break
-                        raise
-                    about, messages = said["conversation"], said["messages"]
-                    if said["has_more"] is not False or about["message_count"] != len(messages) or [m["seq"] for m in messages] != list(range(1, len(messages) + 1)):
-                        raise Refused(f"Samtalen {ident} kom ikke hel.")
-                    found.append((about["id"], about["revision"], about["title"], [(m["role"], m["content"]) for m in messages]))
-                if {ident: revision for ident, revision, *_ in found} == before == self._revisions():
-                    return found
-        except (KeyError, TypeError, AttributeError) as why:
-            raise Refused(f"Riggens svar kan ikke læses ({type(why).__name__}).") from why
+        for _ in range(3):
+            before, found = self._revisions(), []
+            try:
+                found = [self._whole(ident) for ident in before]
+            except Refused:
+                if self._revisions() == before:  # and not one that was deleted meanwhile
+                    raise
+                continue
+            if {ident: revision for ident, revision, *_ in found} == before == self._revisions():
+                return found
         raise Refused("Samtalerne ændrer sig, mens der spørges. Vent, til svarene er færdige, og skriv: samtaler")
+
+
+def _with(said, **fields):
+    """[said], if it is an object that has each of these, of exactly that type. All that is used of an answer has been through here."""
+    if type(said) is not dict or any(type(said.get(name)) is not kind for name, kind in fields.items()):
+        raise Refused(f"Riggens svar kan ikke læses. Det skulle have {', '.join(fields)}.")
+    return said
+
+
+def as_shown(there, only=""):
+    """What was seen, as one text: all of it is ready before the first word is shown. [only] is an id: that conversation, uncut."""
+    if only and only not in [ident for ident, *_ in there]:
+        return f"  Riggen har ikke samtalen {only}. I alt {len(there)}."
+    lines = []
+    for ident, revision, title, messages in there:
+        if only and ident != only:
+            continue
+        lines.append(f"  {title or '(uden titel)'}: {len(messages)} beskeder (id {ident}, revision {revision})")
+        for role, text in messages if only else messages[-2:]:
+            text = " ".join(text.split())
+            lines.append(f"    {ROLES[role]}: {text if only or len(text) <= 100 else text[:100] + ' ...'}")
+    return "\n".join([*lines, f"  I alt {len(there)}." if there else "  Riggen har ingen samtaler."])
 
 
 def _git(repo, *args, send=None):
@@ -593,6 +623,8 @@ def check_model(model, ollama=OLLAMA):
 
 # The two are given and taken each for itself: the word of the prompt, the name in the address, and the name in the file.
 ACCESS = {"samtaler": ("conversations", "conversations"), "hukommelse": ("personal-memory", "personal_memory")}
+ROLES = {"user": "spurgt", "assistant": "svaret"}  # all that a conversation can have
+CONVERSATION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 ON_OUR_FILES = """
 import os, sys
@@ -617,6 +649,7 @@ HELP = """
   fratag samtaler <navn>      tag den ene adgang tilbage; den anden bliver
   fratag hukommelse <navn>    (hele navnet; hedder flere det samme, så brug id'et, som enheder viser)
   samtaler                    de samtaler, riggen selv har nu, spurgt uden om appene (scriptet har sin egen enhed til det)
+  samtaler <id>               den ene af dem, med alle beskeder i fuld længde
   genstart                    stop og start backend og worker
   backup                      tag en backup af prøvens egne data, mens det hele kører
   gendan                      stop, læg den nyeste backup tilbage, og start igen
@@ -645,18 +678,12 @@ def at_the_rig(trial, say=print, read=input):
                           for device, name, may in paired) or "  Ingen endnu.")
         elif word == "samtaler":
             try:
-                there = trial.on_the_rig()
+                told = as_shown(trial.on_the_rig(), name.strip().casefold())
             except Refused as why:
                 if trial.lost:
                     raise
-                say(f"  Ikke set: {why}")
-                continue
-            for ident, revision, title, messages in there:
-                say(f"  {title or '(uden titel)'}: {len(messages)} beskeder (id {ident}, revision {revision})")
-                for role, text in messages[-2:]:
-                    text = " ".join(text.split())
-                    say(f"    {({'user': 'spurgt', 'assistant': 'svaret'}).get(role, role)}: {text[:100]}{' ...' if len(text) > 100 else ''}")
-            say(f"  I alt {len(there)}." if there else "  Riggen har ingen samtaler.")
+                told = f"  Ikke set: {why}"
+            say(told)
         elif word in ("adgang", "fratag"):
             what, _, name = name.strip().partition(" ")
             if what.casefold() not in ACCESS:
