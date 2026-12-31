@@ -13,8 +13,9 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
+from ._single_read import build_checked, plain_json_copy
 from .improvement_pilot_exact_task_execution_authorization import (
     PILOT_EXACT_TASK_EXECUTION_AUTHORIZATION_PROOF_AUTHORITY,
     PilotExactTaskExecutionAuthorizationProof,
@@ -171,6 +172,14 @@ def _require_authorization_proof(
         raise PilotExactTaskExecutionRevalidationObservationError(
             "ADR-DC-030 proof replay identity mismatch"
         )
+    return _require_inert_authorization_proof(value)
+
+
+def _require_inert_authorization_proof(value: Any) -> PilotExactTaskExecutionAuthorizationProof:
+    if type(value) is not PilotExactTaskExecutionAuthorizationProof:
+        raise PilotExactTaskExecutionRevalidationObservationError(
+            "exact ADR-DC-030 PilotExactTaskExecutionAuthorizationProof is required"
+        )
     if (
         value.authority
         != PILOT_EXACT_TASK_EXECUTION_AUTHORIZATION_PROOF_AUTHORITY
@@ -199,8 +208,9 @@ def _require_authorization_proof(
 
 def _proof_binding(
     proof: PilotExactTaskExecutionAuthorizationProof,
+    require_nested: Callable[[Any], PilotExactTaskExecutionAuthorizationProof] = _require_authorization_proof,
 ) -> dict[str, Any]:
-    exact = _require_authorization_proof(proof)
+    exact = require_nested(proof)
     authorization = exact.authorization
     return {
         "execution_authorization_proof_sha256": exact.sha256,
@@ -291,12 +301,19 @@ class PilotExactTaskExecutionRevalidationObservationPacket:
     schema: str = PILOT_EXACT_TASK_EXECUTION_REVALIDATION_OBSERVATION_SCHEMA
 
     def __post_init__(self) -> None:
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExactTaskExecutionRevalidationObservationPacket._check(self, _require_authorization_proof)
+
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotExactTaskExecutionAuthorizationProof],
+    ) -> None:
         if self.schema != PILOT_EXACT_TASK_EXECUTION_REVALIDATION_OBSERVATION_SCHEMA:
             raise PilotExactTaskExecutionRevalidationObservationError(
                 "exact-task revalidation observation schema is unsupported"
             )
-        proof = _require_authorization_proof(self.execution_authorization_proof)
-        expected = _proof_binding(proof)
+        proof = require_nested(self.execution_authorization_proof)
+        expected = _proof_binding(proof, require_nested)
         for name, item in expected.items():
             if getattr(self, name) != item:
                 raise PilotExactTaskExecutionRevalidationObservationError(
@@ -389,6 +406,15 @@ class PilotExactTaskExecutionRevalidationObservationPacket:
             raise PilotExactTaskExecutionRevalidationObservationError(
                 "execution_authorization_proof must be an object"
             )
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExactTaskExecutionRevalidationObservationPacket and type(value) is dict
+            else None
+        )
+        if plain is not None:
+            data = plain
+            proof = data["execution_authorization_proof"]
         try:
             data["execution_authorization_proof"] = (
                 PilotExactTaskExecutionAuthorizationProof.from_mapping(proof)
@@ -397,7 +423,9 @@ class PilotExactTaskExecutionRevalidationObservationPacket:
             raise PilotExactTaskExecutionRevalidationObservationError(
                 "nested ADR-DC-030 proof is invalid"
             ) from exc
-        return cls(**data)
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_authorization_proof)
 
     def to_dict(self) -> dict[str, Any]:
         return {
