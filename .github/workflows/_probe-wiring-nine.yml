@@ -19,7 +19,7 @@ jobs:
           python-version: "3.12"
       - name: Report the environment of this job
         shell: bash
-        run: echo "::notice title=stage-b-environment::${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+        run: echo "::notice title=stage-b-environment::${ImageOS:-}-py$(python3 -I -c 'import platform; print(platform.python_version())')"
 
   stage-b-shard:
     name: stage-b-${{ matrix.name }}
@@ -35,4 +35,4 @@ jobs:
           python-version: "3.12"
       - name: Report the environment of this job
         shell: bash
-        run: echo "::notice title=stage-b-environment::${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+        run: echo "::notice title=stage-b-environment::${ImageOS:-}-py$(python3 -I -c 'import platform; print(platform.python_version())')"
