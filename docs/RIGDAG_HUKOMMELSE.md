@@ -3,13 +3,16 @@
 Køreplan for den fysiske prøve: husk på telefonen, brug det på pc'en, genstart, ret, glem, tag adgangen
 tilbage. Reglerne står i [UNIFIED_U2_PERSONAL_MEMORY.md](system/UNIFIED_U2_PERSONAL_MEMORY.md).
 
-> **Status 26/12-2026: ikke kørt på riggen.** Alt er **[repo]**: udledt af koden, ikke prøvet på Windows.
+> **31. december 2026.** [V1-prøven](RIGDAG_V1.md) er gennemført. Denne særskilte prøve af personlig hukommelse mangler stadig fysisk godkendelse.
 > Samme rejse kører i CI på Linux og på en Windows-maskine gennem den rigtige backend og worker med en
 > efterlignet Ollama (`tests/backend_personal_memory_journey.py`), startet af samme script som her. Den viser
 > hverken, hvad en rigtig model finder på at huske, eller hvad telefonen viser, og CI's Windows er ikke riggen.
 
-**Hvornår:** først efter 2.0.23 er kvalificeret, og når rig-delen og appene er på samme SHA. Ikke mens en
-V1-gate eller soaken kører: modellen og maskinen er de samme. **Kun opdigtede oplysninger:** prøven bruger det
+**Før start** skal backend, worker og begge apps være bygget fra samme valgte commit efter 2.0.23.
+Brug [planen for den samlede prøve](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237) til at afgrænse
+[backup og gendannelse](../scripts/BACKUP.md). Hukommelsesprøven alene dækker ikke gendannelse af samtaler.
+Vent, til andre V1-prøver og langtidstesten er færdige. De bruger samme maskine og model.
+Brug **kun opdigtede oplysninger**. Prøven bruger det
 ukrypterede lager. Den tænder ikke for hukommelsen på den rigtige rig og er ikke en aktivering.
 
 ## 0. Start

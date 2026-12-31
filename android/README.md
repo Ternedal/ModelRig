@@ -1,4 +1,4 @@
-# ModelRig — Android V1
+# Kaliv for Android
 
 Native Android client: **pair with the ModelRig backend, then chat**.
 
@@ -6,7 +6,20 @@ Native Android client: **pair with the ModelRig backend, then chat**.
 > Build locally in Android Studio or with the committed Gradle wrapper + an
 > Android SDK.
 
-## Scope (V1)
+## Development after 2.0.23
+
+The [Android changes](https://github.com/Ternedal/ModelRig/pull/2744) include
+message search, confirmation before deletion and labels on cloud replies.
+[The start screen update](https://github.com/Ternedal/ModelRig/pull/2791) adds
+**Fortsæt** for the last conversation and wraps the attachment row.
+Resuming a local chat is different from [cross-device handover](../docs/system/UNIFIED_U1_CONVERSATION_AUTHORITY.md).
+Check both phone and tablet with the keyboard open, after rotation and with a long attachment name.
+
+[Personal memory](../docs/system/UNIFIED_U2_PERSONAL_MEMORY.md) is off by default.
+A device with conversation access may see a remembered detail in a saved reply
+even if it has no memory grant.
+
+## Pairing and chat
 - **PairScreen** — enter the backend base URL + an `XXXX-XXXX` pairing code →
   `POST /api/v1/pair/claim` → the issued device token is stored.
 - **ChatScreen** — `POST /api/v1/chat` with the bearer token; the backend proxies

@@ -1,12 +1,19 @@
 # Unified U1 — the rig as conversation authority
 
-**Status:** slice 1 implemented on a branch, default off; rev. 2 closes ChatGPT review 6346586328 (NO ACCEPT at `49464abf`, P1.1–P1.4 and §4); rev. 3 closes review 6347045898 (NO ACCEPT at `72ed1055`, P1.5–P1.6); rev. 4 closes review 6347780969 (NO ACCEPT at `60a3cc51`, rest of P1.5). Not merged, not activated, not physically verified.
+**31 December 2026.** The conversation store and client paths below are on
+[main at this checkpoint](https://github.com/Ternedal/ModelRig/tree/d28ac93b66c051c6021c324c745e19fb139a95f4).
+The API remains off by default. [Physical acceptance](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237) still requires
+the Windows and Android handover. Conversation access is distinct from
+[personal memory](UNIFIED_U2_PERSONAL_MEMORY.md). See sections 25 and 26 for
+deletion limits with older apps and new pairings.
+
+**Original slice 1 review history.** Implemented on a branch, default off. Rev. 2 closes ChatGPT review 6346586328 (NO ACCEPT at `49464abf`, P1.1–P1.4 and §4); rev. 3 closes review 6347045898 (NO ACCEPT at `72ed1055`, P1.5–P1.6); rev. 4 closes review 6347780969 (NO ACCEPT at `60a3cc51`, rest of P1.5). This was the pre-merge review.
 **Tracking:** #2264 (Unified, priority 2), #2541 (G20-S1, journey J1), coordination #2275.
 **Owner:** Claude (Unified Lead). Independent review: ChatGPT. Activation, physical acceptance and merge: Anders.
 
-## 1. Problem (verified in code, #2541 G20 matrix)
+## 1. Starting point before U1 (#2541 G20 matrix)
 
-Every client owns its conversations locally: Android `ChatDb`, desktop `DesktopChatDb`, VR `KalivConversation`. The rig has no conversation store; each turn is stateless and the client sends the history along. A conversation started on Windows therefore does not exist on Android. J1 ("the same conversation continues across devices") is impossible today, and J3/J6 depend on it.
+Before U1 every client owned its conversations locally. The stores were Android `ChatDb`, desktop `DesktopChatDb`, VR `KalivConversation`. The rig had no conversation store. Clients sent history with each turn. Continuing a Windows conversation on Android (J1) therefore needed a new server path, also required for J3 and J6.
 
 ## 2. Decision basis
 

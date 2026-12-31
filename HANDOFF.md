@@ -5,6 +5,8 @@
 > ved hver release og kan ikke tage fejl om hvad der er på main, fordi de ikke
 > husker — de regner efter.
 >
+> [Leveranceplanen for Unified](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237) og [prøven for 2.0.23](docs/RIGDAG_V1.md) supplerer historikken nedenfor.
+>
 > Den her fil er **beslutninger og historie**. Datoer og versioner i den er
 > historiske og skal læses sådan. Hvis den modsiger de genererede sider om hvad
 > systemet ER, så tager den fejl; det er ikke et spørgsmål der skal afvejes.
