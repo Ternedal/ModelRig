@@ -12,6 +12,7 @@ import gc
 import os
 import re
 import sys
+import tempfile
 import unittest
 import weakref
 from collections import Counter
@@ -334,15 +335,14 @@ class SameAnswers(LiveChain):
                 for path in self.chain.files(bad):
                     before, mode = path.read_bytes(), path.stat().st_mode
 
-                    def right_again():
-                        path.write_bytes(before)
-
+                    own, where = [], self.chain.modules[asking]
+                    real = where._read_bound_file
                     try:
-                        with self.chain.after_own_checks(asking, right_again) as state:
-                            path.chmod(0o600)
-                            path.write_bytes(before + b" ")
+                        path.chmod(0o600)
+                        path.write_bytes(before + b" ")
+                        with mock.patch.object(where, "_read_bound_file", new=lambda asked: own.append(asked) or real(asked)):
                             self.assertIsNone(self.chain.look(asking), (asking, bad))
-                        self.assertFalse(state["done"], (asking, bad))
+                        self.assertEqual(own, [], (asking, bad))
                     finally:
                         path.chmod(0o600)
                         path.write_bytes(before)
@@ -449,14 +449,39 @@ CALLED = {
 }
 
 
-def production():
-    """Every Python file in the repository that is not a test."""
+def production(root=ROOT):
+    """Every Python file under the root that is not a test, also in folders made later."""
     out = {}
-    for top in ("bodyrig", "devcontrol", "experiments", "scripts", "tools", "worker"):
-        for path in (ROOT / top).rglob("*.py"):
-            name = path.relative_to(ROOT).as_posix()
-            if "/tests/" not in name and "/." not in name:
-                out[name] = path.read_text(encoding="utf-8")
+    for folder, inside, files in os.walk(root):
+        inside[:] = [name for name in inside if name not in ("tests", "node_modules", "__pycache__") and name[0] != "."]
+        for name in files:
+            if name.endswith(".py"):
+                path = Path(folder, name)
+                out[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8")
+    return out
+
+
+def bindings(tree, name):
+    """Every way a name is given a meaning in a piece of code, and what it is given."""
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            out += [("from", node.module, node.level, item.name) for item in node.names
+                    if item.name == "*" or (item.asname or item.name) == name]
+        elif isinstance(node, ast.Import):
+            out += [("import", item.name) for item in node.names if (item.asname or item.name.split(".")[0]) == name]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out += [(type(node).__name__,)] if node.name == name else []
+        elif isinstance(node, ast.Name):
+            out += [(type(node.ctx).__name__,)] if node.id == name and not isinstance(node.ctx, ast.Load) else []
+        elif isinstance(node, ast.arg):
+            out += [("argument",)] if node.arg == name else []
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            out += [("caught",)] if node.name == name else []
+        elif isinstance(node, ast.MatchMapping):
+            out += [("caught",)] if node.rest == name else []
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            out += [("from outside",)] if name in node.names else []
     return out
 
 
@@ -520,11 +545,13 @@ def faults(sources):
         if len(registry) != 1 or ends != [["mark", "get", "upwards", "downwards"]]:
             out.append(f"{path}: the registry does not return as reviewed")
         alias = CALLED[name][1]
-        bound = [(node.module, node.level, item.name) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-                 for item in node.names if (item.asname or item.name) == alias]
-        again = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == alias and not isinstance(node.ctx, ast.Load)]
-        if bound != [(None, 1, f"improvement_pilot_exact_task_{neighbour}")] or again:
-            out.append(f"{path}: {alias} is not {neighbour}")
+        if bindings(tree, alias) != [("from", None, 1, f"improvement_pilot_exact_task_{neighbour}")]:
+            out.append(f"{path}: {alias} is not only {neighbour}")
+        if bindings(tree, "_live_registry") != [("FunctionDef",)] or bindings(tree, LAYERS[NAMES.index(name)][2]) != [("Store",)]:
+            out.append(f"{path}: the registry or its lookup is bound again")
+        for inner in ("observe", "get", "upwards", "downwards", *(node.name for node in want)):
+            if bindings(registry[0], inner) != [("FunctionDef",)]:
+                out.append(f"{path}: {inner} is bound again")
     if set(layers) - set(sources):
         out.append("a layer is missing")
     return out
@@ -558,6 +585,23 @@ class OnlyTheseUses(unittest.TestCase):
             "get without the early one": text.replace(full, full.replace(up, "None")),
             "another neighbour": text.replace("import improvement_pilot_exact_task_integration_readiness as", "import improvement_pilot_exact_task_local_commit_plan as"),
             "the neighbour bound again": text + "\nreadiness_boundary = None\n",
+            "the neighbour imported again": text + "\nimport math as readiness_boundary\n",
+            "the neighbour imported again from elsewhere": text + "\nfrom math import pi as readiness_boundary\n",
+            "the neighbour imported by its own name": text + "\nimport readiness_boundary.deep\n",
+            "the neighbour perhaps in a star": text + "\nfrom math import *\n",
+            "the neighbour imported inside a function": text + "\ndef f():\n    import math as readiness_boundary\n",
+            "the neighbour as a function": text + "\ndef readiness_boundary():\n    pass\n",
+            "the neighbour as a class": text + "\nclass readiness_boundary:\n    pass\n",
+            "the neighbour in a loop": text + "\nfor readiness_boundary in ():\n    pass\n",
+            "the neighbour in a with": text + "\nwith open('x') as readiness_boundary:\n    pass\n",
+            "the neighbour as an error": text + "\ntry:\n    pass\nexcept ValueError as readiness_boundary:\n    pass\n",
+            "the neighbour in a match": text + "\nmatch 1:\n    case readiness_boundary:\n        pass\n",
+            "the neighbour deleted": text + "\ndel readiness_boundary\n",
+            "the neighbour as an argument": text.replace("        plan: Any,\n        below_is_live", "        plan: Any,\n        readiness_boundary: Any,\n        below_is_live"),
+            "get bound to half": text.replace("    return mark, get, upwards", "    get = upwards\n    return mark, get, upwards"),
+            "get imported": text.replace("    return mark, get, upwards", "    import math as get\n    return mark, get, upwards"),
+            "the registry bound again": text + "\nimport math as _live_registry\n",
+            "the lookup bound again": text + "\nimport math as _get_live_remote_publication_plan_inputs\n",
             "one more use": text + f"\nhalf = {up}\n",
             "its own way used": text + f"\nhalf = {WAYS[0]}\n",
             "observe used elsewhere": text.replace("    return mark, get, upwards", "    half = observe\n    return mark, get, upwards"),
@@ -575,8 +619,18 @@ class OnlyTheseUses(unittest.TestCase):
             "getattr": f"import {package} as plan\ngetattr(plan, '{WAYS[0]}')(1)",
         }.items():
             for where in ("devcontrol/src/kaliv_dev_control/new.py", "devcontrol/src/kaliv_dev_control/deep/er/new.py",
-                          "devcontrol/src/kaliv_dev_control/__init__.py", "worker/app/new.py", "scripts/new.py"):
+                          "devcontrol/src/kaliv_dev_control/__init__.py", "worker/app/new.py", "scripts/new.py",
+                          "a_new_folder/new.py", "new.py"):
                 self.assertNotEqual(faults({**self.sources, where: use}), [], (label, where))
+
+    def test_a_new_folder_and_a_file_at_the_root_are_seen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("new.py", "a_new_folder/new.py", "a_new_folder/deep/er/new.py", "tests/a.py",
+                         "a_new_folder/tests/a.py", ".hidden/a.py", "node_modules/a.py"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("x = 1\n", encoding="utf-8")
+            self.assertEqual(set(production(root)), {"new.py", "a_new_folder/new.py", "a_new_folder/deep/er/new.py"})
 
 
 if __name__ == "__main__":
