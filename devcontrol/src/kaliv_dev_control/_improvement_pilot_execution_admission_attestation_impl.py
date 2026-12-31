@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
+from ._single_read import build_checked, plain_json_copy
 from .asymmetric_authority import (
     AsymmetricAuthorityError,
     DetachedEd25519AuthoritySignature,
@@ -202,6 +203,14 @@ def _require_packet(value: Any) -> PilotExecutionAdmissionObservationPacket:
         raise PilotExecutionAdmissionAttestationError(
             "ADR-DC-027 packet replay identity mismatch"
         )
+    return _require_inert_packet(value)
+
+
+def _require_inert_packet(value: Any) -> PilotExecutionAdmissionObservationPacket:
+    if type(value) is not PilotExecutionAdmissionObservationPacket:
+        raise PilotExecutionAdmissionAttestationError(
+            "exact ADR-DC-027 PilotExecutionAdmissionObservationPacket is required"
+        )
     if (
         value.authority != PILOT_EXECUTION_ADMISSION_OBSERVATION_AUTHORITY
         or value.observation_set_complete is not True
@@ -272,11 +281,18 @@ class PilotExecutionAdmissionAttestation:
     schema: str = PILOT_EXECUTION_ADMISSION_ATTESTATION_SCHEMA
 
     def __post_init__(self) -> None:
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExecutionAdmissionAttestation._check(self, _require_packet)
+
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotExecutionAdmissionObservationPacket],
+    ) -> None:
         if self.schema != PILOT_EXECUTION_ADMISSION_ATTESTATION_SCHEMA:
             raise PilotExecutionAdmissionAttestationError(
                 "execution-admission attestation schema is unsupported"
             )
-        packet = _require_packet(self.packet)
+        packet = require_nested(self.packet)
         _hex64(self.packet_sha256, name="packet_sha256")
         _hex64(self.start_receipt_sha256, name="start_receipt_sha256")
         if self.packet_sha256 != packet.sha256:
@@ -331,8 +347,19 @@ class PilotExecutionAdmissionAttestation:
         packet = data.get("packet")
         if not isinstance(packet, Mapping):
             raise PilotExecutionAdmissionAttestationError("packet is invalid")
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExecutionAdmissionAttestation and type(value) is dict
+            else None
+        )
+        if plain is not None:
+            data = plain
+            packet = data["packet"]
         data["packet"] = PilotExecutionAdmissionObservationPacket.from_mapping(packet)
-        return cls(**data)
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_packet)
 
     def to_dict(self) -> dict[str, Any]:
         return {

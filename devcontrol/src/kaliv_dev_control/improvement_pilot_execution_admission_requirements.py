@@ -10,8 +10,9 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
+from ._single_read import build_checked, plain_json_copy
 from ._improvement_pilot_start_consumption_impl import (
     PILOT_START_CONSUMPTION_AUTHORITY,
     PilotStartConsumptionReceipt,
@@ -74,6 +75,14 @@ def _require_consumed_receipt(value: Any) -> PilotStartConsumptionReceipt:
         raise PilotExecutionAdmissionRequirementsError(
             "ADR-DC-025 receipt replay identity mismatch"
         )
+    return _require_inert_consumed_receipt(value)
+
+
+def _require_inert_consumed_receipt(value: Any) -> PilotStartConsumptionReceipt:
+    if type(value) is not PilotStartConsumptionReceipt:
+        raise PilotExecutionAdmissionRequirementsError(
+            "exact ADR-DC-025 PilotStartConsumptionReceipt is required"
+        )
     if (
         value.authority != PILOT_START_CONSUMPTION_AUTHORITY
         or value.host_replay_guard_committed is not True
@@ -99,8 +108,11 @@ def _require_consumed_receipt(value: Any) -> PilotStartConsumptionReceipt:
     return value
 
 
-def _receipt_binding(receipt: PilotStartConsumptionReceipt) -> dict[str, Any]:
-    consumed = _require_consumed_receipt(receipt)
+def _receipt_binding(
+    receipt: PilotStartConsumptionReceipt,
+    require_nested: Callable[[Any], PilotStartConsumptionReceipt] = _require_consumed_receipt,
+) -> dict[str, Any]:
+    consumed = require_nested(receipt)
     authorization = consumed.authorization_proof.authorization
     return {
         "start_receipt_sha256": consumed.sha256,
@@ -176,9 +188,16 @@ class PilotExecutionAdmissionRequirements:
     schema: str = PILOT_EXECUTION_ADMISSION_REQUIREMENTS_SCHEMA
 
     def __post_init__(self) -> None:
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExecutionAdmissionRequirements._check(self, _require_consumed_receipt)
+
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotStartConsumptionReceipt],
+    ) -> None:
         if self.schema != PILOT_EXECUTION_ADMISSION_REQUIREMENTS_SCHEMA:
             raise PilotExecutionAdmissionRequirementsError("requirements schema unsupported")
-        receipt = _require_consumed_receipt(self.start_receipt)
+        receipt = require_nested(self.start_receipt)
         for name in (
             "start_receipt_sha256",
             "authorization_proof_sha256",
@@ -200,7 +219,7 @@ class PilotExecutionAdmissionRequirements:
             raise PilotExecutionAdmissionRequirementsError(
                 "local_commits_allowed_by_human_scope must be boolean"
             )
-        expected = _receipt_binding(receipt)
+        expected = _receipt_binding(receipt, require_nested)
         mismatch = next(
             (name for name, item in expected.items() if getattr(self, name) != item),
             None,
@@ -268,13 +287,24 @@ class PilotExecutionAdmissionRequirements:
         nested = data.get("start_receipt")
         if not isinstance(nested, Mapping):
             raise PilotExecutionAdmissionRequirementsError("start_receipt must be an object")
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExecutionAdmissionRequirements and type(value) is dict
+            else None
+        )
+        if plain is not None:
+            data = plain
+            nested = data["start_receipt"]
         try:
             data["start_receipt"] = PilotStartConsumptionReceipt.from_mapping(nested)
         except Exception as exc:
             raise PilotExecutionAdmissionRequirementsError(
                 "nested ADR-DC-025 receipt is invalid"
             ) from exc
-        return cls(**data)
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_consumed_receipt)
 
     def to_dict(self) -> dict[str, Any]:
         return {

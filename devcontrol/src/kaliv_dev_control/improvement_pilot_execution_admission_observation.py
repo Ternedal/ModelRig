@@ -13,8 +13,9 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
+from ._single_read import build_checked, plain_json_copy
 from .improvement_pilot_execution_admission_requirements import (
     PILOT_EXECUTION_ADMISSION_REQUIREMENTS_AUTHORITY,
     PilotExecutionAdmissionRequirements,
@@ -141,6 +142,14 @@ def _require_requirements(value: Any) -> PilotExecutionAdmissionRequirements:
         raise PilotExecutionAdmissionObservationError(
             "ADR-DC-026 requirements replay identity mismatch"
         )
+    return _require_inert_requirements(value)
+
+
+def _require_inert_requirements(value: Any) -> PilotExecutionAdmissionRequirements:
+    if type(value) is not PilotExecutionAdmissionRequirements:
+        raise PilotExecutionAdmissionObservationError(
+            "exact ADR-DC-026 PilotExecutionAdmissionRequirements is required"
+        )
     required_true = (
         value.host_ledger_revalidation_required,
         value.fresh_upstream_authority_reverification_required,
@@ -233,11 +242,18 @@ class PilotExecutionAdmissionObservationPacket:
     schema: str = PILOT_EXECUTION_ADMISSION_OBSERVATION_SCHEMA
 
     def __post_init__(self) -> None:
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExecutionAdmissionObservationPacket._check(self, _require_requirements)
+
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotExecutionAdmissionRequirements],
+    ) -> None:
         if self.schema != PILOT_EXECUTION_ADMISSION_OBSERVATION_SCHEMA:
             raise PilotExecutionAdmissionObservationError(
                 "execution-admission observation schema is unsupported"
             )
-        requirements = _require_requirements(self.admission_requirements)
+        requirements = require_nested(self.admission_requirements)
         _hex64(self.admission_requirements_sha256, name="admission_requirements_sha256")
         _hex64(self.start_receipt_sha256, name="start_receipt_sha256")
         if self.admission_requirements_sha256 != requirements.sha256:
@@ -294,10 +310,21 @@ class PilotExecutionAdmissionObservationPacket:
             raise PilotExecutionAdmissionObservationError(
                 "admission_requirements must be an object"
             )
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExecutionAdmissionObservationPacket and type(value) is dict
+            else None
+        )
+        if plain is not None:
+            data = plain
+            requirements = data["admission_requirements"]
         data["admission_requirements"] = (
             PilotExecutionAdmissionRequirements.from_mapping(requirements)
         )
-        return cls(**data)
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_requirements)
 
     def to_dict(self) -> dict[str, Any]:
         return {
