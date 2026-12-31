@@ -1,8 +1,9 @@
 """An attestation that is read from JSON reads its packet once, and judges as before.
 
 ``from_mapping`` used to read the packet and then let ``__post_init__`` read it again.
-The reference here is that older way: read the packet, then build the attestation the
-ordinary way. Both have to give the same object, or the same first error, for every
+``AgainstTheOldCode`` compares with what the code before the change said. The reference
+in the rest is the older way with today's code: read the packet, then build the
+attestation the ordinary way. Both have to give the same object, or the same first error, for every
 document tried. A packet that comes from a caller still has to be read again.
 """
 from __future__ import annotations
@@ -30,6 +31,7 @@ from rsi_pilot_runtime_preflight_attestation_proof_contract import (  # noqa: E4
     _authority,
     _claim,
 )
+from single_read_checks import SingleReadChecks  # noqa: E402
 
 Attestation = impl.PilotRuntimePreflightAttestation
 Packet = impl.PilotRuntimePreflightObservationPacket
@@ -85,6 +87,10 @@ class Text(str):
         return False
 
     __hash__ = str.__hash__
+
+
+class AgainstTheOldCode(SingleReadChecks, unittest.TestCase):
+    name = "PilotRuntimePreflightAttestation"
 
 
 class SingleRead(unittest.TestCase):
@@ -158,16 +164,6 @@ class SingleRead(unittest.TestCase):
                     self.assertEqual(read.call_count, 2, path)
                 self.same(document, (path, "subclass"))
         self.same(OrderedDict(self.document), "another mapping")
-        for value in ({"a": [OrderedDict()]}, {1: "a"}, {"a": ("b",)}, {"a": Text("b")}, {Text("a"): 1}):
-            with self.assertRaises(impl._NotPlainJson):
-                impl._plain_json_copy(value, budget=iter(range(99)))
-        plain = {"a": [None, True, 1, 1.0, "b", {}]}
-        out = impl._plain_json_copy(plain, budget=iter(range(99)))
-        self.assertEqual(out, plain)
-        self.assertIsNot(out["a"], plain["a"])
-
-        with self.assertRaises(impl._NotPlainJson):
-            impl._plain_json_copy([0] * 9, budget=iter(range(9)))
 
     def test_the_packet_is_read_from_the_copy_that_was_looked_at(self):
         seen = []
@@ -208,11 +204,6 @@ class SingleRead(unittest.TestCase):
                 refused = self.same(document, (label, path))
                 self.assertIs(refused[0][0].__name__.endswith("Error"), True)
                 self.assertNotIn(RecursionError, [kind for kind, _ in refused], (label, path))
-
-    def test_the_limits_leave_room_for_a_real_document(self):
-        found = list(places(self.document))
-        self.assertLess(len(found) * 8, impl._PLAIN_MAX_VALUES)
-        self.assertLess(max(len(path) for path, _ in found) * 3, impl._PLAIN_MAX_DEPTH)
 
     def test_a_subclass_is_built_the_ordinary_way(self):
         class Child(Attestation):

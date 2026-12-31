@@ -12,8 +12,9 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Mapping
 
+from ._single_read import build_checked, plain_json_copy
 from .asymmetric_authority import (
     AsymmetricAuthorityError,
     DetachedEd25519AuthoritySignature,
@@ -175,39 +176,6 @@ def _now_utc_seconds() -> str:
     )
 
 
-# A real document has about 200 values and is 5 deep. Anything far beyond that is
-# left to the ordinary way, which refuses it for what is wrong with it.
-_PLAIN_MAX_VALUES = 4096
-_PLAIN_MAX_DEPTH = 32
-
-
-class _NotPlainJson(Exception):
-    """The input is not a small document of exact built-in JSON values."""
-
-
-def _plain_json_copy(
-    value: Any, *, budget: Iterator[int], depth: int = 0
-) -> Any:
-    """Copy exact built-in JSON values: no subclass, tuple or custom mapping."""
-    if next(budget, None) is None or depth > _PLAIN_MAX_DEPTH:
-        raise _NotPlainJson
-    if type(value) is dict:
-        copied = {}
-        for key, item in dict(value).items():
-            if type(key) is not str:
-                raise _NotPlainJson
-            copied[key] = _plain_json_copy(item, budget=budget, depth=depth + 1)
-        return copied
-    if type(value) is list:
-        return [
-            _plain_json_copy(item, budget=budget, depth=depth + 1)
-            for item in list(value)
-        ]
-    if value is None or type(value) in (str, bool, int, float):
-        return value
-    raise _NotPlainJson
-
-
 def _require_inert_packet(value: Any) -> PilotRuntimePreflightObservationPacket:
     if type(value) is not PilotRuntimePreflightObservationPacket:
         raise PilotRuntimePreflightAttestationError(
@@ -292,7 +260,8 @@ class PilotRuntimePreflightAttestation:
     schema: str = PILOT_RUNTIME_PREFLIGHT_ATTESTATION_SCHEMA
 
     def __post_init__(self) -> None:
-        self._check(_require_packet)
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotRuntimePreflightAttestation._check(self, _require_packet)
 
     def _check(
         self,
@@ -356,31 +325,23 @@ class PilotRuntimePreflightAttestation:
             raise PilotRuntimePreflightAttestationError(
                 "runtime preflight attestation packet is invalid"
             )
-        plain = None
-        if cls is PilotRuntimePreflightAttestation:
-            try:
-                plain = _plain_json_copy(
-                    data, budget=iter(range(_PLAIN_MAX_VALUES))
-                )
-            except _NotPlainJson:
-                pass
-        if plain is None:
-            data["packet"] = PilotRuntimePreflightObservationPacket.from_mapping(
-                packet
-            )
-            return cls(**data)
-        plain["packet"] = PilotRuntimePreflightObservationPacket.from_mapping(
-            plain["packet"]
+        # Read from a private copy of plain JSON, the packet has been held by nobody
+        # else, and is not read again. Everything else takes the ordinary way.
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotRuntimePreflightAttestation and type(value) is dict
+            else None
         )
-        # The packet was read and checked on the line above, from a private copy of
-        # plain JSON, and nobody else has held it. __post_init__ would read the same content once
-        # more. Every other check is the same, in the same order. A packet that
-        # comes from a caller goes through __post_init__ and is always read again.
-        attestation = object.__new__(cls)
-        for name in _ATTESTATION_FIELDS:
-            object.__setattr__(attestation, name, plain[name])
-        attestation._check(_require_inert_packet)
-        return attestation
+        if plain is not None:
+            data = plain
+            packet = data["packet"]
+        data["packet"] = PilotRuntimePreflightObservationPacket.from_mapping(
+            packet
+        )
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_packet)
 
     def to_dict(self) -> dict[str, Any]:
         return {
