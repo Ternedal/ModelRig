@@ -764,6 +764,28 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
             "SELECT id FROM conversation ORDER BY updated_at DESC LIMIT 1", null,
         ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
 
+    /** What the start screen offers to go on with (U5-V4b). */
+    data class Continue(val id: Long, val title: String)
+
+    /**
+     * The conversation used last that can be gone on with, other than [except]: one with something
+     * said in it, and not one the rig has reported deleted, where nothing can be sent.
+     */
+    fun toContinue(except: Long?): Continue? =
+        readableDatabase.rawQuery(
+            "SELECT id, title FROM conversation c WHERE rig_deleted_at IS NULL AND id IS NOT ? " +
+                "AND EXISTS (SELECT 1 FROM message m WHERE m.conv_id=c.id) ORDER BY updated_at DESC, id DESC LIMIT 1",
+            arrayOf((except ?: -1L).toString()),
+        ).use { c -> if (c.moveToFirst()) Continue(c.getLong(0), c.getString(1)) else null }
+
+    /** Whether [offer] still is what the card said: here, under that name, and possible to go on with. */
+    fun canContinue(offer: Continue): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM conversation c WHERE id=? AND title=? AND rig_deleted_at IS NULL " +
+                "AND EXISTS (SELECT 1 FROM message m WHERE m.conv_id=c.id)",
+            arrayOf(offer.id.toString(), offer.title),
+        ).use { it.moveToFirst() }
+
     /** U5-V6a: the conversations (or just [only]) with a mark that a reopened message would show too. */
     private fun cloudAnswered(only: Long?): Set<Long> {
         val found = HashSet<Long>()
