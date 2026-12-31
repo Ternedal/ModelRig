@@ -1,0 +1,11003 @@
+{
+ "commit": "951a93d37a88e3a0c5c395aaf5f2691361ebecde",
+ "document": {
+  "schema": "kaliv-rsi-dc-l16-exact-task-execution-revalidation-attestation/v1",
+  "packet": {
+   "schema": "kaliv-rsi-dc-l16-exact-task-execution-revalidation-observation-packet/v1",
+   "execution_authorization_proof": {
+    "schema": "kaliv-rsi-dc-l16-exact-task-execution-human-authorization-proof/v1",
+    "authorization_sha256": "40700bf735acefd9d26663bbb7694e86b83f198893dc344b32796d9133033ca6",
+    "signature_sha256": "994dbf98ec385423b30dabaa77f8757d36672455342589f530bd7f7efdbb4836",
+    "key_id": "exact-task-revalidation-human-key-001",
+    "issuer_actor_id": "anders",
+    "issuer_system_id": "kaliv-rsi-dc-l16-exact-task-execution-human-authority-v1",
+    "authorization": {
+     "schema": "kaliv-rsi-dc-l16-exact-task-execution-human-authorization/v1",
+     "authorization_id": "exact-task-execution-authorization-032",
+     "execution_requirements": {
+      "admission_attestation_proof": {
+       "schema": "kaliv-rsi-dc-l16-pilot-execution-admission-attestation-proof/v1",
+       "attestation_sha256": "c64b0e279c9bdf908ae72af4584390fdd9b004108549a2ca08d856825ce410c3",
+       "signature_sha256": "538871d6d77b0cc0297308eea821890607c8cfcca9af6749ff23fe092dd1c03f",
+       "key_id": "execution-admission-attestation-key-001",
+       "issuer_actor_id": "execution-admission-observer",
+       "issuer_system_id": "kaliv-rsi-dc-l16-pilot-execution-admission-attestor-v1",
+       "attestation": {
+        "schema": "kaliv-rsi-dc-l16-pilot-execution-admission-attestation/v1",
+        "packet": {
+         "schema": "kaliv-rsi-dc-l16-pilot-execution-admission-observation-packet/v1",
+         "admission_requirements": {
+          "start_receipt": {
+           "schema": "kaliv-rsi-dc-l16-pilot-start-consumption-receipt/v1",
+           "ledger_scope": "canonical-host-local-v1",
+           "ledger_root_path_sha256": "3ccbb077812ed5637d46aa1220ea4c861f541ba81010d3fc4e0c1d1864665d1b",
+           "authorization_proof": {
+            "schema": "kaliv-rsi-dc-l16-pilot-start-authorization-proof/v1",
+            "authorization_sha256": "3f18c6f969c7d38865a0aacb25847865ef4e79cfd6f9e5bb97954aad7e596c7f",
+            "signature_sha256": "3d34400408e8da15ad9a96eb309cdff855992d07b446fce1adfe0769361cefbc",
+            "key_id": "pilot-start-key-001",
+            "issuer_actor_id": "anders",
+            "issuer_system_id": "kaliv-rsi-dc-l16-pilot-start-human-authority-v1",
+            "authorization": {
+             "schema": "kaliv-rsi-dc-l16-pilot-start-authorization/v1",
+             "authorization_id": "pilot-start-consume-025",
+             "preflight_proof": {
+              "schema": "kaliv-rsi-dc-l16-runtime-preflight-attestation-proof/v1",
+              "attestation_sha256": "0d70606d0804cc3887c5cf641686d26c1dc2865a4beb88c69efd8f92e0e05f10",
+              "signature_sha256": "3e6c422cdd2aab3be2eabf7a3f1496ac774b36c2ebfd924169e07c1d877783b0",
+              "key_id": "preflight-attestation-key-001",
+              "issuer_actor_id": "host-observer",
+              "issuer_system_id": "kaliv-rsi-dc-l16-runtime-preflight-attestor-v1",
+              "attestation": {
+               "schema": "kaliv-rsi-dc-l16-runtime-preflight-attestation/v1",
+               "packet": {
+                "schema": "kaliv-rsi-dc-l16-runtime-preflight-observation-packet/v1",
+                "selection_proof": {
+                 "schema": "kaliv-rsi-dc-l16-product-integration-human-selection-proof/v1",
+                 "selection_sha256": "6f4c98395e7c2102f8184f2d2d8c8c1d6c3d530c2f9cdb1d53d9054d6b0987f5",
+                 "signature_sha256": "0b80fb60d1d391b89143e83c034fd6a51363d558cdf3c9e527f91f7da21bdb0f",
+                 "key_id": "selection-key-001",
+                 "issuer_actor_id": "anders",
+                 "issuer_system_id": "kaliv-rsi-dc-l16-product-integration-selection-authority-v1",
+                 "selection": {
+                  "schema": "kaliv-rsi-dc-l16-product-integration-human-selection/v1",
+                  "selection_id": "selection-023",
+                  "candidate_proof": {
+                   "push_authorized": false,
+                   "product_pilot_started": false,
+                   "preflight_satisfied": false,
+                   "feature_flag_name": "KALIV_DEVCONTROL_PILOT_ENABLED",
+                   "product_route": "/api/v1/devcontrol/pilot",
+                   "selection_requirements_verified": true,
+                   "deploy_authorized": false,
+                   "task_registry_id": "devcontrol.pilot-registry.v1",
+                   "human_selection_recorded": false,
+                   "local_commit_policy": "forbid",
+                   "inventory_git_blob_sha": "babad0dfc82ad359ee053817bae2674a8f8b38a0",
+                   "schema": "kaliv-rsi-dc-l16-product-integration-selection-candidate-proof/v1",
+                   "inventory_source_head_sha": "30be16b320acd6655c07ab1476cceaead547e3e3",
+                   "candidate_git_blob_sha": "0a9498ac0fe61ea742a47c1d6be1cf7886992321",
+                   "source_inventory_verified": true,
+                   "design_candidate_validated": true,
+                   "authority": "dc-l16-product-integration-selection-candidate-only",
+                   "review_authorization_roles_id": "devcontrol.review-roles.v1",
+                   "candidate_kind": "operator-ui-candidate",
+                   "production_activation_authorized": false,
+                   "runtime_observer_id": "devcontrol.runtime-observer.v1",
+                   "local_commits_allowed": false,
+                   "human_pilot_go_verified": true,
+                   "pilot_scope_verified": true,
+                   "selected_pilot_task_id": "task-local-001",
+                   "pilot_start_authorized": false,
+                   "remote_write_authorized": false,
+                   "requested_main_sha": "6666666666666666666666666666666666666666",
+                   "kill_revoke_cleanup_id": "devcontrol.kill-revoke-cleanup.v1",
+                   "base_sha": "5555555555555555555555555555555555555555",
+                   "preflight_observed": false,
+                   "workspace_root_path_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+                   "pr_mutation_authorized": false,
+                   "candidate_path": "desktop/composeApp/src/main/kotlin/dk/ternedal/modelrig/desktop/ControlCenterDialog.kt",
+                   "release_authorized": false,
+                   "merge_authorized": false,
+                   "trial_id": "trial-021",
+                   "decision_proof_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                   "integration_ready": false,
+                   "candidate_id": "desktop.control-center",
+                   "repository": "Ternedal/ModelRig",
+                   "selection_requirements_git_blob_sha": "36253b5a0ee8807f51eaeb8c0cf10276e0bc7a63",
+                   "trial_scope_sha256": "5aa1a19f169fdd24ff8a35c999cd11be391e73ada088f2162ddb99d8993c8af5",
+                   "workspace_policy_id": "devcontrol.workspace-local.v1",
+                   "operator_surface": "desktop.control-center"
+                  },
+                  "candidate_proof_sha256": "41178aadcd22b96525fa810431512c9d8e79b63ec787e2ebd82da052e91cc3d0",
+                  "selection_maker_actor_id": "anders",
+                  "selected_at_utc": "2026-09-14T08:20:00Z",
+                  "notes": [
+                   "Exact candidate selected for evidence-bound preflight only."
+                  ],
+                  "human_selection_intent": "select-exact-candidate",
+                  "human_selection_recorded": false,
+                  "integration_ready": false,
+                  "preflight_observed": false,
+                  "preflight_satisfied": false,
+                  "pilot_start_authorized": false,
+                  "product_pilot_started": false,
+                  "remote_write_authorized": false,
+                  "push_authorized": false,
+                  "pr_mutation_authorized": false,
+                  "merge_authorized": false,
+                  "release_authorized": false,
+                  "deploy_authorized": false,
+                  "production_activation_authorized": false,
+                  "authority": "human-dc-l16-product-integration-selection-claim-only"
+                 },
+                 "candidate_proof_sha256": "41178aadcd22b96525fa810431512c9d8e79b63ec787e2ebd82da052e91cc3d0",
+                 "verified_at_utc": "2026-09-14T08:21:00Z",
+                 "human_selection_recorded": true,
+                 "candidate_selection_verified": true,
+                 "integration_ready": false,
+                 "preflight_observed": false,
+                 "preflight_satisfied": false,
+                 "pilot_start_authorized": false,
+                 "product_pilot_started": false,
+                 "remote_write_authorized": false,
+                 "push_authorized": false,
+                 "pr_mutation_authorized": false,
+                 "merge_authorized": false,
+                 "release_authorized": false,
+                 "deploy_authorized": false,
+                 "production_activation_authorized": false,
+                 "authority": "verified-human-dc-l16-product-integration-selection-only"
+                },
+                "selection_proof_sha256": "bf656766a5311fdb7765547ec1ed0ad20798da4b2526b3cd8fcc80c64ee87563",
+                "preflight_requirements": {
+                 "schema": "kaliv-rsi-dc-l16-pilot-preflight-requirements/v1",
+                 "trial_scope_sha256": "5aa1a19f169fdd24ff8a35c999cd11be391e73ada088f2162ddb99d8993c8af5",
+                 "decision_proof_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                 "campaign_id": "campaign-021",
+                 "source_task_id": "source-task",
+                 "source_task_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+                 "repository": "Ternedal/ModelRig",
+                 "base_sha": "5555555555555555555555555555555555555555",
+                 "requested_main_sha": "6666666666666666666666666666666666666666",
+                 "decision_id": "decision-021",
+                 "decision": "go",
+                 "trial_id": "trial-021",
+                 "operator_surface": "desktop.control-center",
+                 "selected_pilot_task_id": "task-local-001",
+                 "workspace_root_path_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+                 "local_commits_allowed": false,
+                 "decision_notes": [],
+                 "conditional_go": false,
+                 "pilot_scope_verified": true,
+                 "feature_flag_off_observation_required": true,
+                 "pilot_runtime_verification_required": true,
+                 "native_windows_isolation_required": true,
+                 "trusted_git_closure_required": true,
+                 "kill_switch_prearm_required": true,
+                 "restart_revoke_prearm_required": true,
+                 "network_write_block_required": true,
+                 "credentials_absent_required": true,
+                 "unattended_cadence_forbidden": true,
+                 "off_state_import_block_required": true,
+                 "exact_source_binding_required": true,
+                 "receipt_binding_required": true,
+                 "preflight_observed": false,
+                 "preflight_satisfied": false,
+                 "pilot_start_authorized": false,
+                 "product_pilot_started": false,
+                 "remote_write_authorized": false,
+                 "push_authorized": false,
+                 "pr_mutation_authorized": false,
+                 "merge_authorized": false,
+                 "release_authorized": false,
+                 "deploy_authorized": false,
+                 "production_activation_authorized": false,
+                 "authority": "dc-l16-pilot-preflight-requirements-only"
+                },
+                "preflight_requirements_sha256": "81f13bd01538a1bd7cf3de7582755436ec01895faa6856a71af51642b189933e",
+                "observation_id": "preflight-packet-023",
+                "observer_actor_id": "host-observer",
+                "observed_at_utc": "2026-09-14T08:22:00Z",
+                "feature_flag_off_evidence_sha256": "b1c7bdfd162c688862e42367c36fbf0001c94d52240db3806722f4ba8daf2098",
+                "pilot_runtime_evidence_sha256": "15da8651335d295e8f256b1677c9c1442bfe4226f922421a679bc1566f959693",
+                "native_windows_isolation_evidence_sha256": "f4fea663fe6bfae38fa8f3116794d1f50fd5547c4b97f43da4a19c8c87805309",
+                "trusted_git_closure_evidence_sha256": "9c07037504fdcda5809397f661f14cda907fad9be5113092f8d02b020bb2addb",
+                "kill_switch_prearm_evidence_sha256": "6ff7af0139d2878b5ed07bde4646a61c6d50ca72e9b9770aa8d30e64095eadf2",
+                "restart_revoke_prearm_evidence_sha256": "accea5cd61c02a220fa01115252522a8bc96cc180a38fa6fb0086e70508b5305",
+                "network_write_block_evidence_sha256": "695e2fe3e6dad891f555ddd575dc0265231ebf08f65f5eae1cbaa93766ec9e87",
+                "credentials_absent_evidence_sha256": "607b78b2403d0aab44350137501ce6cb2f4f474c65376b12a67f9cb3821a6b9f",
+                "unattended_cadence_evidence_sha256": "d12cb67c89fd6f7694010290e0974a861e2335414b8fabcbcdff09d20b903207",
+                "off_state_import_block_evidence_sha256": "083148e2cc1dc80eeaab79ede212c3de47e751a57e3f8faba32c502db8d38059",
+                "exact_source_binding_evidence_sha256": "6539ce0854b4f0ec665547979baf3b6c194111127444085f59be28b313cc8aed",
+                "receipt_binding_evidence_sha256": "3747dab4ceca674b588a4544ee200c1df64acf5539a6f14df94f0646f89efa82",
+                "observation_set_complete": true,
+                "evidence_verified": false,
+                "integration_ready": false,
+                "preflight_observed": false,
+                "preflight_satisfied": false,
+                "pilot_start_authorized": false,
+                "product_pilot_started": false,
+                "local_commit_authorized": false,
+                "remote_write_authorized": false,
+                "push_authorized": false,
+                "pr_mutation_authorized": false,
+                "merge_authorized": false,
+                "release_authorized": false,
+                "deploy_authorized": false,
+                "production_activation_authorized": false,
+                "authority": "dc-l16-runtime-preflight-observation-packet-only"
+               },
+               "packet_sha256": "c66578edae2c4888b9ef8a6b146a2b1260f65a54212284b043a29d58baed4e2c",
+               "attestation_id": "preflight-attestation-023",
+               "observer_host_id": "modelrig-host-001",
+               "attested_at_utc": "2026-09-14T08:23:00Z",
+               "feature_flag_off_verified": true,
+               "pilot_runtime_verified": true,
+               "native_windows_isolation_verified": true,
+               "trusted_git_closure_verified": true,
+               "kill_switch_prearmed": true,
+               "restart_revoke_prearmed": true,
+               "network_write_block_verified": true,
+               "credentials_absent_verified": true,
+               "unattended_cadence_forbidden_verified": true,
+               "off_state_import_block_verified": true,
+               "exact_source_binding_verified": true,
+               "receipt_binding_verified": true,
+               "host_attestation_verified": false,
+               "integration_ready": false,
+               "preflight_observed": false,
+               "preflight_satisfied": false,
+               "pilot_start_authorized": false,
+               "product_pilot_started": false,
+               "local_commit_authorized": false,
+               "remote_write_authorized": false,
+               "push_authorized": false,
+               "pr_mutation_authorized": false,
+               "merge_authorized": false,
+               "release_authorized": false,
+               "deploy_authorized": false,
+               "production_activation_authorized": false,
+               "authority": "dc-l16-runtime-preflight-attestation-claim-only"
+              },
+              "verified_at_utc": "2026-09-14T08:24:00Z",
+              "packet_sha256": "c66578edae2c4888b9ef8a6b146a2b1260f65a54212284b043a29d58baed4e2c",
+              "host_attestation_verified": true,
+              "preflight_observed": true,
+              "preflight_satisfied": true,
+              "integration_ready": false,
+              "pilot_start_authorized": false,
+              "product_pilot_started": false,
+              "local_commit_authorized": false,
+              "remote_write_authorized": false,
+              "push_authorized": false,
+              "pr_mutation_authorized": false,
+              "merge_authorized": false,
+              "release_authorized": false,
+              "deploy_authorized": false,
+              "production_activation_authorized": false,
+              "authority": "verified-dc-l16-runtime-preflight-attestation-only"
+             },
+             "preflight_proof_sha256": "49827c05d3425d66466560d70cd8005da348d2a558169727fa06fdb0a20db313",
+             "attestation_sha256": "0d70606d0804cc3887c5cf641686d26c1dc2865a4beb88c69efd8f92e0e05f10",
+             "packet_sha256": "c66578edae2c4888b9ef8a6b146a2b1260f65a54212284b043a29d58baed4e2c",
+             "selection_proof_sha256": "bf656766a5311fdb7765547ec1ed0ad20798da4b2526b3cd8fcc80c64ee87563",
+             "candidate_proof_sha256": "41178aadcd22b96525fa810431512c9d8e79b63ec787e2ebd82da052e91cc3d0",
+             "requirements_sha256": "81f13bd01538a1bd7cf3de7582755436ec01895faa6856a71af51642b189933e",
+             "trial_scope_sha256": "5aa1a19f169fdd24ff8a35c999cd11be391e73ada088f2162ddb99d8993c8af5",
+             "repository": "Ternedal/ModelRig",
+             "base_sha": "5555555555555555555555555555555555555555",
+             "requested_main_sha": "6666666666666666666666666666666666666666",
+             "trial_id": "trial-021",
+             "operator_surface": "desktop.control-center",
+             "selected_pilot_task_id": "task-local-001",
+             "workspace_root_path_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+             "local_commits_allowed": false,
+             "observer_actor_id": "host-observer",
+             "observer_host_id": "modelrig-host-001",
+             "start_authorizer_actor_id": "anders",
+             "authorized_at_utc": "2026-09-14T08:25:00Z",
+             "expires_at_utc": "2026-09-14T08:35:00Z",
+             "start_nonce_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+             "notes": [
+              "One local consume only."
+             ],
+             "human_start_intent": "authorize-one-local-pilot-start",
+             "one_shot_start_required": true,
+             "start_consumed": false,
+             "integration_ready": false,
+             "pilot_start_authorized": false,
+             "product_pilot_started": false,
+             "local_commit_authorized": false,
+             "remote_write_authorized": false,
+             "push_authorized": false,
+             "pr_mutation_authorized": false,
+             "merge_authorized": false,
+             "release_authorized": false,
+             "deploy_authorized": false,
+             "production_activation_authorized": false,
+             "authority": "dc-l16-pilot-start-authorization-claim-only"
+            },
+            "preflight_proof_sha256": "49827c05d3425d66466560d70cd8005da348d2a558169727fa06fdb0a20db313",
+            "attestation_sha256": "0d70606d0804cc3887c5cf641686d26c1dc2865a4beb88c69efd8f92e0e05f10",
+            "packet_sha256": "c66578edae2c4888b9ef8a6b146a2b1260f65a54212284b043a29d58baed4e2c",
+            "selection_proof_sha256": "bf656766a5311fdb7765547ec1ed0ad20798da4b2526b3cd8fcc80c64ee87563",
+            "candidate_proof_sha256": "41178aadcd22b96525fa810431512c9d8e79b63ec787e2ebd82da052e91cc3d0",
+            "requirements_sha256": "81f13bd01538a1bd7cf3de7582755436ec01895faa6856a71af51642b189933e",
+            "trial_scope_sha256": "5aa1a19f169fdd24ff8a35c999cd11be391e73ada088f2162ddb99d8993c8af5",
+            "start_nonce_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+            "verified_at_utc": "2026-09-14T08:26:00Z",
+            "one_shot_start_required": true,
+            "start_consumed": false,
+            "integration_ready": false,
+            "pilot_start_authorized": true,
+            "product_pilot_started": false,
+            "local_commit_authorized": false,
+            "remote_write_authorized": false,
+            "push_authorized": false,
+            "pr_mutation_authorized": false,
+            "merge_authorized": false,
+            "release_authorized": false,
+            "deploy_authorized": false,
+            "production_activation_authorized": false,
+            "authority": "verified-human-dc-l16-pilot-start-authorization-only"
+           },
+           "authorization_proof_sha256": "3ae686e8583244f7168a336ad8841393a6244ab59a68c42524f91d3c7bd923c8",
+           "fresh_authorization_proof_sha256": "26671cfb2907b2f1c4e9a9ff07fa5e3eb313c40834fc4dee5b31b7edc192b843",
+           "authorization_sha256": "3f18c6f969c7d38865a0aacb25847865ef4e79cfd6f9e5bb97954aad7e596c7f",
+           "authorization_signature_sha256": "3d34400408e8da15ad9a96eb309cdff855992d07b446fce1adfe0769361cefbc",
+           "preflight_signature_sha256": "3e6c422cdd2aab3be2eabf7a3f1496ac774b36c2ebfd924169e07c1d877783b0",
+           "start_nonce_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+           "fresh_verified_at_utc": "2026-09-14T08:27:00Z",
+           "consumed_at_utc": "2026-09-14T08:28:00Z",
+           "host_replay_guard_committed": true,
+           "global_replay_safe": false,
+           "one_shot_start_required": true,
+           "start_consumed": true,
+           "start_receipt_issued": true,
+           "pilot_start_authorized": true,
+           "task_execution_authorized": false,
+           "integration_ready": false,
+           "product_pilot_started": false,
+           "local_commit_authorized": false,
+           "remote_write_authorized": false,
+           "push_authorized": false,
+           "pr_mutation_authorized": false,
+           "merge_authorized": false,
+           "release_authorized": false,
+           "deploy_authorized": false,
+           "production_activation_authorized": false,
+           "authority": "host-consumed-dc-l16-pilot-start-authorization-only"
+          },
+          "start_receipt_sha256": "6ff186da0f36dabbe7b6e36aa4cd44997076c9ad7f538028b104a5aae9de45de",
+          "authorization_proof_sha256": "3ae686e8583244f7168a336ad8841393a6244ab59a68c42524f91d3c7bd923c8",
+          "fresh_authorization_proof_sha256": "26671cfb2907b2f1c4e9a9ff07fa5e3eb313c40834fc4dee5b31b7edc192b843",
+          "authorization_signature_sha256": "3d34400408e8da15ad9a96eb309cdff855992d07b446fce1adfe0769361cefbc",
+          "preflight_signature_sha256": "3e6c422cdd2aab3be2eabf7a3f1496ac774b36c2ebfd924169e07c1d877783b0",
+          "start_nonce_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+          "ledger_root_path_sha256": "3ccbb077812ed5637d46aa1220ea4c861f541ba81010d3fc4e0c1d1864665d1b",
+          "repository": "Ternedal/ModelRig",
+          "base_sha": "5555555555555555555555555555555555555555",
+          "requested_main_sha": "6666666666666666666666666666666666666666",
+          "trial_id": "trial-021",
+          "operator_surface": "desktop.control-center",
+          "selected_pilot_task_id": "task-local-001",
+          "workspace_root_path_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+          "local_commits_allowed_by_human_scope": false,
+          "host_ledger_revalidation_required": true,
+          "fresh_upstream_authority_reverification_required": true,
+          "live_consumption_receipt_required_at_admission": true,
+          "allowlisted_task_registry_required": true,
+          "exact_selected_task_required": true,
+          "canonical_workspace_revalidation_required": true,
+          "feature_flag_enabled_observation_required": true,
+          "native_windows_isolation_required": true,
+          "trusted_git_closure_required": true,
+          "kill_switch_armed_required": true,
+          "revoke_not_asserted_required": true,
+          "restart_recovery_proof_required": true,
+          "network_write_blocked_required": true,
+          "credentials_absent_required": true,
+          "unattended_cadence_forbidden": true,
+          "general_shell_forbidden": true,
+          "model_defined_commands_forbidden": true,
+          "exact_source_base_head_binding_required": true,
+          "exact_toolchain_binding_required": true,
+          "execution_receipt_required": true,
+          "manual_operator_invocation_required": true,
+          "execution_admission_observed": false,
+          "task_execution_authorized": false,
+          "integration_ready": false,
+          "product_pilot_started": false,
+          "local_commit_authorized": false,
+          "remote_write_authorized": false,
+          "push_authorized": false,
+          "pr_mutation_authorized": false,
+          "merge_authorized": false,
+          "release_authorized": false,
+          "deploy_authorized": false,
+          "production_activation_authorized": false,
+          "authority": "dc-l16-pilot-execution-admission-requirements-only",
+          "schema": "kaliv-rsi-dc-l16-pilot-execution-admission-requirements/v1"
+         },
+         "admission_requirements_sha256": "24143a027eb662c1e84782c46edc02dd07db2eac38caa4bbc03d20cdb5ec9c98",
+         "start_receipt_sha256": "6ff186da0f36dabbe7b6e36aa4cd44997076c9ad7f538028b104a5aae9de45de",
+         "observation_id": "execution-admission-observation-028",
+         "observer_actor_id": "execution-admission-observer",
+         "observed_at_utc": "2026-09-14T08:29:00Z",
+         "host_ledger_revalidation_evidence_sha256": "cc2a43ff5b5d7ecec3ebea6e04676e69ebea0e8271d1ffa00d36ae86442f19bb",
+         "fresh_upstream_authority_reverification_evidence_sha256": "55d20a15197ffad62ff9350e265e4a7cd4e79ffb03006bd9b0bbb384625afece",
+         "live_consumption_receipt_evidence_sha256": "84a1548f046c05bcdfab7354cc33090631bcdc35dedf4fa177662b39f1c37405",
+         "allowlisted_task_registry_evidence_sha256": "05db71f9a2792c530db36e4a56be06cc863c394fbb731dd762b481b5aec42be1",
+         "exact_selected_task_evidence_sha256": "8cb4bd0cfa94a9c8b82c97cc5244e61d41384de6ab20aff7ef435f680477b898",
+         "canonical_workspace_revalidation_evidence_sha256": "c29f0f21ee3a8be0e31a4d735e621d69b5ae5c73c3a86f5ee8f8ee9f68cd55d9",
+         "feature_flag_enabled_observation_evidence_sha256": "a071fb42aaa0ccf9ff3dcb0ecbe129f62ee934dd49c46d6cdd29c199359a9efe",
+         "native_windows_isolation_evidence_sha256": "a0062dfef15d1c725fd2aa495cf24ea9a9f868703169b1862b589c3cbd3a99cd",
+         "trusted_git_closure_evidence_sha256": "56ef55069d1165ed7540feeee77939e5b7888086d63be1235875eb21039b7510",
+         "kill_switch_armed_evidence_sha256": "9689d7c6a50138b188f3221983beb71a8d34feee561353f446da0831691762e6",
+         "revoke_not_asserted_evidence_sha256": "1b4cbfeb91c772401247712cadf142fe8d3e4a336779d6bb3e96ee02a37328e3",
+         "restart_recovery_proof_evidence_sha256": "84e05930745a23872ecf0116164e4e970c00f6ce3b5373c0178ad0e60e89bd2c",
+         "network_write_blocked_evidence_sha256": "4c3651eddc3d113a2c8bc0db9e41bb6d6368d9cb544b4275ab1cb1fbb745b84e",
+         "credentials_absent_evidence_sha256": "0470c4a5eb6996c957972e32d6593bd6598eda8d0818cbd6f356f8e696d9b6b0",
+         "unattended_cadence_forbidden_evidence_sha256": "39af84a2f1613dfd0b9c551dbd45f46f9ea6b7edb152674c2322b2129ca554f9",
+         "general_shell_forbidden_evidence_sha256": "6f1f60d64d003f0a193f5b0c45e1a4b7b368b38bdea164373734c0f9808bba39",
+         "model_defined_commands_forbidden_evidence_sha256": "49e672279e97eea6fb97ed00ea2dd154d7518c555a58a9939f659d4167b6e6c5",
+         "exact_source_base_head_binding_evidence_sha256": "3161b296b4f01aa2de7b258cf07e1dbcddee0804e28673460231e8584fd120f6",
+         "exact_toolchain_binding_evidence_sha256": "1b7c803b08bc2598a5b0e59f5ff68d51ae9322f5ff980d1114011d99cd1642b4",
+         "execution_receipt_evidence_sha256": "82f59c66579cb530f8b600004156ca8f44a47abba26f79e6a5798e8b8ce94a05",
+         "manual_operator_invocation_evidence_sha256": "b45d6886c8d8cb933805d07eae888fde0ad26d5fcd65c13a6778f590c5a39cc8",
+         "observation_set_complete": true,
+         "evidence_verified": false,
+         "execution_admission_observed": false,
+         "task_execution_authorized": false,
+         "integration_ready": false,
+         "product_pilot_started": false,
+         "local_commit_authorized": false,
+         "remote_write_authorized": false,
+         "push_authorized": false,
+         "pr_mutation_authorized": false,
+         "merge_authorized": false,
+         "release_authorized": false,
+         "deploy_authorized": false,
+         "production_activation_authorized": false,
+         "authority": "dc-l16-pilot-execution-admission-observation-packet-only"
+        },
+        "packet_sha256": "a550334928020b2e4b113720f04fd705f0753105018cf788e0691c8f1a8e1458",
+        "start_receipt_sha256": "6ff186da0f36dabbe7b6e36aa4cd44997076c9ad7f538028b104a5aae9de45de",
+        "attestation_id": "execution-admission-attestation-028",
+        "observer_host_id": "modelrig-host-001",
+        "attested_at_utc": "2026-09-14T08:30:00Z",
+        "host_ledger_revalidated": true,
+        "fresh_upstream_authority_reverified": true,
+        "live_consumption_receipt_verified": true,
+        "allowlisted_task_registry_verified": true,
+        "exact_selected_task_verified": true,
+        "canonical_workspace_revalidated": true,
+        "feature_flag_enabled_observed": true,
+        "native_windows_isolation_verified": true,
+        "trusted_git_closure_verified": true,
+        "kill_switch_armed": true,
+        "revoke_not_asserted": true,
+        "restart_recovery_verified": true,
+        "network_write_blocked": true,
+        "credentials_absent": true,
+        "unattended_cadence_forbidden_verified": true,
+        "general_shell_forbidden_verified": true,
+        "model_defined_commands_forbidden_verified": true,
+        "exact_source_base_head_binding_verified": true,
+        "exact_toolchain_binding_verified": true,
+        "execution_receipt_requirement_verified": true,
+        "manual_operator_invocation_verified": true,
+        "host_attestation_verified": false,
+        "execution_admission_observed": false,
+        "execution_admission_satisfied": false,
+        "task_execution_authorized": false,
+        "integration_ready": false,
+        "product_pilot_started": false,
+        "local_commit_authorized": false,
+        "remote_write_authorized": false,
+        "push_authorized": false,
+        "pr_mutation_authorized": false,
+        "merge_authorized": false,
+        "release_authorized": false,
+        "deploy_authorized": false,
+        "production_activation_authorized": false,
+        "authority": "dc-l16-pilot-execution-admission-attestation-claim-only"
+       },
+       "verified_at_utc": "2026-09-14T08:31:00Z",
+       "packet_sha256": "a550334928020b2e4b113720f04fd705f0753105018cf788e0691c8f1a8e1458",
+       "start_receipt_sha256": "6ff186da0f36dabbe7b6e36aa4cd44997076c9ad7f538028b104a5aae9de45de",
+       "host_attestation_verified": true,
+       "execution_admission_observed": true,
+       "execution_admission_satisfied": true,
+       "task_execution_authorized": false,
+       "integration_ready": false,
+       "product_pilot_started": false,
+       "local_commit_authorized": false,
+       "remote_write_authorized": false,
+       "push_authorized": false,
+       "pr_mutation_authorized": false,
+       "merge_authorized": false,
+       "release_authorized": false,
+       "deploy_authorized": false,
+       "production_activation_authorized": false,
+       "authority": "verified-dc-l16-pilot-execution-admission-attestation-only"
+      },
+      "admission_attestation_proof_sha256": "7874381bee6be0f40e6524c74926700e1579ec84e59f84a8ca1e6f2beb82d542",
+      "admission_attestation_sha256": "c64b0e279c9bdf908ae72af4584390fdd9b004108549a2ca08d856825ce410c3",
+      "admission_attestation_signature_sha256": "538871d6d77b0cc0297308eea821890607c8cfcca9af6749ff23fe092dd1c03f",
+      "admission_packet_sha256": "a550334928020b2e4b113720f04fd705f0753105018cf788e0691c8f1a8e1458",
+      "start_receipt_sha256": "6ff186da0f36dabbe7b6e36aa4cd44997076c9ad7f538028b104a5aae9de45de",
+      "repository": "Ternedal/ModelRig",
+      "base_sha": "5555555555555555555555555555555555555555",
+      "requested_main_sha": "6666666666666666666666666666666666666666",
+      "trial_id": "trial-021",
+      "operator_surface": "desktop.control-center",
+      "selected_pilot_task_id": "task-local-001",
+      "workspace_root_path_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+      "local_commits_allowed_by_human_scope": false,
+      "fresh_host_attestation_reverification_required": true,
+      "fresh_live_consumption_revalidation_required": true,
+      "fresh_human_task_execution_authorization_required": true,
+      "one_shot_execution_nonce_required": true,
+      "host_local_execution_admission_ledger_required": true,
+      "exact_allowlisted_task_registry_entry_required": true,
+      "exact_selected_task_required": true,
+      "canonical_workspace_revalidation_required": true,
+      "exact_source_base_head_binding_required": true,
+      "exact_toolchain_binding_required": true,
+      "feature_flag_enabled_reobservation_required": true,
+      "native_windows_isolation_revalidation_required": true,
+      "trusted_git_closure_revalidation_required": true,
+      "kill_switch_armed_revalidation_required": true,
+      "revoke_not_asserted_revalidation_required": true,
+      "restart_recovery_revalidation_required": true,
+      "network_write_blocked_revalidation_required": true,
+      "credentials_absent_revalidation_required": true,
+      "general_shell_forbidden": true,
+      "model_defined_commands_forbidden": true,
+      "unattended_cadence_forbidden": true,
+      "exact_fixed_command_plan_required": true,
+      "bounded_execution_budget_required": true,
+      "manual_operator_invocation_required": true,
+      "post_execution_receipt_required": true,
+      "task_execution_admission_observed": false,
+      "task_execution_authorized": false,
+      "task_execution_started": false,
+      "integration_ready": false,
+      "product_pilot_started": false,
+      "local_commit_authorized": false,
+      "remote_write_authorized": false,
+      "push_authorized": false,
+      "pr_mutation_authorized": false,
+      "merge_authorized": false,
+      "release_authorized": false,
+      "deploy_authorized": false,
+      "production_activation_authorized": false,
+      "authority": "dc-l16-exact-task-execution-admission-requirements-only",
+      "schema": "kaliv-rsi-dc-l16-exact-task-execution-admission-requirements/v1"
+     },
+     "execution_requirements_sha256": "b740144ef4ff1a93f0ce832fdd8b46278f62e06f7d00985947299b4cb470e7d6",
+     "admission_attestation_proof_sha256": "7874381bee6be0f40e6524c74926700e1579ec84e59f84a8ca1e6f2beb82d542",
+     "admission_attestation_sha256": "c64b0e279c9bdf908ae72af4584390fdd9b004108549a2ca08d856825ce410c3",
+     "admission_attestation_signature_sha256": "538871d6d77b0cc0297308eea821890607c8cfcca9af6749ff23fe092dd1c03f",
+     "admission_packet_sha256": "a550334928020b2e4b113720f04fd705f0753105018cf788e0691c8f1a8e1458",
+     "start_receipt_sha256": "6ff186da0f36dabbe7b6e36aa4cd44997076c9ad7f538028b104a5aae9de45de",
+     "repository": "Ternedal/ModelRig",
+     "base_sha": "5555555555555555555555555555555555555555",
+     "requested_main_sha": "6666666666666666666666666666666666666666",
+     "trial_id": "trial-021",
+     "operator_surface": "desktop.control-center",
+     "selected_pilot_task_id": "task-local-001",
+     "workspace_root_path_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+     "local_commits_allowed_by_human_scope": false,
+     "execution_authorizer_actor_id": "anders",
+     "authorized_at_utc": "2026-09-14T08:32:00Z",
+     "expires_at_utc": "2026-09-14T08:42:00Z",
+     "execution_nonce_sha256": "ca3e434e8cc447f917e80768778a290c7bc313fa35b2240afdd213456b8399f7",
+     "notes": [
+      "manual exact-task execution revalidation attestation only"
+     ],
+     "human_execution_intent": "authorize-one-exact-task-execution",
+     "one_shot_execution_required": true,
+     "execution_authorization_consumed": false,
+     "human_task_execution_authorization_verified": false,
+     "task_execution_admission_observed": false,
+     "task_execution_authorized": false,
+     "task_execution_started": false,
+     "integration_ready": false,
+     "product_pilot_started": false,
+     "local_commit_authorized": false,
+     "remote_write_authorized": false,
+     "push_authorized": false,
+     "pr_mutation_authorized": false,
+     "merge_authorized": false,
+     "release_authorized": false,
+     "deploy_authorized": false,
+     "production_activation_authorized": false,
+     "authority": "dc-l16-exact-task-execution-human-authorization-claim-only"
+    },
+    "execution_requirements_sha256": "b740144ef4ff1a93f0ce832fdd8b46278f62e06f7d00985947299b4cb470e7d6",
+    "admission_attestation_proof_sha256": "7874381bee6be0f40e6524c74926700e1579ec84e59f84a8ca1e6f2beb82d542",
+    "admission_attestation_signature_sha256": "538871d6d77b0cc0297308eea821890607c8cfcca9af6749ff23fe092dd1c03f",
+    "start_receipt_sha256": "6ff186da0f36dabbe7b6e36aa4cd44997076c9ad7f538028b104a5aae9de45de",
+    "execution_nonce_sha256": "ca3e434e8cc447f917e80768778a290c7bc313fa35b2240afdd213456b8399f7",
+    "verified_at_utc": "2026-09-14T08:33:00Z",
+    "one_shot_execution_required": true,
+    "execution_authorization_consumed": false,
+    "human_task_execution_authorization_verified": true,
+    "task_execution_admission_observed": false,
+    "task_execution_authorized": false,
+    "task_execution_started": false,
+    "integration_ready": false,
+    "product_pilot_started": false,
+    "local_commit_authorized": false,
+    "remote_write_authorized": false,
+    "push_authorized": false,
+    "pr_mutation_authorized": false,
+    "merge_authorized": false,
+    "release_authorized": false,
+    "deploy_authorized": false,
+    "production_activation_authorized": false,
+    "authority": "verified-human-dc-l16-exact-task-execution-authorization-only"
+   },
+   "execution_authorization_proof_sha256": "a77c2cc0269baccb0447e6e23a605f68629ec5a018a7ac6fd8e0e84d7a334c88",
+   "execution_authorization_signature_sha256": "994dbf98ec385423b30dabaa77f8757d36672455342589f530bd7f7efdbb4836",
+   "execution_requirements_sha256": "b740144ef4ff1a93f0ce832fdd8b46278f62e06f7d00985947299b4cb470e7d6",
+   "admission_attestation_proof_sha256": "7874381bee6be0f40e6524c74926700e1579ec84e59f84a8ca1e6f2beb82d542",
+   "admission_attestation_signature_sha256": "538871d6d77b0cc0297308eea821890607c8cfcca9af6749ff23fe092dd1c03f",
+   "start_receipt_sha256": "6ff186da0f36dabbe7b6e36aa4cd44997076c9ad7f538028b104a5aae9de45de",
+   "execution_nonce_sha256": "ca3e434e8cc447f917e80768778a290c7bc313fa35b2240afdd213456b8399f7",
+   "repository": "Ternedal/ModelRig",
+   "base_sha": "5555555555555555555555555555555555555555",
+   "requested_main_sha": "6666666666666666666666666666666666666666",
+   "trial_id": "trial-021",
+   "operator_surface": "desktop.control-center",
+   "selected_pilot_task_id": "task-local-001",
+   "workspace_root_path_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+   "local_commits_allowed_by_human_scope": false,
+   "observation_id": "exact-task-revalidation-observation-032",
+   "observer_actor_id": "dc-l16-revalidation-observer",
+   "observed_at_utc": "2026-09-14T08:34:00Z",
+   "fresh_host_attestation_reverification_evidence_sha256": "556007cee7987a0820661d7507b45c718a55f9b38730c0dbd9b9e118289dc454",
+   "fresh_live_consumption_revalidation_evidence_sha256": "4ba707601e80b9857041570a2024c6b98de8721a025d923b868588f00fb30f78",
+   "fresh_human_task_execution_authorization_evidence_sha256": "a77c2cc0269baccb0447e6e23a605f68629ec5a018a7ac6fd8e0e84d7a334c88",
+   "one_shot_execution_nonce_evidence_sha256": "ca3e434e8cc447f917e80768778a290c7bc313fa35b2240afdd213456b8399f7",
+   "host_local_execution_admission_ledger_evidence_sha256": "0a8225e393c1e4858b0f77b9f4faeb37945a68a0df7962cd692d9e89348c840b",
+   "exact_allowlisted_task_registry_entry_evidence_sha256": "ac12ce83877b2b5dea8e179571c2ac710d83d8818082ec20c2131d24a417475e",
+   "exact_selected_task_evidence_sha256": "089cf54412cdd1a72fe70477981ccb490ab9732e5111012d10a17ad60a728018",
+   "canonical_workspace_revalidation_evidence_sha256": "8af3462f321991cce2807d15df09355cf520051fbbba2c49e4c0e3a1d21c1424",
+   "exact_source_base_head_binding_evidence_sha256": "8f07dd73f11e3f22343f5019eb385fd0cc0dcaf844f67b6c9979b1340026b41e",
+   "exact_toolchain_binding_evidence_sha256": "7e240f0c0f43f227101063b7effbf6e35032e15fe6a52dd1ad3f68e6442f828b",
+   "feature_flag_enabled_reobservation_evidence_sha256": "1b8d08ab256e502b28dbeda5385c936bdd7de41bfab0f5007d514fe74721182e",
+   "native_windows_isolation_revalidation_evidence_sha256": "301ca605876b6ec53647cc788f94f160a159c9b6c33ef04100b1206fae4b142e",
+   "trusted_git_closure_revalidation_evidence_sha256": "b02fed562370b3fd3966f62dfe9d16e832adb3ba877bc6732fb3159da751889c",
+   "kill_switch_armed_revalidation_evidence_sha256": "864bf0b820e56fa5942fbff180b664ecbfce601e192730fb570b2ab8aaae4a1e",
+   "revoke_not_asserted_revalidation_evidence_sha256": "2831ac90bd4b111c5e745400574002dadaa75fe4c993949b9885f47895202dd9",
+   "restart_recovery_revalidation_evidence_sha256": "5afc8f0c5ffa2c331e30cb8900ec5fa88e43112c540b0623357ee07af5fcbf06",
+   "network_write_blocked_revalidation_evidence_sha256": "5163816d671d62c00215ea249d7f024b250b42ad2de44d885cb15253c1022a55",
+   "credentials_absent_revalidation_evidence_sha256": "6343e387f5ffce0a3959fe0596a6cbfe2a7d015c0253a36cdc3e2be6fb26e758",
+   "general_shell_forbidden_evidence_sha256": "dcb149ae1eb32c87de7c7c99d5e3071693b4ba0a26b81aa97154907dd133a187",
+   "model_defined_commands_forbidden_evidence_sha256": "cb21e437532c69a915c67d87ba6c188e2c2f7c5fdfa8d8d7a0726e110c039db0",
+   "unattended_cadence_forbidden_evidence_sha256": "81ca469b3a972660747d049e0f2ea6989034e17f8f4230753a2409fdc96a756f",
+   "exact_fixed_command_plan_evidence_sha256": "6299e9f02151c56fb4f89f74cd85386872bbee92a982327633c3f780ebcd982f",
+   "bounded_execution_budget_evidence_sha256": "c90305315385354569d558671bd0c41ca32497181738c06ee1c493620831acb8",
+   "manual_operator_invocation_evidence_sha256": "35ec332ebe39c31a08c74562b104c6d734ec957e11c7ddce3e7ea66c4b180936",
+   "post_execution_receipt_capability_evidence_sha256": "af7278dc77a0e7f57414c637409d3d79b7f3228f5267111eea9c3f8f3b790141",
+   "observation_set_complete": true,
+   "human_authorization_proof_bound": true,
+   "evidence_verified": false,
+   "task_execution_admission_observed": false,
+   "task_execution_authorized": false,
+   "task_execution_started": false,
+   "integration_ready": false,
+   "product_pilot_started": false,
+   "local_commit_authorized": false,
+   "remote_write_authorized": false,
+   "push_authorized": false,
+   "pr_mutation_authorized": false,
+   "merge_authorized": false,
+   "release_authorized": false,
+   "deploy_authorized": false,
+   "production_activation_authorized": false,
+   "authority": "dc-l16-exact-task-execution-revalidation-observation-packet-only"
+  },
+  "packet_sha256": "6cca1068ad406db8264698753782fa751c7114da5f15e5ce054045312ade414c",
+  "execution_authorization_proof_sha256": "a77c2cc0269baccb0447e6e23a605f68629ec5a018a7ac6fd8e0e84d7a334c88",
+  "execution_authorization_signature_sha256": "994dbf98ec385423b30dabaa77f8757d36672455342589f530bd7f7efdbb4836",
+  "admission_attestation_proof_sha256": "7874381bee6be0f40e6524c74926700e1579ec84e59f84a8ca1e6f2beb82d542",
+  "admission_attestation_signature_sha256": "538871d6d77b0cc0297308eea821890607c8cfcca9af6749ff23fe092dd1c03f",
+  "execution_nonce_sha256": "ca3e434e8cc447f917e80768778a290c7bc313fa35b2240afdd213456b8399f7",
+  "attestation_id": "exact-task-revalidation-attestation-032",
+  "observer_host_id": "modelrig-authority-host-032",
+  "attested_at_utc": "2026-09-14T08:35:00Z",
+  "fresh_host_attestation_reverified": true,
+  "fresh_live_consumption_revalidated": true,
+  "fresh_human_task_execution_authorization_verified": true,
+  "one_shot_execution_nonce_verified": true,
+  "host_local_execution_admission_ledger_verified": true,
+  "exact_allowlisted_task_registry_entry_verified": true,
+  "exact_selected_task_verified": true,
+  "canonical_workspace_revalidated": true,
+  "exact_source_base_head_binding_verified": true,
+  "exact_toolchain_binding_verified": true,
+  "feature_flag_enabled_reobserved": true,
+  "native_windows_isolation_revalidated": true,
+  "trusted_git_closure_revalidated": true,
+  "kill_switch_armed_revalidated": true,
+  "revoke_not_asserted_revalidated": true,
+  "restart_recovery_revalidated": true,
+  "network_write_blocked_revalidated": true,
+  "credentials_absent_revalidated": true,
+  "general_shell_forbidden_verified": true,
+  "model_defined_commands_forbidden_verified": true,
+  "unattended_cadence_forbidden_verified": true,
+  "exact_fixed_command_plan_verified": true,
+  "bounded_execution_budget_verified": true,
+  "manual_operator_invocation_verified": true,
+  "post_execution_receipt_capability_verified": true,
+  "host_attestation_verified": false,
+  "execution_revalidation_observed": false,
+  "execution_revalidation_satisfied": false,
+  "task_execution_admission_observed": false,
+  "task_execution_authorized": false,
+  "task_execution_started": false,
+  "integration_ready": false,
+  "product_pilot_started": false,
+  "local_commit_authorized": false,
+  "remote_write_authorized": false,
+  "push_authorized": false,
+  "pr_mutation_authorized": false,
+  "merge_authorized": false,
+  "release_authorized": false,
+  "deploy_authorized": false,
+  "production_activation_authorized": false,
+  "authority": "dc-l16-exact-task-execution-revalidation-attestation-claim-only"
+ },
+ "answers": {
+  "PilotRuntimePreflightAttestation": {
+   "the real document": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "wrong schema": [
+    "aef03609062ffa19",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without schema": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong packet": [
+    "a71402e984203375",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ]
+   ],
+   "without packet": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong packet_sha256": [
+    "4f39529de4175928",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without packet_sha256": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong attestation_id": [
+    "4937ec3574575518",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without attestation_id": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong observer_host_id": [
+    "731d23676d89f987",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without observer_host_id": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong attested_at_utc": [
+    "88329b36036c0181",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without attested_at_utc": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong feature_flag_off_verified": [
+    "418a9e1f007ddc1f",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without feature_flag_off_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong pilot_runtime_verified": [
+    "1cb650dd8e17793e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without pilot_runtime_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong native_windows_isolation_verified": [
+    "54959e745db1d282",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without native_windows_isolation_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong trusted_git_closure_verified": [
+    "527a1e93d7a101b0",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without trusted_git_closure_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong kill_switch_prearmed": [
+    "0db67517b277590e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without kill_switch_prearmed": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong restart_revoke_prearmed": [
+    "17bcfd39e1d3c10a",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without restart_revoke_prearmed": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong network_write_block_verified": [
+    "9f557b21e13837a3",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without network_write_block_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong credentials_absent_verified": [
+    "0a6cad21bfe22b59",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without credentials_absent_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong unattended_cadence_forbidden_verified": [
+    "3dbe3d358a963368",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without unattended_cadence_forbidden_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong off_state_import_block_verified": [
+    "84ade719ab59215e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without off_state_import_block_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong exact_source_binding_verified": [
+    "db4c809056e7c5da",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_source_binding_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong receipt_binding_verified": [
+    "49665cae445834a0",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without receipt_binding_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong host_attestation_verified": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without host_attestation_verified": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong integration_ready": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without integration_ready": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong preflight_observed": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without preflight_observed": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong preflight_satisfied": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without preflight_satisfied": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong pilot_start_authorized": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without pilot_start_authorized": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong product_pilot_started": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without product_pilot_started": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong local_commit_authorized": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without local_commit_authorized": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong remote_write_authorized": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without remote_write_authorized": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong push_authorized": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without push_authorized": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong pr_mutation_authorized": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without pr_mutation_authorized": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong merge_authorized": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without merge_authorized": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong release_authorized": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without release_authorized": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong deploy_authorized": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without deploy_authorized": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong production_activation_authorized": [
+    "afcbee81a6c43b52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without production_activation_authorized": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong authority": [
+    "ed3f30255624def9",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without authority": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "too deep at the root": [
+    "e0436ee52a280c9d",
+    [
+     2
+    ]
+   ],
+   "too deep inside": [
+    "abb5cccadfe092ed",
+    [
+     1
+    ]
+   ],
+   "too deep as an extra field inside": [
+    "065908d7fae24b28",
+    [
+     1
+    ]
+   ],
+   "a circle at the root": [
+    "e0436ee52a280c9d",
+    [
+     2
+    ]
+   ],
+   "a circle inside": [
+    "abb5cccadfe092ed",
+    [
+     1
+    ]
+   ],
+   "a circle as an extra field inside": [
+    "065908d7fae24b28",
+    [
+     1
+    ]
+   ],
+   "too many at the root": [
+    "e0436ee52a280c9d",
+    [
+     2
+    ]
+   ],
+   "too many inside": [
+    "abb5cccadfe092ed",
+    [
+     1
+    ]
+   ],
+   "too many as an extra field inside": [
+    "065908d7fae24b28",
+    [
+     1
+    ]
+   ],
+   "too many keys at the root": [
+    "e0436ee52a280c9d",
+    [
+     2
+    ]
+   ],
+   "too many keys inside": [
+    "abb5cccadfe092ed",
+    [
+     1
+    ]
+   ],
+   "too many keys as an extra field inside": [
+    "065908d7fae24b28",
+    [
+     1
+    ]
+   ],
+   "one too many": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "wrong inside": [
+    "9835475740049556",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "root is OrderedDict": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "nested is OrderedDict": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "root is UserDict": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "nested is UserDict": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "root is dict subclass": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "nested is dict subclass": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "root is proxy": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "nested is proxy": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "text subclass at the root": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "text subclass as a key": [
+    "f8fb2ac5d87f44ff",
+    [
+     1
+    ]
+   ],
+   "text subclass inside": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "not a mapping": [
+    "c58f54d0b1795b8e",
+    [
+     0
+    ]
+   ],
+   "child passive: read": [
+    "5064d7fc3d9b20e2",
+    [
+     2
+    ]
+   ],
+   "child passive: built": [
+    "5064d7fc3d9b20e2",
+    [
+     1
+    ]
+   ],
+   "child passive: wrong": [
+    "79e181c3a4227e62",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: read": [
+    "5064d7fc3d9b20e2",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: built": [
+    "5064d7fc3d9b20e2",
+    [
+     1
+    ]
+   ],
+   "child has its own _check: wrong": [
+    "79e181c3a4227e62",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: read": [
+    "5064d7fc3d9b20e2",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: built": [
+    "5064d7fc3d9b20e2",
+    [
+     1
+    ]
+   ],
+   "child has a _check that lets all through: wrong": [
+    "79e181c3a4227e62",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: read": [
+    "49dc14050966b2d0",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: built": [
+    "49dc14050966b2d0",
+    [
+     1
+    ]
+   ],
+   "child adds to __post_init__: wrong": [
+    "79e181c3a4227e62",
+    [
+     2
+    ]
+   ],
+   "child replaces __post_init__: read": [
+    "5064d7fc3d9b20e2",
+    [
+     1
+    ]
+   ],
+   "child replaces __post_init__: built": [
+    "5064d7fc3d9b20e2",
+    [
+     0
+    ]
+   ],
+   "child replaces __post_init__: wrong": [
+    "e5d4b453c1fae7fb",
+    [
+     1
+    ]
+   ],
+   "constructor": [
+    "d82c45706d731f0d",
+    [
+     1
+    ]
+   ],
+   "constructor, altered nested": [
+    "f299f75c6ad8853b",
+    [
+     1
+    ]
+   ],
+   "constructor, nested is a document": [
+    "085948a7ddf935ee",
+    [
+     0
+    ]
+   ],
+   "builder": [
+    "d82c45706d731f0d",
+    [
+     2
+    ]
+   ],
+   "builder, altered nested": [
+    "f299f75c6ad8853b",
+    [
+     1
+    ]
+   ],
+   "builder, nested is a document": [
+    "085948a7ddf935ee",
+    [
+     0
+    ]
+   ]
+  },
+  "PilotExecutionAdmissionRequirements": {
+   "the real document": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "wrong start_receipt": [
+    "ac809c899819b12c",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ]
+   ],
+   "without start_receipt": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong start_receipt_sha256": [
+    "d1f48d90700b1bdc",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without start_receipt_sha256": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong authorization_proof_sha256": [
+    "42ca0f5fd7cb21eb",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without authorization_proof_sha256": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_authorization_proof_sha256": [
+    "2bb6b933883e3b75",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without fresh_authorization_proof_sha256": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong authorization_signature_sha256": [
+    "f13a0cd54507a0aa",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without authorization_signature_sha256": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong preflight_signature_sha256": [
+    "84d7ffd682892a37",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without preflight_signature_sha256": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong start_nonce_sha256": [
+    "e4434c4a26378c69",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without start_nonce_sha256": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong ledger_root_path_sha256": [
+    "fc43e506e3990c2e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without ledger_root_path_sha256": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong repository": [
+    "325e55c6e6cb898d",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without repository": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong base_sha": [
+    "e11240f1f474f814",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without base_sha": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong requested_main_sha": [
+    "4e07ce1e336781d6",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without requested_main_sha": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong trial_id": [
+    "96d1f0cab7cf1532",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without trial_id": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong operator_surface": [
+    "1c0c7eb81f1acce2",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without operator_surface": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong selected_pilot_task_id": [
+    "addd1e87becc1edc",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without selected_pilot_task_id": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong workspace_root_path_sha256": [
+    "870118f1b5f14011",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without workspace_root_path_sha256": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong local_commits_allowed_by_human_scope": [
+    "3f971c3c550559e6",
+    [
+     2,
+     3,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without local_commits_allowed_by_human_scope": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong host_ledger_revalidation_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without host_ledger_revalidation_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_upstream_authority_reverification_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without fresh_upstream_authority_reverification_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong live_consumption_receipt_required_at_admission": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without live_consumption_receipt_required_at_admission": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong allowlisted_task_registry_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without allowlisted_task_registry_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong exact_selected_task_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without exact_selected_task_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong canonical_workspace_revalidation_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without canonical_workspace_revalidation_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong feature_flag_enabled_observation_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without feature_flag_enabled_observation_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong native_windows_isolation_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without native_windows_isolation_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong trusted_git_closure_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without trusted_git_closure_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong kill_switch_armed_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without kill_switch_armed_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong revoke_not_asserted_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without revoke_not_asserted_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong restart_recovery_proof_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without restart_recovery_proof_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong network_write_blocked_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without network_write_blocked_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong credentials_absent_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without credentials_absent_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong unattended_cadence_forbidden": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without unattended_cadence_forbidden": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong general_shell_forbidden": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without general_shell_forbidden": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong model_defined_commands_forbidden": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without model_defined_commands_forbidden": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong exact_source_base_head_binding_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without exact_source_base_head_binding_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong exact_toolchain_binding_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without exact_toolchain_binding_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong execution_receipt_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without execution_receipt_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong manual_operator_invocation_required": [
+    "5d1be9da5302c0f2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without manual_operator_invocation_required": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong execution_admission_observed": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without execution_admission_observed": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_authorized": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without task_execution_authorized": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong integration_ready": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without integration_ready": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong product_pilot_started": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without product_pilot_started": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong local_commit_authorized": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without local_commit_authorized": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong remote_write_authorized": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without remote_write_authorized": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong push_authorized": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without push_authorized": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong pr_mutation_authorized": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without pr_mutation_authorized": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong merge_authorized": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without merge_authorized": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong release_authorized": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without release_authorized": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong deploy_authorized": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without deploy_authorized": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong production_activation_authorized": [
+    "a02049e2f7bfa9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without production_activation_authorized": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong authority": [
+    "15683edfa02842d1",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without authority": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong schema": [
+    "bfc0f4fa1f85e9eb",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without schema": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "too deep at the root": [
+    "a2fbb1c96e4cd999",
+    [
+     2
+    ]
+   ],
+   "too deep inside": [
+    "738ca0049cc4d668",
+    [
+     1
+    ]
+   ],
+   "too deep as an extra field inside": [
+    "b6ec955bd85e319d",
+    [
+     1
+    ]
+   ],
+   "a circle at the root": [
+    "a2fbb1c96e4cd999",
+    [
+     2
+    ]
+   ],
+   "a circle inside": [
+    "738ca0049cc4d668",
+    [
+     1
+    ]
+   ],
+   "a circle as an extra field inside": [
+    "b6ec955bd85e319d",
+    [
+     1
+    ]
+   ],
+   "too many at the root": [
+    "a2fbb1c96e4cd999",
+    [
+     2
+    ]
+   ],
+   "too many inside": [
+    "738ca0049cc4d668",
+    [
+     1
+    ]
+   ],
+   "too many as an extra field inside": [
+    "b6ec955bd85e319d",
+    [
+     1
+    ]
+   ],
+   "too many keys at the root": [
+    "a2fbb1c96e4cd999",
+    [
+     2
+    ]
+   ],
+   "too many keys inside": [
+    "738ca0049cc4d668",
+    [
+     1
+    ]
+   ],
+   "too many keys as an extra field inside": [
+    "b6ec955bd85e319d",
+    [
+     1
+    ]
+   ],
+   "one too many": [
+    "3a120c645d6db57a",
+    [
+     0
+    ]
+   ],
+   "wrong inside": [
+    "b705a7ff72b592f6",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "root is OrderedDict": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "nested is OrderedDict": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "root is UserDict": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "nested is UserDict": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "root is dict subclass": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "nested is dict subclass": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "root is proxy": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "nested is proxy": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "text subclass at the root": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "text subclass as a key": [
+    "55a757e90db4c715",
+    [
+     1
+    ]
+   ],
+   "text subclass inside": [
+    "c85f84c1409b5f32",
+    [
+     3
+    ]
+   ],
+   "not a mapping": [
+    "95618134236293b3",
+    [
+     0
+    ]
+   ],
+   "child passive: read": [
+    "2c2f691252b2d731",
+    [
+     3
+    ]
+   ],
+   "child passive: built": [
+    "2c2f691252b2d731",
+    [
+     2
+    ]
+   ],
+   "child passive: wrong": [
+    "99d627bf01506898",
+    [
+     3
+    ]
+   ],
+   "child has its own _check: read": [
+    "2c2f691252b2d731",
+    [
+     3
+    ]
+   ],
+   "child has its own _check: built": [
+    "2c2f691252b2d731",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: wrong": [
+    "99d627bf01506898",
+    [
+     3
+    ]
+   ],
+   "child has a _check that lets all through: read": [
+    "2c2f691252b2d731",
+    [
+     3
+    ]
+   ],
+   "child has a _check that lets all through: built": [
+    "2c2f691252b2d731",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: wrong": [
+    "99d627bf01506898",
+    [
+     3
+    ]
+   ],
+   "child adds to __post_init__: read": [
+    "49dc14050966b2d0",
+    [
+     3
+    ]
+   ],
+   "child adds to __post_init__: built": [
+    "49dc14050966b2d0",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: wrong": [
+    "99d627bf01506898",
+    [
+     3
+    ]
+   ],
+   "child replaces __post_init__: read": [
+    "2c2f691252b2d731",
+    [
+     1
+    ]
+   ],
+   "child replaces __post_init__: built": [
+    "2c2f691252b2d731",
+    [
+     0
+    ]
+   ],
+   "child replaces __post_init__: wrong": [
+    "a3964f6bc26d8636",
+    [
+     1
+    ]
+   ],
+   "constructor": [
+    "c85f84c1409b5f32",
+    [
+     2
+    ]
+   ],
+   "constructor, altered nested": [
+    "8718b92eb706215e",
+    [
+     1
+    ]
+   ],
+   "constructor, nested is a document": [
+    "664c0e8242b361b6",
+    [
+     0
+    ]
+   ],
+   "builder": [
+    "c85f84c1409b5f32",
+    [
+     4
+    ]
+   ],
+   "builder, altered nested": [
+    "8718b92eb706215e",
+    [
+     1
+    ]
+   ],
+   "builder, nested is a document": [
+    "664c0e8242b361b6",
+    [
+     0
+    ]
+   ]
+  },
+  "PilotExecutionAdmissionObservationPacket": {
+   "the real document": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "wrong schema": [
+    "8bc5ffbe31c5f068",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without schema": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong admission_requirements": [
+    "10244d4cfde44ed6",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ]
+   ],
+   "without admission_requirements": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong admission_requirements_sha256": [
+    "73500a029c8e0054",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_requirements_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong start_receipt_sha256": [
+    "e2811d2343e87d2c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without start_receipt_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong observation_id": [
+    "fcf0e22a2c710e2e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without observation_id": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong observer_actor_id": [
+    "0c40d02fa0563c5e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without observer_actor_id": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong observed_at_utc": [
+    "a2cd5c703b5b77d1",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without observed_at_utc": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong host_ledger_revalidation_evidence_sha256": [
+    "9e94a680a1f53c5e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without host_ledger_revalidation_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_upstream_authority_reverification_evidence_sha256": [
+    "088435cac5cd32a2",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without fresh_upstream_authority_reverification_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong live_consumption_receipt_evidence_sha256": [
+    "70a4bfd58a6bdc25",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without live_consumption_receipt_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong allowlisted_task_registry_evidence_sha256": [
+    "dda94d3383dca356",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without allowlisted_task_registry_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong exact_selected_task_evidence_sha256": [
+    "bc46616c74af74fd",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_selected_task_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong canonical_workspace_revalidation_evidence_sha256": [
+    "5574a3b4d715963d",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without canonical_workspace_revalidation_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong feature_flag_enabled_observation_evidence_sha256": [
+    "d92845b19c9c3bcd",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without feature_flag_enabled_observation_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong native_windows_isolation_evidence_sha256": [
+    "399a5307fd3a978f",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without native_windows_isolation_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong trusted_git_closure_evidence_sha256": [
+    "33af0504eafa580e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without trusted_git_closure_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong kill_switch_armed_evidence_sha256": [
+    "71692238e979ea94",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without kill_switch_armed_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong revoke_not_asserted_evidence_sha256": [
+    "bdf4c42364fd979a",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without revoke_not_asserted_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong restart_recovery_proof_evidence_sha256": [
+    "9055e08cbc6061e7",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without restart_recovery_proof_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong network_write_blocked_evidence_sha256": [
+    "6e5cfe1107f4b830",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without network_write_blocked_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong credentials_absent_evidence_sha256": [
+    "a0f621f0810d197e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without credentials_absent_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong unattended_cadence_forbidden_evidence_sha256": [
+    "4dcd3e2e533bac23",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without unattended_cadence_forbidden_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong general_shell_forbidden_evidence_sha256": [
+    "1757283a93ab0daa",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without general_shell_forbidden_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong model_defined_commands_forbidden_evidence_sha256": [
+    "9089706eee63ae4f",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without model_defined_commands_forbidden_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong exact_source_base_head_binding_evidence_sha256": [
+    "a5706cb839d5ed3a",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_source_base_head_binding_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong exact_toolchain_binding_evidence_sha256": [
+    "0f3864448b4f2e04",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_toolchain_binding_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong execution_receipt_evidence_sha256": [
+    "27cfbdc792157d74",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_receipt_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong manual_operator_invocation_evidence_sha256": [
+    "f1c1603eb3e3de5b",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without manual_operator_invocation_evidence_sha256": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong observation_set_complete": [
+    "685339083988f8fa",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without observation_set_complete": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong evidence_verified": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without evidence_verified": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong execution_admission_observed": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_admission_observed": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_authorized": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without task_execution_authorized": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong integration_ready": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without integration_ready": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong product_pilot_started": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without product_pilot_started": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong local_commit_authorized": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without local_commit_authorized": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong remote_write_authorized": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without remote_write_authorized": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong push_authorized": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without push_authorized": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong pr_mutation_authorized": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without pr_mutation_authorized": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong merge_authorized": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without merge_authorized": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong release_authorized": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without release_authorized": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong deploy_authorized": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without deploy_authorized": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong production_activation_authorized": [
+    "84f0faa9599f54ac",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without production_activation_authorized": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong authority": [
+    "dd143af1e06ac32e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without authority": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "too deep at the root": [
+    "f26ffc4157320061",
+    [
+     2
+    ]
+   ],
+   "too deep inside": [
+    "534bc6be6dd801a9",
+    [
+     1
+    ]
+   ],
+   "too deep as an extra field inside": [
+    "3a120c645d6db57a",
+    [
+     1
+    ]
+   ],
+   "a circle at the root": [
+    "f26ffc4157320061",
+    [
+     2
+    ]
+   ],
+   "a circle inside": [
+    "534bc6be6dd801a9",
+    [
+     1
+    ]
+   ],
+   "a circle as an extra field inside": [
+    "3a120c645d6db57a",
+    [
+     1
+    ]
+   ],
+   "too many at the root": [
+    "f26ffc4157320061",
+    [
+     2
+    ]
+   ],
+   "too many inside": [
+    "534bc6be6dd801a9",
+    [
+     1
+    ]
+   ],
+   "too many as an extra field inside": [
+    "3a120c645d6db57a",
+    [
+     1
+    ]
+   ],
+   "too many keys at the root": [
+    "f26ffc4157320061",
+    [
+     2
+    ]
+   ],
+   "too many keys inside": [
+    "534bc6be6dd801a9",
+    [
+     1
+    ]
+   ],
+   "too many keys as an extra field inside": [
+    "3a120c645d6db57a",
+    [
+     1
+    ]
+   ],
+   "one too many": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "wrong inside": [
+    "03d1ad9cc74b4ea1",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "root is OrderedDict": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "nested is OrderedDict": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "root is UserDict": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "nested is UserDict": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "root is dict subclass": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "nested is dict subclass": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "root is proxy": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "nested is proxy": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "text subclass at the root": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "text subclass as a key": [
+    "6e47baff875e210b",
+    [
+     1
+    ]
+   ],
+   "text subclass inside": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "not a mapping": [
+    "fa43ce74901e6477",
+    [
+     0
+    ]
+   ],
+   "child passive: read": [
+    "5ddfd29e18713945",
+    [
+     2
+    ]
+   ],
+   "child passive: built": [
+    "5ddfd29e18713945",
+    [
+     1
+    ]
+   ],
+   "child passive: wrong": [
+    "9d9f7226deaf5704",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: read": [
+    "5ddfd29e18713945",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: built": [
+    "5ddfd29e18713945",
+    [
+     1
+    ]
+   ],
+   "child has its own _check: wrong": [
+    "9d9f7226deaf5704",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: read": [
+    "5ddfd29e18713945",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: built": [
+    "5ddfd29e18713945",
+    [
+     1
+    ]
+   ],
+   "child has a _check that lets all through: wrong": [
+    "9d9f7226deaf5704",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: read": [
+    "49dc14050966b2d0",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: built": [
+    "49dc14050966b2d0",
+    [
+     1
+    ]
+   ],
+   "child adds to __post_init__: wrong": [
+    "9d9f7226deaf5704",
+    [
+     2
+    ]
+   ],
+   "child replaces __post_init__: read": [
+    "5ddfd29e18713945",
+    [
+     1
+    ]
+   ],
+   "child replaces __post_init__: built": [
+    "5ddfd29e18713945",
+    [
+     0
+    ]
+   ],
+   "child replaces __post_init__: wrong": [
+    "638abfb08460946d",
+    [
+     1
+    ]
+   ],
+   "constructor": [
+    "76447a6bcca11a29",
+    [
+     1
+    ]
+   ],
+   "constructor, altered nested": [
+    "ce208fbf203372d7",
+    [
+     1
+    ]
+   ],
+   "constructor, nested is a document": [
+    "632534205cc1394e",
+    [
+     0
+    ]
+   ],
+   "builder": [
+    "76447a6bcca11a29",
+    [
+     2
+    ]
+   ],
+   "builder, altered nested": [
+    "ce208fbf203372d7",
+    [
+     1
+    ]
+   ],
+   "builder, nested is a document": [
+    "632534205cc1394e",
+    [
+     0
+    ]
+   ]
+  },
+  "PilotExecutionAdmissionAttestation": {
+   "the real document": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "wrong schema": [
+    "2fa85f93fa5941e1",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without schema": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong packet": [
+    "12c8c2f8396e2a86",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ]
+   ],
+   "without packet": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong packet_sha256": [
+    "2daf48cc2004a588",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without packet_sha256": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong start_receipt_sha256": [
+    "ffa5f58b256caf0c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without start_receipt_sha256": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong attestation_id": [
+    "8b29ade54c52ec01",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without attestation_id": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong observer_host_id": [
+    "24e7bab672b201c1",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without observer_host_id": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong attested_at_utc": [
+    "d46208f634a1f429",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without attested_at_utc": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong host_ledger_revalidated": [
+    "7c7eeadebe9fbda9",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without host_ledger_revalidated": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_upstream_authority_reverified": [
+    "779f62eab743e877",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without fresh_upstream_authority_reverified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong live_consumption_receipt_verified": [
+    "a53041e529402b96",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without live_consumption_receipt_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong allowlisted_task_registry_verified": [
+    "f84d6e2afb8da1ec",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without allowlisted_task_registry_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong exact_selected_task_verified": [
+    "e81d3ae320c5f50f",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_selected_task_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong canonical_workspace_revalidated": [
+    "6db3036d8a3d8b9e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without canonical_workspace_revalidated": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong feature_flag_enabled_observed": [
+    "3f5c792376ff1f52",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without feature_flag_enabled_observed": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong native_windows_isolation_verified": [
+    "eb13284c21951501",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without native_windows_isolation_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong trusted_git_closure_verified": [
+    "574433bf670af0b2",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without trusted_git_closure_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong kill_switch_armed": [
+    "00719ce2a32af567",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without kill_switch_armed": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong revoke_not_asserted": [
+    "1456baa141d24790",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without revoke_not_asserted": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong restart_recovery_verified": [
+    "eb87163f6b44df5e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without restart_recovery_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong network_write_blocked": [
+    "c51a362448a32982",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without network_write_blocked": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong credentials_absent": [
+    "346296be45b58251",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without credentials_absent": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong unattended_cadence_forbidden_verified": [
+    "e5fe4ac01a8b45c5",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without unattended_cadence_forbidden_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong general_shell_forbidden_verified": [
+    "cb6b83bd0e1b6f6c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without general_shell_forbidden_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong model_defined_commands_forbidden_verified": [
+    "e1fa19635611d676",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without model_defined_commands_forbidden_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong exact_source_base_head_binding_verified": [
+    "8aeb2982a6c11a31",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_source_base_head_binding_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong exact_toolchain_binding_verified": [
+    "3d186d9a98c2e769",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_toolchain_binding_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong execution_receipt_requirement_verified": [
+    "d32ff6838c12533d",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_receipt_requirement_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong manual_operator_invocation_verified": [
+    "046d9cd1577450c2",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without manual_operator_invocation_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong host_attestation_verified": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without host_attestation_verified": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong execution_admission_observed": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_admission_observed": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong execution_admission_satisfied": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_admission_satisfied": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_authorized": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without task_execution_authorized": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong integration_ready": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without integration_ready": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong product_pilot_started": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without product_pilot_started": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong local_commit_authorized": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without local_commit_authorized": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong remote_write_authorized": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without remote_write_authorized": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong push_authorized": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without push_authorized": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong pr_mutation_authorized": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without pr_mutation_authorized": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong merge_authorized": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without merge_authorized": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong release_authorized": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without release_authorized": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong deploy_authorized": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without deploy_authorized": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong production_activation_authorized": [
+    "96c82625f81ed8cf",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without production_activation_authorized": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong authority": [
+    "202ae8a0bacdf42c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without authority": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "too deep at the root": [
+    "09f4db38c6165038",
+    [
+     2
+    ]
+   ],
+   "too deep inside": [
+    "4889b95fb1326c0c",
+    [
+     1
+    ]
+   ],
+   "too deep as an extra field inside": [
+    "fa43ce74901e6477",
+    [
+     1
+    ]
+   ],
+   "a circle at the root": [
+    "09f4db38c6165038",
+    [
+     2
+    ]
+   ],
+   "a circle inside": [
+    "4889b95fb1326c0c",
+    [
+     1
+    ]
+   ],
+   "a circle as an extra field inside": [
+    "fa43ce74901e6477",
+    [
+     1
+    ]
+   ],
+   "too many at the root": [
+    "09f4db38c6165038",
+    [
+     2
+    ]
+   ],
+   "too many inside": [
+    "4889b95fb1326c0c",
+    [
+     1
+    ]
+   ],
+   "too many as an extra field inside": [
+    "fa43ce74901e6477",
+    [
+     1
+    ]
+   ],
+   "too many keys at the root": [
+    "09f4db38c6165038",
+    [
+     2
+    ]
+   ],
+   "too many keys inside": [
+    "4889b95fb1326c0c",
+    [
+     1
+    ]
+   ],
+   "too many keys as an extra field inside": [
+    "fa43ce74901e6477",
+    [
+     1
+    ]
+   ],
+   "one too many": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "wrong inside": [
+    "122441c64f828876",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "root is OrderedDict": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "nested is OrderedDict": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "root is UserDict": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "nested is UserDict": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "root is dict subclass": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "nested is dict subclass": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "root is proxy": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "nested is proxy": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "text subclass at the root": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "text subclass as a key": [
+    "d87dd1ec6fd6be90",
+    [
+     1
+    ]
+   ],
+   "text subclass inside": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "not a mapping": [
+    "6364f6f69709527b",
+    [
+     0
+    ]
+   ],
+   "child passive: read": [
+    "24fe8b069ca68711",
+    [
+     2
+    ]
+   ],
+   "child passive: built": [
+    "24fe8b069ca68711",
+    [
+     1
+    ]
+   ],
+   "child passive: wrong": [
+    "0bd46af1a803321c",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: read": [
+    "24fe8b069ca68711",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: built": [
+    "24fe8b069ca68711",
+    [
+     1
+    ]
+   ],
+   "child has its own _check: wrong": [
+    "0bd46af1a803321c",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: read": [
+    "24fe8b069ca68711",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: built": [
+    "24fe8b069ca68711",
+    [
+     1
+    ]
+   ],
+   "child has a _check that lets all through: wrong": [
+    "0bd46af1a803321c",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: read": [
+    "49dc14050966b2d0",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: built": [
+    "49dc14050966b2d0",
+    [
+     1
+    ]
+   ],
+   "child adds to __post_init__: wrong": [
+    "0bd46af1a803321c",
+    [
+     2
+    ]
+   ],
+   "child replaces __post_init__: read": [
+    "24fe8b069ca68711",
+    [
+     1
+    ]
+   ],
+   "child replaces __post_init__: built": [
+    "24fe8b069ca68711",
+    [
+     0
+    ]
+   ],
+   "child replaces __post_init__: wrong": [
+    "194ff14b1113f82b",
+    [
+     1
+    ]
+   ],
+   "constructor": [
+    "868330e86e90c693",
+    [
+     1
+    ]
+   ],
+   "constructor, altered nested": [
+    "f67a9a1bea5570c2",
+    [
+     1
+    ]
+   ],
+   "constructor, nested is a document": [
+    "4efc3105a591c63a",
+    [
+     0
+    ]
+   ],
+   "builder": [
+    "868330e86e90c693",
+    [
+     2
+    ]
+   ],
+   "builder, altered nested": [
+    "f67a9a1bea5570c2",
+    [
+     1
+    ]
+   ],
+   "builder, nested is a document": [
+    "4efc3105a591c63a",
+    [
+     0
+    ]
+   ]
+  },
+  "PilotExactTaskExecutionAdmissionRequirements": {
+   "the real document": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "wrong admission_attestation_proof": [
+    "83cf76c22a46742b",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ]
+   ],
+   "without admission_attestation_proof": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong admission_attestation_proof_sha256": [
+    "6b47fafa7247c1bd",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_attestation_proof_sha256": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong admission_attestation_sha256": [
+    "e14d0003c98b5234",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_attestation_sha256": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong admission_attestation_signature_sha256": [
+    "dfae8bc1c0291ccc",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_attestation_signature_sha256": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong admission_packet_sha256": [
+    "454c2d353b1663fc",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_packet_sha256": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong start_receipt_sha256": [
+    "a6ed8402e539939c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without start_receipt_sha256": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong repository": [
+    "16f7c510cf48206b",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without repository": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong base_sha": [
+    "ce58189037385352",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without base_sha": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong requested_main_sha": [
+    "ba1341b44c9de139",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without requested_main_sha": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong trial_id": [
+    "60de96451bc0f39b",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without trial_id": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong operator_surface": [
+    "7d2850b26f7b40b1",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without operator_surface": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong selected_pilot_task_id": [
+    "56d4e3e56dba4792",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without selected_pilot_task_id": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong workspace_root_path_sha256": [
+    "d358bc78624f9743",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without workspace_root_path_sha256": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong local_commits_allowed_by_human_scope": [
+    "0c2ca09c97da4b2c",
+    [
+     2,
+     3,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without local_commits_allowed_by_human_scope": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_host_attestation_reverification_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without fresh_host_attestation_reverification_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_live_consumption_revalidation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without fresh_live_consumption_revalidation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_human_task_execution_authorization_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without fresh_human_task_execution_authorization_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong one_shot_execution_nonce_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without one_shot_execution_nonce_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong host_local_execution_admission_ledger_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without host_local_execution_admission_ledger_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong exact_allowlisted_task_registry_entry_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without exact_allowlisted_task_registry_entry_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong exact_selected_task_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without exact_selected_task_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong canonical_workspace_revalidation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without canonical_workspace_revalidation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong exact_source_base_head_binding_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without exact_source_base_head_binding_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong exact_toolchain_binding_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without exact_toolchain_binding_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong feature_flag_enabled_reobservation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without feature_flag_enabled_reobservation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong native_windows_isolation_revalidation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without native_windows_isolation_revalidation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong trusted_git_closure_revalidation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without trusted_git_closure_revalidation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong kill_switch_armed_revalidation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without kill_switch_armed_revalidation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong revoke_not_asserted_revalidation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without revoke_not_asserted_revalidation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong restart_recovery_revalidation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without restart_recovery_revalidation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong network_write_blocked_revalidation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without network_write_blocked_revalidation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong credentials_absent_revalidation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without credentials_absent_revalidation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong general_shell_forbidden": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without general_shell_forbidden": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong model_defined_commands_forbidden": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without model_defined_commands_forbidden": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong unattended_cadence_forbidden": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without unattended_cadence_forbidden": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong exact_fixed_command_plan_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without exact_fixed_command_plan_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong bounded_execution_budget_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without bounded_execution_budget_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong manual_operator_invocation_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without manual_operator_invocation_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong post_execution_receipt_required": [
+    "6280cd91d61fdc3b",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without post_execution_receipt_required": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_admission_observed": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without task_execution_admission_observed": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_authorized": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without task_execution_authorized": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_started": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without task_execution_started": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong integration_ready": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without integration_ready": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong product_pilot_started": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without product_pilot_started": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong local_commit_authorized": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without local_commit_authorized": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong remote_write_authorized": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without remote_write_authorized": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong push_authorized": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without push_authorized": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong pr_mutation_authorized": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without pr_mutation_authorized": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong merge_authorized": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without merge_authorized": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong release_authorized": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without release_authorized": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong deploy_authorized": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without deploy_authorized": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong production_activation_authorized": [
+    "90d5eab84ab40859",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without production_activation_authorized": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong authority": [
+    "d72b4e0dda58e0d0",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2
+    ]
+   ],
+   "without authority": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong schema": [
+    "427d01c83b1a9a6f",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without schema": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "too deep at the root": [
+    "b5b4013f5fcb149e",
+    [
+     2
+    ]
+   ],
+   "too deep inside": [
+    "719fb5fff6f91ce8",
+    [
+     1
+    ]
+   ],
+   "too deep as an extra field inside": [
+    "1448c98acad715b3",
+    [
+     1
+    ]
+   ],
+   "a circle at the root": [
+    "b5b4013f5fcb149e",
+    [
+     2
+    ]
+   ],
+   "a circle inside": [
+    "719fb5fff6f91ce8",
+    [
+     1
+    ]
+   ],
+   "a circle as an extra field inside": [
+    "1448c98acad715b3",
+    [
+     1
+    ]
+   ],
+   "too many at the root": [
+    "b5b4013f5fcb149e",
+    [
+     2
+    ]
+   ],
+   "too many inside": [
+    "719fb5fff6f91ce8",
+    [
+     1
+    ]
+   ],
+   "too many as an extra field inside": [
+    "1448c98acad715b3",
+    [
+     1
+    ]
+   ],
+   "too many keys at the root": [
+    "b5b4013f5fcb149e",
+    [
+     2
+    ]
+   ],
+   "too many keys inside": [
+    "719fb5fff6f91ce8",
+    [
+     1
+    ]
+   ],
+   "too many keys as an extra field inside": [
+    "1448c98acad715b3",
+    [
+     1
+    ]
+   ],
+   "one too many": [
+    "416ba277a1a4f611",
+    [
+     0
+    ]
+   ],
+   "wrong inside": [
+    "de750a7cfbad62ba",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "root is OrderedDict": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "nested is OrderedDict": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "root is UserDict": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "nested is UserDict": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "root is dict subclass": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "nested is dict subclass": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "root is proxy": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "nested is proxy": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "text subclass at the root": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "text subclass as a key": [
+    "4929e1b629e50606",
+    [
+     1
+    ]
+   ],
+   "text subclass inside": [
+    "9388466e090e67dd",
+    [
+     3
+    ]
+   ],
+   "not a mapping": [
+    "74b2aa4f13ee1f89",
+    [
+     0
+    ]
+   ],
+   "child passive: read": [
+    "92e7c88a6dd61734",
+    [
+     3
+    ]
+   ],
+   "child passive: built": [
+    "92e7c88a6dd61734",
+    [
+     2
+    ]
+   ],
+   "child passive: wrong": [
+    "f3ece580e0068c76",
+    [
+     3
+    ]
+   ],
+   "child has its own _check: read": [
+    "92e7c88a6dd61734",
+    [
+     3
+    ]
+   ],
+   "child has its own _check: built": [
+    "92e7c88a6dd61734",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: wrong": [
+    "f3ece580e0068c76",
+    [
+     3
+    ]
+   ],
+   "child has a _check that lets all through: read": [
+    "92e7c88a6dd61734",
+    [
+     3
+    ]
+   ],
+   "child has a _check that lets all through: built": [
+    "92e7c88a6dd61734",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: wrong": [
+    "f3ece580e0068c76",
+    [
+     3
+    ]
+   ],
+   "child adds to __post_init__: read": [
+    "49dc14050966b2d0",
+    [
+     3
+    ]
+   ],
+   "child adds to __post_init__: built": [
+    "49dc14050966b2d0",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: wrong": [
+    "f3ece580e0068c76",
+    [
+     3
+    ]
+   ],
+   "child replaces __post_init__: read": [
+    "92e7c88a6dd61734",
+    [
+     1
+    ]
+   ],
+   "child replaces __post_init__: built": [
+    "92e7c88a6dd61734",
+    [
+     0
+    ]
+   ],
+   "child replaces __post_init__: wrong": [
+    "f0e7246da74f8740",
+    [
+     1
+    ]
+   ],
+   "constructor": [
+    "9388466e090e67dd",
+    [
+     2
+    ]
+   ],
+   "constructor, altered nested": [
+    "9f2b3ec3c7877a7d",
+    [
+     1
+    ]
+   ],
+   "constructor, nested is a document": [
+    "6d88ecc380162479",
+    [
+     0
+    ]
+   ],
+   "builder": [
+    "9388466e090e67dd",
+    [
+     4
+    ]
+   ],
+   "builder, altered nested": [
+    "9f2b3ec3c7877a7d",
+    [
+     1
+    ]
+   ],
+   "builder, nested is a document": [
+    "6d88ecc380162479",
+    [
+     0
+    ]
+   ]
+  },
+  "PilotExactTaskExecutionRevalidationObservationPacket": {
+   "the real document": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "wrong schema": [
+    "0108464b8ef86630",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without schema": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong execution_authorization_proof": [
+    "4ca85c9988ac5671",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ]
+   ],
+   "without execution_authorization_proof": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong execution_authorization_proof_sha256": [
+    "f45696ef17010b85",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without execution_authorization_proof_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong execution_authorization_signature_sha256": [
+    "4c5e35f0358ed4e2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without execution_authorization_signature_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong execution_requirements_sha256": [
+    "76d0e0b0398b1608",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without execution_requirements_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong admission_attestation_proof_sha256": [
+    "c6fb4e1985430e5c",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without admission_attestation_proof_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong admission_attestation_signature_sha256": [
+    "fb5b506ebff769fa",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without admission_attestation_signature_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong start_receipt_sha256": [
+    "a92e842b1aeeb68e",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without start_receipt_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong execution_nonce_sha256": [
+    "99dc780c3d49c3b9",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without execution_nonce_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong repository": [
+    "cc401214f1364c49",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without repository": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong base_sha": [
+    "5a9955768b618056",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without base_sha": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong requested_main_sha": [
+    "3e7392ba16caaddb",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without requested_main_sha": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong trial_id": [
+    "c8bbee5d494b58e5",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without trial_id": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong operator_surface": [
+    "69d3413d0898122f",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without operator_surface": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong selected_pilot_task_id": [
+    "77a98d2514e726c9",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without selected_pilot_task_id": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong workspace_root_path_sha256": [
+    "23c381dc598795e7",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without workspace_root_path_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong local_commits_allowed_by_human_scope": [
+    "2084f513059b1eb9",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without local_commits_allowed_by_human_scope": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong observation_id": [
+    "1b842c91a0f12536",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without observation_id": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong observer_actor_id": [
+    "65262bcd7c5e0440",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without observer_actor_id": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong observed_at_utc": [
+    "dc81e6cb3d444ae4",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without observed_at_utc": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_host_attestation_reverification_evidence_sha256": [
+    "5eb282ded92b9162",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without fresh_host_attestation_reverification_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_live_consumption_revalidation_evidence_sha256": [
+    "f03f39aaaf969294",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without fresh_live_consumption_revalidation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_human_task_execution_authorization_evidence_sha256": [
+    "dc31193c60ac96f5",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without fresh_human_task_execution_authorization_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong one_shot_execution_nonce_evidence_sha256": [
+    "f493970713606c93",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without one_shot_execution_nonce_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong host_local_execution_admission_ledger_evidence_sha256": [
+    "74c35f2c117acac6",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without host_local_execution_admission_ledger_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong exact_allowlisted_task_registry_entry_evidence_sha256": [
+    "51105e6bfb749cdf",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without exact_allowlisted_task_registry_entry_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong exact_selected_task_evidence_sha256": [
+    "bfd035c6da9f62a4",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without exact_selected_task_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong canonical_workspace_revalidation_evidence_sha256": [
+    "85308a5e9e29d084",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without canonical_workspace_revalidation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong exact_source_base_head_binding_evidence_sha256": [
+    "4ed77d10750841b2",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without exact_source_base_head_binding_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong exact_toolchain_binding_evidence_sha256": [
+    "0feeff1346a24dfd",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without exact_toolchain_binding_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong feature_flag_enabled_reobservation_evidence_sha256": [
+    "ff55e5e770c756cc",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without feature_flag_enabled_reobservation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong native_windows_isolation_revalidation_evidence_sha256": [
+    "80475735a82f7f3f",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without native_windows_isolation_revalidation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong trusted_git_closure_revalidation_evidence_sha256": [
+    "56ac296eab18ef63",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without trusted_git_closure_revalidation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong kill_switch_armed_revalidation_evidence_sha256": [
+    "524ce2f85ec81d0c",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without kill_switch_armed_revalidation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong revoke_not_asserted_revalidation_evidence_sha256": [
+    "c21a8acd3daa42be",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without revoke_not_asserted_revalidation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong restart_recovery_revalidation_evidence_sha256": [
+    "fc9a6bf3faae9493",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without restart_recovery_revalidation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong network_write_blocked_revalidation_evidence_sha256": [
+    "2dcc73ccf314fcf8",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without network_write_blocked_revalidation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong credentials_absent_revalidation_evidence_sha256": [
+    "4d841aafd50a0641",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without credentials_absent_revalidation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong general_shell_forbidden_evidence_sha256": [
+    "e3d861e17c5006fa",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without general_shell_forbidden_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong model_defined_commands_forbidden_evidence_sha256": [
+    "f61ad34c93a8a73d",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without model_defined_commands_forbidden_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong unattended_cadence_forbidden_evidence_sha256": [
+    "e1ccabc9566550d8",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without unattended_cadence_forbidden_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong exact_fixed_command_plan_evidence_sha256": [
+    "037af99a3770c9ca",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without exact_fixed_command_plan_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong bounded_execution_budget_evidence_sha256": [
+    "0c07e09200d12919",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without bounded_execution_budget_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong manual_operator_invocation_evidence_sha256": [
+    "dc58bc17ca41d33e",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without manual_operator_invocation_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong post_execution_receipt_capability_evidence_sha256": [
+    "b41f51005ad002f1",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without post_execution_receipt_capability_evidence_sha256": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong observation_set_complete": [
+    "db1f75bf24eb3885",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without observation_set_complete": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong human_authorization_proof_bound": [
+    "db1f75bf24eb3885",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without human_authorization_proof_bound": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong evidence_verified": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without evidence_verified": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_admission_observed": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without task_execution_admission_observed": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_authorized": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without task_execution_authorized": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_started": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without task_execution_started": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong integration_ready": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without integration_ready": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong product_pilot_started": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without product_pilot_started": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong local_commit_authorized": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without local_commit_authorized": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong remote_write_authorized": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without remote_write_authorized": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong push_authorized": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without push_authorized": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong pr_mutation_authorized": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without pr_mutation_authorized": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong merge_authorized": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without merge_authorized": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong release_authorized": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without release_authorized": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong deploy_authorized": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without deploy_authorized": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong production_activation_authorized": [
+    "69cf3738d5d1d2ce",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without production_activation_authorized": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong authority": [
+    "d1c2d2b5b88ba5fe",
+    [
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3
+    ]
+   ],
+   "without authority": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "too deep at the root": [
+    "3d0b1739f4dd062d",
+    [
+     3
+    ]
+   ],
+   "too deep inside": [
+    "ad6ce137853a8e43",
+    [
+     1
+    ]
+   ],
+   "too deep as an extra field inside": [
+    "6f32f28586f27330",
+    [
+     1
+    ]
+   ],
+   "a circle at the root": [
+    "3d0b1739f4dd062d",
+    [
+     3
+    ]
+   ],
+   "a circle inside": [
+    "ad6ce137853a8e43",
+    [
+     1
+    ]
+   ],
+   "a circle as an extra field inside": [
+    "6f32f28586f27330",
+    [
+     1
+    ]
+   ],
+   "too many at the root": [
+    "3d0b1739f4dd062d",
+    [
+     3
+    ]
+   ],
+   "too many inside": [
+    "ad6ce137853a8e43",
+    [
+     1
+    ]
+   ],
+   "too many as an extra field inside": [
+    "6f32f28586f27330",
+    [
+     1
+    ]
+   ],
+   "too many keys at the root": [
+    "3d0b1739f4dd062d",
+    [
+     3
+    ]
+   ],
+   "too many keys inside": [
+    "ad6ce137853a8e43",
+    [
+     1
+    ]
+   ],
+   "too many keys as an extra field inside": [
+    "6f32f28586f27330",
+    [
+     1
+    ]
+   ],
+   "one too many": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "wrong inside": [
+    "eba285c72108815b",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "root is OrderedDict": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "nested is OrderedDict": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "root is UserDict": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "nested is UserDict": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "root is dict subclass": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "nested is dict subclass": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "root is proxy": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "nested is proxy": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "text subclass at the root": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "text subclass as a key": [
+    "b13c27fdc2b4a8a2",
+    [
+     1
+    ]
+   ],
+   "text subclass inside": [
+    "ba397307747fcd31",
+    [
+     3
+    ]
+   ],
+   "not a mapping": [
+    "a5eeab10134297fc",
+    [
+     0
+    ]
+   ],
+   "child passive: read": [
+    "4828e8932303d336",
+    [
+     3
+    ]
+   ],
+   "child passive: built": [
+    "4828e8932303d336",
+    [
+     2
+    ]
+   ],
+   "child passive: wrong": [
+    "3d0b1739f4dd062d",
+    [
+     3
+    ]
+   ],
+   "child has its own _check: read": [
+    "4828e8932303d336",
+    [
+     3
+    ]
+   ],
+   "child has its own _check: built": [
+    "4828e8932303d336",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: wrong": [
+    "3d0b1739f4dd062d",
+    [
+     3
+    ]
+   ],
+   "child has a _check that lets all through: read": [
+    "4828e8932303d336",
+    [
+     3
+    ]
+   ],
+   "child has a _check that lets all through: built": [
+    "4828e8932303d336",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: wrong": [
+    "3d0b1739f4dd062d",
+    [
+     3
+    ]
+   ],
+   "child adds to __post_init__: read": [
+    "49dc14050966b2d0",
+    [
+     3
+    ]
+   ],
+   "child adds to __post_init__: built": [
+    "49dc14050966b2d0",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: wrong": [
+    "3d0b1739f4dd062d",
+    [
+     3
+    ]
+   ],
+   "child replaces __post_init__: read": [
+    "4828e8932303d336",
+    [
+     1
+    ]
+   ],
+   "child replaces __post_init__: built": [
+    "4828e8932303d336",
+    [
+     0
+    ]
+   ],
+   "child replaces __post_init__: wrong": [
+    "8ecd4a04811ab64f",
+    [
+     1
+    ]
+   ],
+   "constructor": [
+    "ba397307747fcd31",
+    [
+     2
+    ]
+   ],
+   "constructor, altered nested": [
+    "8f965f83bcd1b94d",
+    [
+     1
+    ]
+   ],
+   "constructor, nested is a document": [
+    "505254b2cbe0b6db",
+    [
+     0
+    ]
+   ],
+   "builder": [
+    "ba397307747fcd31",
+    [
+     4
+    ]
+   ],
+   "builder, altered nested": [
+    "8f965f83bcd1b94d",
+    [
+     1
+    ]
+   ],
+   "builder, nested is a document": [
+    "505254b2cbe0b6db",
+    [
+     0
+    ]
+   ]
+  },
+  "PilotExactTaskExecutionRevalidationAttestation": {
+   "the real document": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "wrong schema": [
+    "406a834a4221d117",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "without schema": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong packet": [
+    "65a948ecab002c5d",
+    [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0
+    ]
+   ],
+   "without packet": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong packet_sha256": [
+    "8ee26bf9963992ef",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without packet_sha256": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong execution_authorization_proof_sha256": [
+    "0999defbb841c89c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_authorization_proof_sha256": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong execution_authorization_signature_sha256": [
+    "f7e24048ac7f18e1",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_authorization_signature_sha256": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong admission_attestation_proof_sha256": [
+    "f5082048d0b510bd",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_attestation_proof_sha256": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong admission_attestation_signature_sha256": [
+    "a71e332c1dc8c9f8",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without admission_attestation_signature_sha256": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong execution_nonce_sha256": [
+    "c20bbfcceecd93be",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_nonce_sha256": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong attestation_id": [
+    "34f9f19e68000b41",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without attestation_id": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong observer_host_id": [
+    "7c93c1db57d53e87",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without observer_host_id": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong attested_at_utc": [
+    "1ec05ad79954ed70",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without attested_at_utc": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_host_attestation_reverified": [
+    "75824bf3c978989c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without fresh_host_attestation_reverified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_live_consumption_revalidated": [
+    "c1245f12b7b3536c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without fresh_live_consumption_revalidated": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong fresh_human_task_execution_authorization_verified": [
+    "d52a14fde3533920",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without fresh_human_task_execution_authorization_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong one_shot_execution_nonce_verified": [
+    "223dc458717c1ff8",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without one_shot_execution_nonce_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong host_local_execution_admission_ledger_verified": [
+    "199e91bdeb0f8a3e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without host_local_execution_admission_ledger_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong exact_allowlisted_task_registry_entry_verified": [
+    "483c2671577d3a6d",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_allowlisted_task_registry_entry_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong exact_selected_task_verified": [
+    "93adb2440e26446f",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_selected_task_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong canonical_workspace_revalidated": [
+    "a11f6e55d5040b02",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without canonical_workspace_revalidated": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong exact_source_base_head_binding_verified": [
+    "32366d079fc61604",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_source_base_head_binding_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong exact_toolchain_binding_verified": [
+    "3b9822589bbdf6a1",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_toolchain_binding_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong feature_flag_enabled_reobserved": [
+    "5c54a3586d9fc0b8",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without feature_flag_enabled_reobserved": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong native_windows_isolation_revalidated": [
+    "c814a3be2cca495e",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without native_windows_isolation_revalidated": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong trusted_git_closure_revalidated": [
+    "cbe2f49469bc2c6d",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without trusted_git_closure_revalidated": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong kill_switch_armed_revalidated": [
+    "d7cee533120ad520",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without kill_switch_armed_revalidated": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong revoke_not_asserted_revalidated": [
+    "b4346b2c873b5107",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without revoke_not_asserted_revalidated": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong restart_recovery_revalidated": [
+    "dd78354c2e98925c",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without restart_recovery_revalidated": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong network_write_blocked_revalidated": [
+    "bbc0565ce0c079c3",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without network_write_blocked_revalidated": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong credentials_absent_revalidated": [
+    "9b938a5906f23301",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without credentials_absent_revalidated": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong general_shell_forbidden_verified": [
+    "5ff335efd631ef56",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without general_shell_forbidden_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong model_defined_commands_forbidden_verified": [
+    "515258937910001b",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without model_defined_commands_forbidden_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong unattended_cadence_forbidden_verified": [
+    "c2ac6674275b2471",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without unattended_cadence_forbidden_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong exact_fixed_command_plan_verified": [
+    "2ff0c80a63e8bd13",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without exact_fixed_command_plan_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong bounded_execution_budget_verified": [
+    "0b7d684ff9b4ee49",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without bounded_execution_budget_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong manual_operator_invocation_verified": [
+    "dfcfe7426c883fee",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without manual_operator_invocation_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong post_execution_receipt_capability_verified": [
+    "25b18dc3deb22a21",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without post_execution_receipt_capability_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong host_attestation_verified": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without host_attestation_verified": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong execution_revalidation_observed": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_revalidation_observed": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong execution_revalidation_satisfied": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without execution_revalidation_satisfied": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_admission_observed": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without task_execution_admission_observed": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_authorized": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without task_execution_authorized": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong task_execution_started": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without task_execution_started": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong integration_ready": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without integration_ready": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong product_pilot_started": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without product_pilot_started": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong local_commit_authorized": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without local_commit_authorized": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong remote_write_authorized": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without remote_write_authorized": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong push_authorized": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without push_authorized": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong pr_mutation_authorized": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without pr_mutation_authorized": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong merge_authorized": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without merge_authorized": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong release_authorized": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without release_authorized": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong deploy_authorized": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without deploy_authorized": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong production_activation_authorized": [
+    "d9fcac902cf5fa03",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without production_activation_authorized": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong authority": [
+    "3e4e95e61341d9ea",
+    [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2
+    ]
+   ],
+   "without authority": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "too deep at the root": [
+    "7df00db16147d15f",
+    [
+     2
+    ]
+   ],
+   "too deep inside": [
+    "bb200910f1aa6f23",
+    [
+     1
+    ]
+   ],
+   "too deep as an extra field inside": [
+    "a5eeab10134297fc",
+    [
+     1
+    ]
+   ],
+   "a circle at the root": [
+    "7df00db16147d15f",
+    [
+     2
+    ]
+   ],
+   "a circle inside": [
+    "bb200910f1aa6f23",
+    [
+     1
+    ]
+   ],
+   "a circle as an extra field inside": [
+    "a5eeab10134297fc",
+    [
+     1
+    ]
+   ],
+   "too many at the root": [
+    "7df00db16147d15f",
+    [
+     2
+    ]
+   ],
+   "too many inside": [
+    "bb200910f1aa6f23",
+    [
+     1
+    ]
+   ],
+   "too many as an extra field inside": [
+    "a5eeab10134297fc",
+    [
+     1
+    ]
+   ],
+   "too many keys at the root": [
+    "7df00db16147d15f",
+    [
+     2
+    ]
+   ],
+   "too many keys inside": [
+    "bb200910f1aa6f23",
+    [
+     1
+    ]
+   ],
+   "too many keys as an extra field inside": [
+    "a5eeab10134297fc",
+    [
+     1
+    ]
+   ],
+   "one too many": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "wrong inside": [
+    "9f9b14283e2cef5b",
+    [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "root is OrderedDict": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "nested is OrderedDict": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "root is UserDict": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "nested is UserDict": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "root is dict subclass": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "nested is dict subclass": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "root is proxy": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "nested is proxy": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "text subclass at the root": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "text subclass as a key": [
+    "445e8dc46c5c8edd",
+    [
+     1
+    ]
+   ],
+   "text subclass inside": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "not a mapping": [
+    "5159915c5960480b",
+    [
+     0
+    ]
+   ],
+   "child passive: read": [
+    "27c2ebb09ab4fcbf",
+    [
+     2
+    ]
+   ],
+   "child passive: built": [
+    "27c2ebb09ab4fcbf",
+    [
+     1
+    ]
+   ],
+   "child passive: wrong": [
+    "97ace816fb34db0d",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: read": [
+    "27c2ebb09ab4fcbf",
+    [
+     2
+    ]
+   ],
+   "child has its own _check: built": [
+    "27c2ebb09ab4fcbf",
+    [
+     1
+    ]
+   ],
+   "child has its own _check: wrong": [
+    "97ace816fb34db0d",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: read": [
+    "27c2ebb09ab4fcbf",
+    [
+     2
+    ]
+   ],
+   "child has a _check that lets all through: built": [
+    "27c2ebb09ab4fcbf",
+    [
+     1
+    ]
+   ],
+   "child has a _check that lets all through: wrong": [
+    "97ace816fb34db0d",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: read": [
+    "49dc14050966b2d0",
+    [
+     2
+    ]
+   ],
+   "child adds to __post_init__: built": [
+    "49dc14050966b2d0",
+    [
+     1
+    ]
+   ],
+   "child adds to __post_init__: wrong": [
+    "97ace816fb34db0d",
+    [
+     2
+    ]
+   ],
+   "child replaces __post_init__: read": [
+    "27c2ebb09ab4fcbf",
+    [
+     1
+    ]
+   ],
+   "child replaces __post_init__: built": [
+    "27c2ebb09ab4fcbf",
+    [
+     0
+    ]
+   ],
+   "child replaces __post_init__: wrong": [
+    "143013bf8542087f",
+    [
+     1
+    ]
+   ],
+   "constructor": [
+    "f2f0cf857f1005af",
+    [
+     1
+    ]
+   ],
+   "constructor, altered nested": [
+    "9ef660879b8eabc7",
+    [
+     1
+    ]
+   ],
+   "constructor, nested is a document": [
+    "e818346a379d8603",
+    [
+     0
+    ]
+   ],
+   "builder": [
+    "f2f0cf857f1005af",
+    [
+     2
+    ]
+   ],
+   "builder, altered nested": [
+    "9ef660879b8eabc7",
+    [
+     1
+    ]
+   ],
+   "builder, nested is a document": [
+    "e818346a379d8603",
+    [
+     0
+    ]
+   ]
+  }
+ }
+}

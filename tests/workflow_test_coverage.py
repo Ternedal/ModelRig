@@ -450,6 +450,7 @@ expected_modules = {
     "test_dc_l14_reproducible_packaging.py",
     "test_dc_l16_execution_admission_single_read.py",
     "test_dc_l16_preflight_attestation_single_read.py",
+    "test_dc_l16_single_read_helper.py",
     "test_h10i_tier_a_bundle_inventory.py",
     "test_h10j_tier_a_execution_core_split_contract.py",
     "test_h10p_tier_a_legacy_toolhost_extraction.py",
@@ -489,7 +490,7 @@ observed_modules = {
 }
 check(
     observed_modules == expected_modules,
-    f"the fifty-nine DC-L01–L16 test modules are present: {sorted(observed_modules)}",
+    f"the sixty DC-L01–L16 test modules are present: {sorted(observed_modules)}",
 )
 
 worker_requirements = code_of(root / "worker/requirements.txt")

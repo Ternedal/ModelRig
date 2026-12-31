@@ -281,9 +281,13 @@ class PilotExecutionAdmissionAttestation:
     schema: str = PILOT_EXECUTION_ADMISSION_ATTESTATION_SCHEMA
 
     def __post_init__(self) -> None:
-        self._check(_require_packet)
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExecutionAdmissionAttestation._check(self, _require_packet)
 
-    def _check(self, require_nested: Callable[[Any], PilotExecutionAdmissionObservationPacket]) -> None:
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotExecutionAdmissionObservationPacket],
+    ) -> None:
         if self.schema != PILOT_EXECUTION_ADMISSION_ATTESTATION_SCHEMA:
             raise PilotExecutionAdmissionAttestationError(
                 "execution-admission attestation schema is unsupported"
@@ -343,7 +347,12 @@ class PilotExecutionAdmissionAttestation:
         packet = data.get("packet")
         if not isinstance(packet, Mapping):
             raise PilotExecutionAdmissionAttestationError("packet is invalid")
-        plain = plain_json_copy(data) if cls is PilotExecutionAdmissionAttestation else None
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExecutionAdmissionAttestation and type(value) is dict
+            else None
+        )
         if plain is not None:
             data = plain
             packet = data["packet"]
