@@ -13,13 +13,14 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "worker")]
+sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tests" / "support"), str(ROOT / "worker")]
 STORE = os.path.join(tempfile.mkdtemp(prefix="cloud_identity_"), "persons.json")
 os.environ["KALIV_PERSONS_STORE"] = STORE
 
 import worker_tools_cloud_history_wire as wire  # noqa: E402  (its transport and its recorder)
 from app.execution_identity import CLAIMS, CLOUD_IDENTITY, CLOUD_TOOLS, for_cloud  # noqa: E402
 from app.person_registry import PersonRegistry  # noqa: E402
+from source_code import code_of  # noqa: E402
 
 HOME = CLAIMS[0][0]
 ANDROID_TOOLS, DESKTOP_TOOLS = CLAIMS[1][0], CLAIMS[2][0]
@@ -106,8 +107,7 @@ def the_same_words():
     """The three copies: constants of adjoining literals, so the literals joined are the text."""
     print("== the same words in the apps")
     def joined(path):
-        text = (ROOT / path).read_text(encoding="utf-8")
-        return re.sub(r'"\s*\+\s*"', "", text)
+        return re.sub(r'"\s*\+\s*"', "", code_of(ROOT / path))
     android = joined("android/app/src/main/java/dk/ternedal/modelrig/logic/KalivPersona.kt")
     desktop = joined("desktop/composeApp/src/main/kotlin/dk/ternedal/modelrig/desktop/net/ChatRouter.kt")
     for name, text, tools in (("Android", android, ANDROID_TOOLS), ("desktop", desktop, DESKTOP_TOOLS)):
