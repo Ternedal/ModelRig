@@ -513,6 +513,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         query: String,
         model: String?,
         sourceFilter: String?,
+        /** The instructions a typed turn to the rig carries (U4-P2a); the person chosen there comes first. */
+        system: String? = null,
         registerCall: ((okhttp3.Call) -> Unit)? = null,
         // U1-S3d: the rig records this document turn (#2628, design doc section 13). Null:
         // unrecorded, exactly as before.
@@ -527,6 +529,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
             .apply {
                 if (model != null) put("model", model)
                 if (sourceFilter != null) put("source", sourceFilter)
+                if (!system.isNullOrBlank()) put("system", system)
             }
             .toString()
             .toRequestBody(jsonType)

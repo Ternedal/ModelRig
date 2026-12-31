@@ -69,7 +69,9 @@ class KalivPersonaTest {
         val rel = "src/main/java/dk/ternedal/modelrig/ui/AppUi.kt"
         val src = listOf(File(rel), File("app/$rel")).first { it.isFile }.readText()
         assertEquals(2, Regex("""system = if \(viaCloud\) dk\.ternedal\.modelrig\.logic\.KalivPersona\.forCloud\(sys\) else sys,""").findAll(src).count())
-        assertEquals("no other way", 0, Regex("""system = sys\b""").findAll(src).count())
+        // A document question is only planned for the rig, so it carries the rig's text (U4-P2a).
+        assertEquals("no other way", 2, Regex("""system = sys\b""").findAll(src).count())
+        assertEquals(2, Regex("""ragChatStream\(t, rigModel, srcFilter, system = sys,""").findAll(src).count())
         assertEquals(1, Regex("""system = voiceSystemAtStart,""").findAll(src).count())
         assertEquals(1, Regex("""val voiceSystemAtStart = if \(voiceKeyAtStart == null\) store\.rigSystem\.trim\(\) else null""").findAll(src).count())
     }

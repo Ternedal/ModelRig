@@ -2062,7 +2062,7 @@ private fun ChatScreen(
                             bind = { rigKey != null && db.bindRig(cid, rigKey) },
                             stop = turnStop,
                         ) { rigClient, recorded, _ ->
-                            rigClient.ragChatStream(t, rigModel, srcFilter, registerCall = hook, record = recorded,
+                            rigClient.ragChatStream(t, rigModel, srcFilter, system = sys, registerCall = hook, record = recorded,
                                 onSources = onSources, onDelta = onDelta, onPhase = onPhase)
                         }
                         useCloud -> {
@@ -2362,7 +2362,7 @@ private fun ChatScreen(
                             bind = { cidNow != null && rigKey != null && db.bindRig(cidNow, rigKey) },
                             stop = turnStop,
                         ) { rigClient, recorded, _ ->
-                            rigClient.ragChatStream(t, rigModel, srcFilter, registerCall = hook, record = recorded,
+                            rigClient.ragChatStream(t, rigModel, srcFilter, system = sys, registerCall = hook, record = recorded,
                                 onSources = onSources, onDelta = onDelta, onPhase = onPhase)
                         }
                         useCloud -> {

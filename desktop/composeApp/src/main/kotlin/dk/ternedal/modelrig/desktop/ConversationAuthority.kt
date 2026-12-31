@@ -621,6 +621,7 @@ internal object DesktopRagTurn {
         bind: () -> Boolean = { false },
         // #2646 Opfølgning A: around the answering request only, after both marks and the record.
         answering: (() -> Unit) -> Unit = { it() },
+        system: String? = null,
         onDelta: (String) -> Unit,
     ) {
         if (!stillWritable()) throw ConversationGoneException(fromRig = false)
@@ -632,7 +633,7 @@ internal object DesktopRagTurn {
         } else null
         // The mark once more after the preflight (a sync may have marked it meanwhile).
         if (!stillWritable()) throw ConversationGoneException(fromRig = false)
-        answering { client.chatStream(text, model, sourceFilter, onSources = onSources, onPhase = onPhase, record = record, onDelta = onDelta) }
+        answering { client.chatStream(text, model, sourceFilter, onSources = onSources, onPhase = onPhase, record = record, system = system, onDelta = onDelta) }
     }
 }
 

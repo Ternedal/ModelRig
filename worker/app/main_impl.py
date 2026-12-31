@@ -304,6 +304,8 @@ class QueryReq(BaseModel):
     # sit well above 0.5, unrelated content often around 0.1-0.3. Adjust via
     # this field once real usage data suggests a better cutoff.
     min_score: float = Field(default=0.3, ge=0.0, le=1.0)
+    # The client's own instructions, as ToolChatReq.system. Absent from older apps.
+    system: str | None = None
 
 
 @app.get("/internal/ollama-egress/admission")
@@ -1564,7 +1566,7 @@ async def query(req: QueryReq) -> dict:
         return await rag.query(
             store, req.query, top_k=req.top_k,
             synthesize=req.synthesize, model=req.model, source=req.source,
-            min_score=req.min_score,
+            min_score=req.min_score, system=req.system,
         )
     except oc.OllamaError as e:
         raise _ollama_http_error(e)
@@ -1604,14 +1606,6 @@ async def rag_chat(req: QueryReq):
             yield (json.dumps(_ollama_stream_error(e)) + "\n").encode()
             return
 
-        context = "\n\n".join(f"[{m['source'] or m['id']}] {m['text']}" for m in matches)
-        messages = [
-            {"role": "system",
-             "content": "Answer using ONLY the provided context. "
-                        "If the answer is not in the context, say you don't know."},
-            {"role": "user",
-             "content": f"Context:\n{context}\n\nQuestion: {req.query}"},
-        ]
         # One chip per SOURCE, not per chunk. Several chunks from the same
         # file share a source name; emitting one head entry each produced
         # duplicate chips client-side (e.g. "test.txt" twice for a 2-chunk
@@ -1647,7 +1641,7 @@ async def rag_chat(req: QueryReq):
         # the no-match branch would promise generation that never happens.
         yield (json.dumps({"phase": "generating"}) + "\n").encode()
         try:
-            async for chunk in oc.chat_stream(messages, model=req.model):
+            async for chunk in oc.chat_stream(rag.answer_messages(req.query, matches, req.system), model=req.model):
                 yield chunk
         except oc.OllamaError as e:
             yield (json.dumps(_ollama_stream_error(e)) + "\n").encode()
