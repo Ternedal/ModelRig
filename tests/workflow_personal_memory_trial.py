@@ -764,10 +764,10 @@ class AtTheRig(unittest.TestCase):
         a, b = "4b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a10", "4b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a11"
 
         def listed(**revisions):
-            return 200, {"conversations": [{"id": {"a": a, "b": b}[i], "revision": r, "unavailable": False} for i, r in revisions.items()], "has_more": False}
+            return 200, {"conversations": [{"id": {"a": a, "b": b}[i], "revision": r, "unavailable": False} for i, r in revisions.items()], "has_more": False, "next_cursor": ""}
 
         def read(revision, *said):
-            return 200, {"conversation": {"id": a, "revision": revision, "title": "T", "message_count": len(said), "last_seq": len(said)}, "has_more": False,
+            return 200, {"conversation": {"id": a, "revision": revision, "title": "T", "message_count": len(said), "last_seq": len(said)}, "has_more": False, "next_after_seq": len(said),
                          "messages": [{"seq": n, "role": "user", "content": text} for n, text in enumerate(said, 1)]}
         whole = [(a, 3, "T", [("user", "x"), ("user", "y")])]
         good = (listed(a=3), read(3, "x", "y"), listed(a=3))
@@ -784,7 +784,10 @@ class AtTheRig(unittest.TestCase):
         moving = (listed(a=2), read(3, "x", "y"))
         for what, answers in {
             "never still": moving * 3, "refused": [(403, "{}")], "no answer": [TimeoutError()], "cut off": [http.client.IncompleteRead(b"")],
-            "not JSON": [(200, "<html>")], "no list": [(200, "[]")], "no conversations": [(200, {"has_more": False})], "more of them": [(200, {"conversations": [], "has_more": True})],
+            "not JSON": [(200, "<html>")], "no list": [(200, "[]")], "no conversations": [(200, {"has_more": False, "next_cursor": ""})],
+            "more of them": [(200, {"conversations": [], "has_more": True, "next_cursor": "x"})], "more, but not where": [(200, {"conversations": [], "has_more": True, "next_cursor": ""})],
+            "no more, but a place to go on from": [(200, {"conversations": [], "has_more": False, "next_cursor": "x"})] * 2,
+            "and only in the last list": [*good[:2], (200, {**listed(a=3)[1], "next_cursor": "x"})],
             "one that is refused": [listed(a=3), (503, "{}"), listed(a=3)], "the last list fails": [*good[:2], (500, "{}")],
         }.items():
             with self.subTest(what), self.assertRaises(trial.Refused):
@@ -837,7 +840,7 @@ class AtTheRig(unittest.TestCase):
         self.assertEqual(it.devices(), [("a1", "pc", [])])
         for answers in ([(500, "")], [code, TimeoutError()], [code, (200, "{")], [code, (200, {"device_id": "s1"})], [code, (429, "{}")],
                         [code, (200, {"device_id": "s1", "token": ""})], [code, ours, (503, "{}")], [code, ours, ConnectionResetError()], [code, ours, (200, {})],
-                        *([code, ours, (200, {**said, key: other})] for key, other in (("device_id", "s2"), ("grant", "personal_memory"), ("enabled", False)))):
+                        *([code, ours, (200, {**said, key: other})] for key, other in (("device_id", "s2"), ("grant", "personal_memory"), ("enabled", False), ("enabled", 1)))):
             with self.subTest(answers), self.assertRaises((trial.Refused, OSError)):
                 self._asked(*answers)[0].begin_reading()
         it = mock.Mock(lost=None, port=1)
