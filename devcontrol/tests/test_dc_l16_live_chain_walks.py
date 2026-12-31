@@ -1,23 +1,26 @@
 """The live chain is walked twice, not doubled per layer, and refuses as before (#1682).
 
 A real chain is built by the contracts' own fixture: a reservation at the bottom and
-eleven layers above it. Everything here but the class ``NewWalks`` holds for the code
-before the change as well, and has been run on it: one lookup of the whole chain made 5,087 checks
+eleven layers above it. ``SameAnswers`` and ``LetGo`` hold for the code before the
+change as well, and have been run on it: one lookup of the whole chain made 5,087 checks
 there, and makes 41 here.
 """
 from __future__ import annotations
 
 import ast
+import gc
 import os
+import re
 import sys
 import unittest
+import weakref
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "devcontrol" / "src" / "kaliv_dev_control"
+PACKAGE = "devcontrol/src/kaliv_dev_control/improvement_pilot_exact_task_"
 for entry in (ROOT / "tests" / "support", ROOT / "devcontrol" / "src"):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
@@ -82,6 +85,67 @@ class Chain:
 
     def look(self, name=NAMES[-1]):
         return self.gets[name](self.objects[name])
+
+    def files(self, name):
+        """The files a layer is bound to, in the order it reads them."""
+        read, where = [], self.modules[name]
+        real = where._read_bound_file
+        with mock.patch.object(where, "_read_bound_file", new=lambda path: read.append(path) or real(path)):
+            assert self.look(name) is not None
+        return read[:2]
+
+    @contextmanager
+    def bottom_asked(self, act):
+        """Call ``act`` each time the chain asks for the plan below the reservation."""
+        boundary = self.modules[NAMES[0]].plan_boundary
+        real = boundary._get_live_execution_plan_inputs
+
+        def ask(plan):
+            act()
+            return real(plan)
+
+        with mock.patch.object(boundary, "_get_live_execution_plan_inputs", new=ask):
+            yield
+
+    @contextmanager
+    def after_own_checks(self, name, act):
+        """Call ``act`` once, when the layer asked has been down once and done its own checks.
+
+        For a layer with files that is when its last file has been read; for the others when
+        its digest has been compared after the walk down. The late look has not begun then.
+        """
+        state = {"down": False, "done": False}
+
+        def once():
+            if state["down"] and not state["done"]:
+                state["done"] = True
+                act()
+
+        with self.bottom_asked(lambda: state.update(down=True)):
+            if name in WITH_FILES:
+                last, where = self.files(name)[1], self.modules[name]
+                real = where._read_bound_file
+                state["down"] = False
+
+                def read(path):
+                    payload = real(path)
+                    if path == last:
+                        once()
+                    return payload
+
+                with mock.patch.object(where, "_read_bound_file", new=read):
+                    yield state
+            else:
+                kind = type(self.objects[name])
+                real = kind.sha256.fget
+
+                def sha256(this):
+                    digest = real(this)
+                    once()
+                    return digest
+
+                with mock.patch.object(kind, "sha256", property(sha256)):
+                    yield state
 
     @contextmanager
     def watched(self, wrong=lambda name, turn: False, error=None):
@@ -227,31 +291,114 @@ class SameAnswers(LiveChain):
                                        side_effect=lambda plan, t=turn: None if next(now) == t else real(plan)):
                     self.assertIsNone(self.chain.look(name), (name, turn))
 
-    def test_a_file_changed_after_the_top_has_checked_itself_is_refused(self):
-        """The late look reads the disk again; it does not trust the early one."""
-        for bad in WITH_FILES[:-1]:
-            files, where = [], self.chain.modules[bad]
-            real = where._read_bound_file
-            with mock.patch.object(where, "_read_bound_file", side_effect=lambda path: files.append(path) or real(path)):
-                self.chain.look(bad)
-            path = files[0]
-            before, mode = path.read_bytes(), path.stat().st_mode
-            last = len(self.record) - 1 - self.record[::-1].index(NAMES[-1])
+    def test_a_file_changed_after_the_asking_layers_own_checks_is_read_again_and_refused(self):
+        """Tied to the end of the asking layer's own checks, and to the read that sees it."""
+        for level, asking in enumerate(NAMES):
+            for bad in [name for name in WITH_FILES if NAMES.index(name) < level]:
+                for path in self.chain.files(bad):
+                    before, mode, after = path.read_bytes(), path.stat().st_mode, []
+                    changed = before + b" "
 
-            def change(name, turn):
-                if turn == last:
-                    path.chmod(0o600)
-                    path.write_bytes(before + b" ")
-                return False
+                    def change():
+                        path.chmod(0o600)
+                        path.write_bytes(changed)
 
-            try:
-                with self.chain.watched(change):
-                    self.assertIsNone(self.chain.look(), bad)
-            finally:
-                path.chmod(0o600)
-                path.write_bytes(before)
-                path.chmod(mode)
-        self.assertIsNotNone(self.chain.look())
+                    where = self.chain.modules[bad]
+                    real = where._read_bound_file
+                    try:
+                        with self.chain.after_own_checks(asking, change) as state:
+                            inner = where._read_bound_file
+
+                            def read(asked):
+                                payload = inner(asked)
+                                if state["done"] and asked == path:
+                                    after.append(payload)
+                                return payload
+
+                            with mock.patch.object(where, "_read_bound_file", new=read):
+                                self.assertIsNone(self.chain.look(asking), (asking, bad))
+                        self.assertTrue(state["done"], (asking, bad))
+                        self.assertEqual(after, [changed], (asking, bad))
+                    finally:
+                        path.chmod(0o600)
+                        path.write_bytes(before)
+                        path.chmod(mode)
+                    self.assertIs(where._read_bound_file, real)
+            self.assertIsNotNone(self.chain.look(asking))
+
+    def test_a_file_that_is_wrong_early_is_refused_before_the_asking_layers_files_are_read(self):
+        for level, asking in enumerate(NAMES):
+            if asking not in WITH_FILES:
+                continue
+            for bad in [name for name in WITH_FILES if NAMES.index(name) < level]:
+                for path in self.chain.files(bad):
+                    before, mode = path.read_bytes(), path.stat().st_mode
+
+                    def right_again():
+                        path.write_bytes(before)
+
+                    try:
+                        with self.chain.after_own_checks(asking, right_again) as state:
+                            path.chmod(0o600)
+                            path.write_bytes(before + b" ")
+                            self.assertIsNone(self.chain.look(asking), (asking, bad))
+                        self.assertFalse(state["done"], (asking, bad))
+                    finally:
+                        path.chmod(0o600)
+                        path.write_bytes(before)
+                        path.chmod(mode)
+
+    def test_the_early_look_keeps_nothing_alive_for_the_late_one(self):
+        """At the late question no object has more owners than it had at the early one."""
+        for asking in NAMES[1:]:
+            owners = []
+
+            def count():
+                owners.append([sys.getrefcount(self.chain.objects[name]) for name in NAMES])
+
+            with self.chain.bottom_asked(count):
+                self.assertIsNotNone(self.chain.look(asking))
+            for name, early, late in zip(NAMES, owners[0], owners[-1], strict=True):
+                self.assertLessEqual(late, early, (asking, name))
+
+
+@unittest.skipIf(os.name == "nt", "the contracts' live fixture is for POSIX")
+class LetGo(unittest.TestCase):
+    """An object its owner lets go between the two looks is gone for the late one.
+
+    The chain is used up from the top, so it has one of its own.
+    """
+
+    def test_an_object_let_go_after_the_own_checks_is_refused(self):
+        chain = Chain()
+        self.addCleanup(chain.close)
+        # The fixture keeps everything in tables of its own. Here chain.objects is the one
+        # owner of the layers, and ``ground`` of what the reservation rests on.
+        chain.keep = None
+        ground = chain.look(NAMES[0])
+        self.assertFalse(set(ground) & set(NAMES))
+        for name, holder in list(sys.modules.items()):
+            if name.startswith("rsi_"):
+                for kept in [value for key, value in vars(holder).items() if key.endswith("_KEEPALIVES")]:
+                    kept.clear()
+        gc.collect()
+        self.assertIsNotNone(chain.look())
+        # The nearest layer below is held by the lookup itself, as it always was.
+        for asking, lost in ((11, 9), (8, 6), (5, 3), (2, 0)):
+            asking, lost = NAMES[asking], NAMES[lost]
+            self.assertIsNotNone(chain.look(asking), asking)
+            gone = weakref.ref(chain.objects[lost])
+            alive = []
+
+            def let_go():
+                del chain.objects[lost]
+                gc.collect()
+                alive.append(gone() is not None)
+
+            with chain.after_own_checks(asking, let_go) as state:
+                self.assertIsNone(chain.look(asking), (asking, lost))
+            self.assertTrue(state["done"], asking)
+            self.assertEqual(alive, [False], (asking, lost))
 
 
 class NewWalks(LiveChain):
@@ -272,29 +419,164 @@ class NewWalks(LiveChain):
             self.assertIsNone(self.chain.look(NAMES[4]))
         self.assertEqual(seen, [NAMES[0]])
 
-    def test_only_the_eleven_layers_know_the_one_way_walks(self):
-        """A walk one way is half an answer. Nobody else may ask for it."""
-        used = {}
-        for path in SOURCE.glob("*.py"):
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                name = getattr(node, "attr", None) or getattr(node, "id", None)
-                if name in ("_observe_live_upwards", "_observe_live_downwards"):
-                    used.setdefault(path.stem.replace("improvement_pilot_exact_task_", ""), set()).add(name)
-        self.assertEqual(set(used), set(NAMES[1:]))
+    def test_the_walk_upwards_answers_yes_or_no(self):
         for name in NAMES[1:]:
-            tree = ast.parse((SOURCE / f"improvement_pilot_exact_task_{name}.py").read_text(encoding="utf-8"))
-            get = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "get")
-            call = get.body[-1].value
-            self.assertEqual((len(get.body), call.func.id, len(call.args)), (1, "observe", 3), name)
-            ways = [ast.unparse(argument).rsplit(".", 1)[1] for argument in call.args[1:]]
-            bottom = ["_get_live_prelaunch_reservation_inputs"] * 2
-            self.assertEqual(ways, bottom if name == NAMES[1] else ["_observe_live_upwards", "_observe_live_downwards"])
+            up = self.chain.modules[name]._observe_live_upwards
+            self.assertIs(up(self.chain.objects[name]), True, name)
+            self.assertIs(up(object()), False, name)
 
     def test_a_look_with_nothing_below_gives_nothing(self):
         for name in NAMES[1:]:
             walk = self.chain.modules[name]._observe_live_upwards
             observe = dict(zip(walk.__code__.co_freevars, walk.__closure__))["observe"].cell_contents
             self.assertIsNone(observe(self.chain.objects[name], None, None), name)
+
+
+WAYS = ("_observe_live_upwards", "_observe_live_downwards")
+# What a layer is called in its own lookup, and what it calls the layer below.
+CALLED = {
+    "execution_transaction": ("receipt", "prelaunch_boundary"),
+    "post_execution_evaluation": ("receipt", "transaction_boundary"),
+    "local_commit_plan": ("plan", "evaluation_boundary"),
+    "local_commit_object_identity": ("identity", "commit_plan_boundary"),
+    "local_commit_write_authorization": ("receipt", "identity_boundary"),
+    "local_commit_transaction": ("receipt", "authorization_boundary"),
+    "post_commit_integration_evaluation": ("receipt", "transaction_boundary"),
+    "integration_readiness": ("receipt", "evaluation_boundary"),
+    "remote_publication_plan": ("plan", "readiness_boundary"),
+    "remote_state_observation": ("receipt", "plan_boundary"),
+    "remote_publication_authorization": ("receipt", "observation_boundary"),
+}
+
+
+def production():
+    """Every Python file in the repository that is not a test."""
+    out = {}
+    for top in ("bodyrig", "devcontrol", "experiments", "scripts", "tools", "worker"):
+        for path in (ROOT / top).rglob("*.py"):
+            name = path.relative_to(ROOT).as_posix()
+            if "/tests/" not in name and "/." not in name:
+                out[name] = path.read_text(encoding="utf-8")
+    return out
+
+
+def allowed(name):
+    """The four pieces of a layer that may touch a walk one way, exactly."""
+    this, below = CALLED[name]
+    if name == NAMES[1]:
+        up, down = "reservation_is_live", f"{below}.{LAYERS[0][2]}"
+        bottom = f"""
+def reservation_is_live(reservation: Any) -> bool:
+    return {down}(reservation) is not None
+"""
+    else:
+        up, down, bottom = f"{below}.{WAYS[0]}", f"{below}.{WAYS[1]}", ""
+    answer = "Mapping[str, Any] | None"
+    return ast.parse(f"""{bottom}
+def get({this}: Any) -> {answer}:
+    return observe({this}, {up}, {down})
+
+def upwards({this}: Any) -> bool:
+    return observe({this}, {up}, None) is not None
+
+def downwards({this}: Any) -> {answer}:
+    return observe({this}, None, {down})
+""").body
+
+
+def faults(sources):
+    """Every use of a walk one way that is not on the list."""
+    out = []
+    layers = {f"{PACKAGE}{name}.py": (name, NAMES[level]) for level, name in enumerate(NAMES[1:])}
+    for path, text in sources.items():
+        written = len(re.findall("_observe_live_", text))
+        if path not in layers:
+            if written:
+                out.append(f"{path}: not one of the eleven layers")
+            continue
+        name, neighbour = layers[path]
+        # Two where they are made, and two each in get, upwards and downwards.
+        if written != (2 if name == NAMES[1] else 6):
+            out.append(f"{path}: {written} uses in the text")
+        tree = ast.parse(text)
+        registry = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_live_registry"]
+        functions = {}
+        for node in registry[0].body:
+            if isinstance(node, ast.FunctionDef):
+                functions.setdefault(node.name, []).append(node)
+        want = allowed(name)
+        for node in want:
+            if [ast.dump(found) for found in functions.get(node.name, [])] != [ast.dump(node)]:
+                out.append(f"{path}: {node.name} is not as reviewed")
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == "observe"]
+        if len(functions.get("observe", [])) != 1 or len(calls) != 3:
+            out.append(f"{path}: observe is used elsewhere")
+        made = [[part.id for part in node.targets[0].elts] for node in tree.body
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name) and node.value.func.id == "_live_registry"]
+        if len(made) != 1 or made[0][1:] != [LAYERS[NAMES.index(name)][2], *WAYS]:
+            out.append(f"{path}: the registry is not unpacked as reviewed")
+        ends = [[part.id for part in node.value.elts] for node in registry[0].body if isinstance(node, ast.Return)]
+        if len(registry) != 1 or ends != [["mark", "get", "upwards", "downwards"]]:
+            out.append(f"{path}: the registry does not return as reviewed")
+        alias = CALLED[name][1]
+        bound = [(node.module, node.level, item.name) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                 for item in node.names if (item.asname or item.name) == alias]
+        again = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == alias and not isinstance(node.ctx, ast.Load)]
+        if bound != [(None, 1, f"improvement_pilot_exact_task_{neighbour}")] or again:
+            out.append(f"{path}: {alias} is not {neighbour}")
+    if set(layers) - set(sources):
+        out.append("a layer is missing")
+    return out
+
+
+class OnlyTheseUses(unittest.TestCase):
+    """A walk one way is half an answer. A new use of one needs a review of its own.
+
+    This guards against a mistake. It is not a border against code that wants past it.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sources = production()
+
+    def test_nothing_but_the_reviewed_uses_is_there(self):
+        self.assertGreater(len(self.sources), 500)
+        self.assertEqual(faults(self.sources), [])
+
+    def test_a_new_use_is_found(self):
+        name = "remote_publication_plan"
+        path = f"{PACKAGE}{name}.py"
+        text = self.sources[path]
+        up, down = (f"readiness_boundary.{way}" for way in WAYS)
+        full = f"observe(\n            plan,\n            {up},\n            {down},\n        )"
+        self.assertEqual(text.count(full), 1)
+        inside = {
+            "both ways up": text.replace(full, full.replace(down, up)),
+            "the ways swapped": text.replace(full, full.replace(up, "@").replace(down, up).replace("@", down)),
+            "get without the late one": text.replace(full, full.replace(down, "None")),
+            "get without the early one": text.replace(full, full.replace(up, "None")),
+            "another neighbour": text.replace("import improvement_pilot_exact_task_integration_readiness as", "import improvement_pilot_exact_task_local_commit_plan as"),
+            "the neighbour bound again": text + "\nreadiness_boundary = None\n",
+            "one more use": text + f"\nhalf = {up}\n",
+            "its own way used": text + f"\nhalf = {WAYS[0]}\n",
+            "observe used elsewhere": text.replace("    return mark, get, upwards", "    half = observe\n    return mark, get, upwards"),
+            "the walks returned in another order": text.replace("return mark, get, upwards, downwards", "return mark, get, downwards, upwards"),
+            "half handed out as get": text.replace("return mark, get, upwards, downwards", "return mark, upwards, upwards, downwards"),
+        }
+        for label, changed in inside.items():
+            self.assertNotEqual(changed, text, label)
+            self.assertNotEqual(faults({**self.sources, path: changed}), [], label)
+        package = "kaliv_dev_control.improvement_pilot_exact_task_remote_publication_plan"
+        for label, use in {
+            "import from": f"from {package} import {WAYS[0]}",
+            "import from, renamed": f"from {package} import {WAYS[1]} as full",
+            "attribute": f"import {package} as plan\nplan.{WAYS[0]}(1)",
+            "getattr": f"import {package} as plan\ngetattr(plan, '{WAYS[0]}')(1)",
+        }.items():
+            for where in ("devcontrol/src/kaliv_dev_control/new.py", "devcontrol/src/kaliv_dev_control/deep/er/new.py",
+                          "devcontrol/src/kaliv_dev_control/__init__.py", "worker/app/new.py", "scripts/new.py"):
+                self.assertNotEqual(faults({**self.sources, where: use}), [], (label, where))
 
 
 if __name__ == "__main__":
