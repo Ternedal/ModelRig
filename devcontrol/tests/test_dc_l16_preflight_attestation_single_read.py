@@ -265,6 +265,14 @@ class SingleRead(unittest.TestCase):
             ask(now_provider=lambda: "2026-09-14T08:22:30Z")
         with self.assertRaises(impl.PilotRuntimePreflightAttestationError):
             ask(signature=replace(signature, signature_hex="0" * 128))
+        # The same claim, read again after it was accepted, with its key revoked since.
+        (key_id, key), = verifier._trusted_keys.items()
+        revoked = type(verifier)(
+            {key_id: replace(key, revoked_at_utc="2026-09-14T08:23:30Z")}, minimum_keyring_epoch=1
+        )
+        with self.assertRaises(impl.PilotRuntimePreflightAttestationError) as refused:
+            ask(attestation=Attestation.from_mapping(self.document), verifier=revoked)
+        self.assertIn("revoked", str(refused.exception) + str(refused.exception.__cause__))
 
 
 if __name__ == "__main__":
