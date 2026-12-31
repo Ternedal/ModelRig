@@ -406,22 +406,36 @@ def main():
             for ident, number in ((kept, "101"), (dropped, "102")):
                 assert rig.ask("PUT", f"{path}/{ident}", {"title": "Test"}, tablet)[0] == 201 and write(ident, number, "før backuppen") == 201
             rig.begin_reading()
-            code, told = rig.back_up()
-            check(code == 0 and "verified" in told, "a backup is made while it runs", told)
-            for cat in known("Kornblomst") or rig.memories(tablet)[:1]:
-                forgotten = cat["value"]
-                assert rig.ask("POST", FORGET, {"id": cat["id"], "version": cat["version"]}, tablet)[0] == 200
+            memories = rig.memories_on_the_rig()
+            check(sorted(value for _, _, value in memories) == sorted(m["value"] for m in rig.memories(tablet)) and memories, "the prompt can show what the rig remembers", memories)
+            result, told = rig.back_up()
+            [name] = rig.backups
+            check(result == "hel" and "verified" in told and name in told and rig.backups[name] in told, "a backup is made while it runs, and it is said which", (result, told))
+            cat = next(m for m in rig.memories(tablet))
+            assert rig.ask("POST", FORGET, {"id": cat["id"], "version": cat["version"]}, tablet)[0] == 200
+            check(cat["id"] not in [ident for ident, *_ in rig.memories_on_the_rig()], "one that is forgotten is not on the rig")
             assert rig.ask("DELETE", f"{path}/{dropped}", token=tablet)[0] == 200 and write(kept, "103", "efter backuppen") == 201
-            code, told = rig.restore()
-            check(code == 0 and "stay so" in told and "kept as they are" in told, "it is put back, and says what is deleted since and what is newer here", (code, told))
+            whole = [one for one in rig.on_the_rig() if one[0] == kept]
+            came, both = [], list(rig.processes)
+            rig.restore("kaliv-backup-another.tar.gz", lambda *what: came.append(what))
+            check(came.pop()[0] == "afvist" and rig.processes == both, "one that the trial has not made is refused, and nothing is stopped")
+            rig.restore(name, lambda *what: came.append(what))
+            [(result, told)] = came
+            check(result == "hel" and name in told and "stay so" in told and "kept as they are" in told, "it is put back, and says what is deleted since and what is newer here", (result, told))
             check(rig.ask("GET", f"{path}/{dropped}", token=tablet)[0] == 410, "the conversation that was deleted stays deleted")
-            body = rig.ask("GET", f"{path}/{kept}/messages", token=tablet)[1]
-            check("før backuppen" in body and "efter backuppen" in body, "the other has what was said after the backup too", body)
-            check(any(m["value"] == forgotten for m in rig.memories(tablet)) and "NOTE" in told, "a memory that was forgotten after the backup is back, and a note says that it can be", told)
-            check(dropped not in (seen := {ident: messages for ident, _, _, messages in rig.on_the_rig()}) and seen[kept][-1][1] == "efter backuppen", "the prompt shows the same", seen)
+            seen = rig.on_the_rig()
+            check([one for one in seen if one[0] == kept] == whole and [text for _, text in whole[0][3]] == ["før backuppen", "efter backuppen"] and dropped not in [one[0] for one in seen],
+                  "the other is just as it was before the restore, with what was said after the backup", seen)
+            check(rig.memories_on_the_rig() == memories and "NOTE" in told, "the memory that was forgotten is back, the same one, and a note says that it can be", rig.memories_on_the_rig())
+            both = list(rig.processes)
+            archive = Path(folder) / "backups" / name
+            archive.write_bytes(archive.read_bytes() + b"x")
+            came.clear()
+            rig.restore(name, lambda *what: came.append(what))
+            check(came[0][0] == "afvist" and "ikke den fil" in came[0][1] and rig.processes == both, "a file that is changed since is refused, and nothing is stopped", came)
             rig.env["KALIV_TOOLS_DIR"] = str(real)
-            code, told = rig.back_up()
-            check(code != 0 and "uden for" in told and str(real) in told, "and with one folder that is not the trial's, nothing is done", (code, told))
+            result, told = rig.back_up()
+            check(result == "afvist" and "uden for" in told and str(real) in told and len(rig.backups) == 1, "and with one folder that is not the trial's, nothing is done", (result, told))
 
         print("the switches are off, as they are by default")
         with Rig(folder, ollama, memory=False) as rig:

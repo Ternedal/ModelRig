@@ -180,6 +180,7 @@ class Trial:
             raise Refused(f"Prøven må ikke bruge port {self.port} og {self.worker_port}.")
         self.admin, self.lost, self._table = {"X-Admin-Key": admin_key}, None, windows_table(source)
         self._reader = None, None  # id and token of the script's own device
+        self.backups = {}  # those that this trial has made: name and sha256
         self._uses = [Path(path).resolve() for path in (folder, source, backend)]
         # All that were started and not yet seen to end, and those of them that have been found alone on their port.
         self.processes, self._approved = [], []
@@ -384,29 +385,49 @@ class Trial:
         return self.ask("PUT" if give else "DELETE", f"/api/v1/admin/devices/{device}/grants/{what}", headers=self.admin)[0]
 
     def _backup_tool(self, *args):
-        """The rig's own tool, on the trial's files. It refuses before it does anything if one of them is not the trial's."""
+        """The rig's own tool, on the trial's files and no others: personal_memory_trial_backup.py. What came of it, and its own words."""
         self.commands()
         python, env = self._python
+        unknown = {"result": UNKNOWN}
         try:
-            done = subprocess.run([*python, "-c", ON_OUR_FILES, str(self.folder), *args], cwd=self.folder, env=env,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+            done = subprocess.run([*python, str(Path(__file__).resolve().with_name("personal_memory_trial_backup.py")), str(self.folder), *args], cwd=self.folder,
+                                  env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
         except subprocess.TimeoutExpired:
-            return 1, "Ikke færdig efter ti minutter, og stoppet. Hvor langt den nåede, vides ikke."
-        return done.returncode, done.stdout.decode("utf-8", "replace")
+            return unknown, "Ikke færdig efter ti minutter, og stoppet. Hvor langt den nåede, vides ikke."
+        except OSError as why:
+            return unknown, f"Værktøjet kunne ikke køres: {why}"
+        told, mark, last = done.stdout.decode("utf-8", "replace").rpartition("\x1eresult ")
+        try:
+            came = json.loads(last) if mark and done.returncode == 0 else None
+        except ValueError:
+            came = None
+        if not isinstance(came, dict) or came.get("result") not in RESULTS:
+            return unknown, (told or last) + f"\nVærktøjet sagde ikke, hvordan det gik ({done.returncode})."
+        return came, told
 
     def back_up(self):
         """While both run, as the scheduled one does."""
-        return self._backup_tool("create", "--out", str(self.folder / "backups"))
+        came, told = self._backup_tool("create")
+        if came["result"] in (WHOLE, PARTLY):
+            self.backups[came["archive"]] = came["sha256"]
+            told += f"\nBackup: {came['archive']}\nsha256: {came['sha256']}"
+        return came["result"], told
 
-    def restore(self):
-        """The newest backup, over what is there. Both are stopped for it, and started again whatever came of it."""
-        made = sorted((self.folder / "backups").glob("kaliv-backup-*.tar.gz"), key=lambda path: path.stat().st_mtime_ns)
-        if not made:
-            return 1, "Der er ingen backup endnu. Skriv: backup"
+    def restore(self, name, say):
+        """That backup, and only one that this trial has made, over what is there. Whether it can be is seen before
+        anything is stopped. What came of it is said before both are started again, which can go wrong too."""
+        if name not in self.backups:
+            say(REFUSED, "\n".join(["Skriv gendan og så navnet. Prøvens egne backups:", *(self.backups or ["(ingen endnu)"])]))
+            return
+        archive = str(self.folder / "backups" / name), self.backups[name]
+        came, told = self._backup_tool("look", *archive)
+        if came["result"] != WHOLE:
+            say(came["result"], told + "\nIntet er stoppet, og intet er lagt tilbage.")
+            return
         self.stop()
         try:
-            code, told = self._backup_tool("restore", str(made[-1]), "--force")
-            return code, f"Fra {made[-1].name}\n{told}"
+            came, told = self._backup_tool("restore", *archive)
+            say(came["result"], f"Fra {name}\nsha256: {archive[1]}\n{told}")
         finally:
             self.start()
 
@@ -438,9 +459,34 @@ class Trial:
         if not said["device_id"] or not said["token"]:
             raise Refused("Riggen svarede ikke, hvem scriptet er.")
         self._reader = said["device_id"], said["token"]
-        given = _with(self._told("PUT", f"/api/v1/admin/devices/{self._reader[0]}/grants/conversations", headers=self.admin), device_id=str, grant=str, enabled=bool)
-        if (given["device_id"], given["grant"], given["enabled"]) != (self._reader[0], ACCESS["samtaler"][1], True):
-            raise Refused("Riggen bekræftede ikke scriptets egen adgang.")
+        for grant, written in ACCESS.values():
+            given = _with(self._told("PUT", f"/api/v1/admin/devices/{self._reader[0]}/grants/{grant}", headers=self.admin), device_id=str, grant=str, enabled=bool)
+            if (given["device_id"], given["grant"], given["enabled"]) != (self._reader[0], written, True):
+                raise Refused("Riggen bekræftede ikke scriptets egen adgang.")
+
+    def _all_memories(self):
+        found, cursor, seen = [], "", set()
+        while True:
+            page = _with(self._told("POST", "/api/v1/memories/list", {"cursor": cursor}, self._reader[1]), memories=list, next_cursor=str)
+            found += [_with(one, id=str, version=str, value=str) for one in page["memories"]]
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+            if cursor in seen or not page["memories"]:
+                raise Refused("Riggens liste over minder kommer ikke til en ende.")
+            seen.add(cursor)
+        if not all(one["id"] and one["version"] for one in found) or len({one["id"] for one in found}) != len(found):
+            raise Refused("Riggens liste over minder hænger ikke sammen.")
+        return found
+
+    def memories_on_the_rig(self):
+        """Id, version and value of every memory, as [on_the_rig]: read to the end twice, and the same both times."""
+        found = self._all_memories()
+        for _ in range(3):
+            before, found = found, self._all_memories()
+            if _same(before, found):
+                return [(one["id"], one["version"], one["value"]) for one in found]
+        raise Refused("Minderne ændrer sig, mens der spørges. Vent lidt, og skriv: minder")
 
     def _listed(self):
         page = _with(self._told("GET", "/api/v1/conversations?limit=500", token=self._reader[1]), schema=str, conversations=list, has_more=bool, next_cursor=str)
@@ -645,22 +691,11 @@ def check_model(model, ollama=OLLAMA):
 ACCESS = {"samtaler": ("conversations", "conversations"), "hukommelse": ("personal-memory", "personal_memory")}
 ROLES = {"user": "spurgt", "assistant": "svaret"}  # all that a conversation can have
 SCHEMA = "kaliv-conversation/v1"
+WHOLE, PARTLY, REFUSED, UNKNOWN = "hel", "delvis", "afvist", "ukendt"
+RESULTS = {  # of a backup and of a restore; there is one that is good
+    WHOLE: "Gjort, og det er hele backuppen.", PARTLY: "IKKE BESTÅET: kun en del. Læs linjerne ovenfor.",
+    REFUSED: "IKKE BESTÅET: afvist. Læs linjerne ovenfor.", UNKNOWN: "IKKE BESTÅET: det vides ikke, hvad der er gjort."}
 CONVERSATION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-
-ON_OUR_FILES = """
-import os, sys
-from app import backup
-ours, outside = os.path.realpath(sys.argv[1]), []
-for path in [item.path for item in backup.items()] + [backup._folders_file(), backup._alone_file()]:
-    try:
-        inside = os.path.commonpath([ours, os.path.realpath(path)]) == ours
-    except ValueError:  # another drive
-        inside = False
-    outside += [] if inside else [path]
-if outside:
-    sys.exit(f"Ikke gjort: {', '.join(outside)} ligger uden for proevens mappe.")
-sys.exit(backup.main(sys.argv[2:]))
-"""
 
 HELP = """
   par                         ny parringskode (én til hver enhed)
@@ -670,10 +705,11 @@ HELP = """
   fratag samtaler <navn>      tag den ene adgang tilbage; den anden bliver
   fratag hukommelse <navn>    (hele navnet; hedder flere det samme, så brug id'et, som enheder viser)
   samtaler                    de samtaler, riggen selv har nu, spurgt uden om appene (scriptet har sin egen enhed til det)
+  minder                      de minder, riggen selv har nu, spurgt på samme måde
   samtaler <id>               den ene af dem, med alle beskeder i fuld længde
   genstart                    stop og start backend og worker
   backup                      tag en backup af prøvens egne data, mens det hele kører
-  gendan                      stop, læg den nyeste backup tilbage, og start igen
+  gendan <navn>               stop, læg den backup tilbage, og start igen (navnet står, hvor den blev lavet)
   husket                      hvad der kom ud af de seneste beskeder (ikke hvad der stod i dem)
   stop                        stop det hele og ryd op
 """
@@ -726,9 +762,21 @@ def at_the_rig(trial, say=print, read=input):
             trial.start()
             say("  Startet igen.")
         elif word in ("backup", "gendan"):
-            code, told = trial.back_up() if word == "backup" else trial.restore()
-            say("\n".join("  " + line for line in told.splitlines()))
-            say("  Gjort." if code == 0 else f"  Ikke gjort, eller ikke det hele ({code}). Læs linjerne ovenfor.")
+            def came(result, told):
+                say("\n".join("  " + line for line in [*told.splitlines(), RESULTS[result]]))
+            if word == "backup":
+                came(*trial.back_up())
+            else:
+                trial.restore(name.strip(), came)
+        elif word == "minder":
+            try:
+                there = trial.memories_on_the_rig()
+            except Refused as why:
+                if trial.lost:
+                    raise
+                say(f"  Ikke set: {why}")
+                continue
+            say("\n".join([*(f"  {value} (id {ident}, version {version})" for ident, version, value in there), f"  I alt {len(there)}." if there else "  Riggen har ingen minder."]))
         elif word == "husket":
             say("\n".join("  " + line for line in trial.written().splitlines() if "audit=personal_memory_turn" in line) or "  Intet endnu.")
         elif word:

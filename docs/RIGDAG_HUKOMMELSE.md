@@ -25,7 +25,7 @@ python -I scripts\personal_memory_trial.py --sha <hele SHA> --model <en model fr
 `-I` skal med: ellers kan en fil i mappen, som Git ikke nævner, køre før kontrollen. Scriptet nægter uden.
 
 Scriptet tager koden ud af selve committen, bygger backenden, starter begge processer og giver en prompt: `par`, `enheder`, `adgang samtaler <navn>`,
-`adgang hukommelse <navn>`, `fratag samtaler <navn>`, `fratag hukommelse <navn>`, `samtaler`, `genstart`, `backup`, `gendan`, `husket` og `stop`. Det
+`adgang hukommelse <navn>`, `fratag samtaler <navn>`, `fratag hukommelse <navn>`, `samtaler`, `genstart`, `backup`, `gendan <navn>`, `minder`, `husket` og `stop`. Det
 
 - lægger **alt** i en ny, tom mappe og tager ingen `KALIV_*`- eller `MODELRIG_*`-indstillinger med fra vinduet;
 - bruger **port 8180** og en ledig port til workeren, aldrig 8080, 8099 eller Ollamas 11434. Bruger din rig andre
@@ -149,18 +149,27 @@ Uden en tredje enhed er trin 5, 6 og 7 IKKE PRØVET.
 Trin 4 er beviset for riggen; trin 3 og 5 viser kun, hvad appene gør.
 
 **Backup og gendannelse** (kun prøvens egne data; giv først begge enheder begge slags adgang igen). `backup` og
-`gendan` bruger riggens eget værktøj, [scripts/BACKUP.md](../scripts/BACKUP.md), på prøvens mappe. Ligger en af filerne
-uden for den, gør de ingenting og siger hvilken. Værktøjets egne linjer er på engelsk.
+`gendan <navn>` bruger riggens eget værktøj, [scripts/BACKUP.md](../scripts/BACKUP.md), på prøvens mappe. Før det går i
+gang, ses alle dets filer og mapper efter: et link, en fil med flere navne eller en plads uden for mappen, og intet bliver
+gjort. Mens det arbejder, spørges der igen ved hver fil. Værktøjets egne linjer er på engelsk.
+
+Der er fire udfald, og kun **"Gjort, og det er hele backuppen."** er bestået. Delvis, afvist og ukendt står som IKKE
+BESTÅET. Går starten bagefter galt, står det for sig, efter gendannelsens udfald. `minder` viser, hvad **riggen** husker, med
+id og version, spurgt med scriptets egen enhed ligesom `samtaler`.
 
 | # | Hvor | Gør | Bestået, når |
 |---|---|---|---|
 | 1 | Telefon, så rig | Ny samtale: Skriv ordet Bliver. Så `samtaler`. Ny samtale: Skriv ordet Slettes. Så `samtaler` igen | Hver gang ét nyt id. Notér det første som **Bliver** og det andet som **Slettes** |
-| 2 | Telefon | Ny samtale: Husk, at min testbåd hedder Anemone | Mindet står i Hukommelse på pc'en inden for et minut |
-| 3 | Rig | `samtaler`, og notér alle id'er; så `backup` | "Gjort." |
-| 4 | Telefon | Slet samtalen Slettes. Skriv i Bliver: Skriv ordet Efter. Glem mindet om båden | `samtaler` viser ikke Slettes' id, og Bliver har to beskeder mere, Efter og svaret. Mindet er væk på pc'en |
-| 5 | Rig | Skriv `gendan` | "Gjort."; linjerne siger, at én samtale er slettet siden, og at minder kan være kommet tilbage |
-| 6 | Rig | `samtaler`, og `samtaler <Blivers id>` | Præcis id'erne fra trin 3 undtagen Slettes'. Bliver har alle fire beskeder, også Efter |
-| 7 | Pc | Åbn Hukommelse, og hent listen igen | Mindet om båden er **kommet tilbage**. Det er kendt: en backup fra før Glem har det endnu. Glem det igen |
+| 2 | Rig, telefon, rig | `minder`. Ny samtale på telefonen: Husk, at min testbåd hedder Anemone. `minder` igen | Præcis ét nyt minde, om Anemone. Notér id og version |
+| 3 | Rig | `samtaler`, og notér alle id'er; så `backup` | "Gjort, og det er hele backuppen." Notér **navn og sha256** |
+| 4 | Telefon | Slet samtalen Slettes. Skriv i Bliver: Skriv ordet Efter. Glem mindet om båden | Pc'en viser det samme efter Hent igen |
+| 5 | Rig | `samtaler`, `samtaler <Blivers id>` og `minder` | Slettes' id er der ikke. Bliver har fire beskeder; **behold hele udskriften**. Bådens id er der ikke |
+| 6 | Rig | `gendan <navnet fra trin 3>` | "Gjort, og det er hele backuppen.", med samme navn og sha256 som i trin 3. Linjerne siger, at én samtale er slettet siden, og at minder kan være kommet tilbage. Der står ikke REPLACED eller DELETED HERE |
+| 7 | Rig | `samtaler`, og `samtaler <Blivers id>` | Præcis id'erne fra trin 3 undtagen Slettes'. Bliver er **ord for ord som i trin 5**, med samme revision |
+| 8 | Rig | `minder` | Bådens minde er **kommet tilbage**, med samme id, version og tekst som i trin 2. Det er kendt: en backup fra før Glem har det endnu |
+| 9 | Telefon og pc | Hent listen i Hukommelse igen på begge; glem mindet om båden | Først viser begge det; så er det væk på begge og i `minder` |
+
+Trin 7 og 8 er beviset for riggen; trin 9 viser, hvad appene gør.
 
 Backups med samtaler eller minder slettes efter 30 dage. Det kan ikke ses her; det er prøvet i CI med ændrede datoer.
 
