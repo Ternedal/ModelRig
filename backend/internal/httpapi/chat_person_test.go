@@ -194,6 +194,32 @@ func TestThePersonAndMemoryKeepOutOfEachOthersWay(t *testing.T) {
 	check(t, revoked, false)
 }
 
+// Unified's finding on #2801.
+func TestWhatIsForgottenWhileThePersonIsAskedForDoesNotComeBack(t *testing.T) {
+	t.Setenv(personalMemoryAPIFlag, "1")
+	rig := newMemory4AccessRig(t, store.PersonalMemoryGrant)
+	front := newMemory4Front(t, rig)
+	asked := 0
+	person := freja(t)
+	choose(t, func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		if status, body := front.post(t, "/api/v1/memories/forget", `{"id":"m1","version":"1.0"}`); status != http.StatusOK {
+			t.Errorf("forget: %d %s", status, body)
+		}
+		person(w, r)
+	})
+	front.chat(t)
+	if _, writes := rig.counted(); asked != 1 || writes != 0 {
+		t.Fatalf("asked %d, stored %d after the memory was forgotten", asked, writes)
+	}
+	// The next turn began after it, and is remembered as usual.
+	choose(t, person)
+	front.chat(t)
+	if _, writes := rig.counted(); writes != 1 {
+		t.Fatalf("the next turn stored %d", writes)
+	}
+}
+
 func TestThePersonIsAskedForBeforeAnyMemory(t *testing.T) {
 	var rig *memory4AccessRig
 	answer := freja(t)

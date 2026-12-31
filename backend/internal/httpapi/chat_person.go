@@ -43,7 +43,11 @@ type chatPerson struct {
 // the one without both carry the person, and nothing waits after the last check of
 // the right to memory. If the worker does not answer, the app's own text stands: a
 // chat is not stopped for it, but the answer says so in a header.
+//
+// The turn begins here for memory too: a memory that is forgotten while the worker is
+// asked was forgotten during the turn, and the turn may not store it again.
 func (s *server) chatTurnAsPerson(w http.ResponseWriter, r *http.Request) {
+	r = memory4TurnBegins(r)
 	s.putPersonInChat(w, r)
 	s.consciousnessChatTurn(w, r)
 }

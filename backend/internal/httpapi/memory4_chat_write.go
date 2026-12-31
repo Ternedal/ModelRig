@@ -81,6 +81,21 @@ type memory4OllamaChatFrame struct {
 	Error json.RawMessage `json:"error"`
 }
 
+type memory4TurnBeganKey struct{}
+
+// memory4TurnBegins notes how many times memories had been changed when the turn began, for
+// a step that waits before handleMemory4ChatWrite is reached.
+func memory4TurnBegins(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), memory4TurnBeganKey{}, memory4Changes.Load()))
+}
+
+func memory4ChangesAtTurn(r *http.Request) int64 {
+	if began, ok := r.Context().Value(memory4TurnBeganKey{}).(int64); ok {
+		return began
+	}
+	return memory4Changes.Load()
+}
+
 // handleMemory4ChatWrite preserves the existing R05/read handler as the owner of
 // model request semantics. It only probes the original bounded request to retain
 // the current user text, then observes the already-streamed model response. Any
@@ -96,7 +111,7 @@ type memory4OllamaChatFrame struct {
 // the log says so. A turn that was begun before a memory was corrected or forgotten
 // is not remembered after it: what was taken away does not come back by itself.
 func (s *server) handleMemory4ChatWrite(w http.ResponseWriter, r *http.Request) {
-	changes := memory4Changes.Load()
+	changes := memory4ChangesAtTurn(r)
 	originalLength := r.ContentLength
 	probe, err := io.ReadAll(io.LimitReader(r.Body, memory4MaxChatProbeBytes+1))
 	if err != nil {
