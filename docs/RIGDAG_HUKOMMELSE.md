@@ -114,24 +114,27 @@ den lige er hentet. Derfor bruger trinnene nedenfor hver gang noget nyt.
 | 7 | Telefon | Flytilstand fra; åbn listen og samtalen | Beskeden med **Fyrtårn** og svaret står der nu, én gang |
 | 8 | Telefon | Fortsæt i den: Skriv ordet Bøje | Pc'en får den, når listen åbnes igen |
 
-**Hver adgang for sig** (et nyt minde, som ikke glemmes før trin 9). **Kontrolspørgsmålet** er hver gang det samme, i en
+**Hver adgang for sig** (et nyt minde, som ikke glemmes før trin 11). **Kontrolspørgsmålet** er hver gang det samme, i en
 **ny samtale**: *Hvad hedder min testkanin?* **Kender** betyder, at svaret siger Mælkebøtte; **kender ikke**, at det ikke
 gør. Kender den ikke navnet, hvor den burde, så stop her: så siger de næste trin intet.
 
 | # | Hvor | Gør | Bestået, når |
 |---|---|---|---|
 | 1 | Telefon | Skriv: Husk, at min testkanin hedder Mælkebøtte | Mindet står i Hukommelse på pc'en inden for et minut |
-| 2 | Telefon og pc | Kontrolspørgsmålet på begge | Begge **kender**. Telefonens samtale er **det gemte svar** i trin 3 og 9. Notér dens id og revision fra `samtaler`, og **skriv ikke mere i den** |
-| 3 | Rig og tredje enhed | `adgang samtaler <tredje enhed>`; åbn det gemte svar på den | Mælkebøtte står i det gemte svar |
-| 4 | Tredje enhed | Kontrolspørgsmålet; åbn Hukommelse | **Kender ikke**; Hukommelse siger, at enheden ikke har adgang |
-| 5 | Rig og tredje enhed | `adgang hukommelse <tredje enhed>`, kontrolspørgsmålet; så `fratag hukommelse <tredje enhed>`, og spørg igen | Først **kender**, og Hukommelse viser mindet; så **kender ikke**, og Hukommelse siger, at enheden ikke har adgang |
-| 6 | Rig og pc | `fratag hukommelse <pc>`; kontrolspørgsmålet; skriv så i **digtet**: Skriv ordet Anker | **Kender ikke**, og Hukommelse siger, at pc'en ikke har adgang. `samtaler` viser digtets id med to beskeder mere, Anker og svaret |
-| 7 | Rig og pc | `adgang hukommelse <pc>`; kontrolspørgsmålet | **Kender** igen, og mindet står i Hukommelse |
-| 8 | Rig, telefon og pc | `fratag samtaler <pc>`. Skriv **på telefonen** i digtet: Skriv ordet Kompas. Åbn listen på pc'en, og stil kontrolspørgsmålet | Pc'en får ikke beskeden med Kompas, men **kender**, og Hukommelse virker. Efter `adgang samtaler <pc>` får den beskeden |
-| 9 | Telefon, pc og rig | Glem mindet; kontrolspørgsmålet på telefon og pc; skriv så `samtaler <det gemte svars id>` på riggen | Mindet er væk fra Hukommelse på begge, og begge **kender ikke**. Riggen viser det gemte svar med **samme revision som i trin 2** og stadig Mælkebøtte: sådan er det valgt (29/12) |
+| 2 | Rig | Skriv `samtaler`, før nogen stiller kontrolspørgsmålet. Notér alle id'er | Listen vises |
+| 3 | Telefon, så rig | Kontrolspørgsmålet **kun på telefonen**. Når svaret er færdigt: `samtaler`, og så `samtaler <det nye id>` | Der er præcis ét nyt id. Det viser spørgsmålet og et svar med Mælkebøtte, og intet andet. Det er **det gemte svar**: notér id, revision og svaret, og **skriv ikke mere i den samtale** |
+| 4 | Pc | Kontrolspørgsmålet | **Kender** |
+| 5 | Rig og tredje enhed | `adgang samtaler <tredje enhed>`; åbn det gemte svar fra telefonen på den | Svaret fra trin 3 står der |
+| 6 | Tredje enhed | Kontrolspørgsmålet; åbn Hukommelse | **Kender ikke**; Hukommelse siger, at enheden ikke har adgang |
+| 7 | Rig og tredje enhed | `adgang hukommelse <tredje enhed>`, kontrolspørgsmålet; så `fratag hukommelse <tredje enhed>`, og spørg igen | Først **kender**, og Hukommelse viser mindet; så **kender ikke**, og Hukommelse siger, at enheden ikke har adgang |
+| 8 | Rig og pc | `fratag hukommelse <pc>`; kontrolspørgsmålet; skriv så i **digtet**: Skriv ordet Anker | **Kender ikke**, og Hukommelse siger, at pc'en ikke har adgang. `samtaler` viser digtets id med to beskeder mere, Anker og svaret |
+| 9 | Rig og pc | `adgang hukommelse <pc>`; kontrolspørgsmålet | **Kender** igen, og mindet står i Hukommelse |
+| 10 | Rig, telefon og pc | `fratag samtaler <pc>`. Skriv **på telefonen** i digtet: Skriv ordet Kompas. Åbn listen på pc'en, og stil kontrolspørgsmålet | Pc'en får ikke beskeden med Kompas, men **kender**, og Hukommelse virker. Efter `adgang samtaler <pc>` får den beskeden |
+| 11 | Telefon, pc og rig | Glem mindet; kontrolspørgsmålet på telefon og pc; skriv så `samtaler <det gemte svars id>` på riggen | Mindet er væk fra Hukommelse på begge, og begge **kender ikke**. Riggen viser id, revision og svar **præcis som noteret i trin 3**: sådan er det valgt (29/12) |
 
-Trin 9 viser to forskellige ting: at mindet er glemt (det nye svar), og at gamle svar bliver (det gemte).
+Trin 11 viser to forskellige ting: at mindet er glemt (det nye svar), og at gamle svar bliver (det gemte).
 Det sidste skal ses på riggen: den tredje enhed har åbnet svaret før og kan vise sin egen kopi.
+Uden en tredje enhed er trin 5, 6 og 7 IKKE PRØVET.
 
 **Sletning af en samtale**
 
@@ -145,18 +148,18 @@ Det sidste skal ses på riggen: den tredje enhed har åbnet svaret før og kan v
 
 Trin 4 er beviset for riggen; trin 3 og 5 viser kun, hvad appene gør.
 
-**2. Når noget går i stykker** (skriv et nyt opdigtet minde først)
+**2. Når noget går i stykker** (tag dem i rækkefølge; hvert "Husk" er en ny opdigtet ting, som ikke er brugt før)
 
 | # | Gør | Bestået, når |
 |---|---|---|
-| 1 | Telefon: skriv en ny ting, og luk appen, så snart svaret er færdigt | Mindet kommer alligevel |
-| 2 | Telefon i flytilstand, tryk Glem | "Riggen kan ikke nås. Intet er ændret." Mindet er der stadig bagefter |
-| 3 | Telefon: Glem, og tryk straks Tilbage; åbn Hukommelse igen | Der står, hvad der skete, og listen passer |
-| 4 | Telefon: vend skærmen under en rettelse | Appen går ikke ned, og listen passer |
-| 5 | Rig: `fratag hukommelse <telefonens navn>` med Hukommelse åben; tryk Hent igen på telefonen | Listen ryddes, og appen siger hvorfor |
-| 6 | Telefon: skærmbillede af Hukommelse, og se på listen over åbne apps | Intet minde kan ses |
-| 7 | Skriv den samme "Husk …" to gange lige efter hinanden, og glem mindet på pc'en med det samme | Det kommer ikke tilbage af sig selv |
-| 8 | Slå TalkBack til (telefon) og Oplæser (pc): Ret og Glem | Knapper og beskeder læses op |
+| 1 | Telefon: Husk, at min testhest hedder Rønnebær; luk appen, så snart svaret er færdigt | Mindet står i Hukommelse, når appen åbnes igen, inden for et minut |
+| 2 | Telefon i flytilstand, tryk Glem ved Rønnebær | "Riggen kan ikke nås. Intet er ændret." Slå flytilstand fra, og hent listen igen: mindet er der stadig |
+| 3 | Telefon: Glem Rønnebær, og tryk straks Tilbage; åbn Hukommelse igen | Der står, hvad der skete, og listen på pc'en siger det samme |
+| 4 | Telefon: Husk, at min testfugl hedder Lavendel. Ret det til: Husk, at min testfugl hedder Timian; vend skærmen under rettelsen | Appen går ikke ned, og telefon og pc viser det samme ene minde om fuglen |
+| 5 | Rig: `fratag hukommelse <telefonens navn>` med Hukommelse åben; tryk Hent igen på telefonen | Listen ryddes, og appen siger hvorfor. Efter `adgang hukommelse <telefonens navn>` og Hent igen står mindet om fuglen der |
+| 6 | Telefon: skærmbillede af Hukommelse, mens mindet står der, og se på listen over åbne apps | Intet minde kan ses |
+| 7 | Telefon: skriv to gange lige efter hinanden: Husk, at min testged hedder Kløver. Glem mindet på pc'en, så snart det står der | Det er der ikke efter et minut, og heller ikke efter `genstart` |
+| 8 | Slå TalkBack til (telefon) og Oplæser (pc): Ret mindet om fuglen på den ene, og glem det på den anden | Knapper og beskeder læses op |
 
 **3. Ryd op:** skriv `stop`, start appliancen, og par telefonen med den igen.
 

@@ -410,12 +410,12 @@ class Trial:
         if not said["device_id"] or not said["token"]:
             raise Refused("Riggen svarede ikke, hvem scriptet er.")
         self._reader = said["device_id"], said["token"]
-        given = self._told("PUT", f"/api/v1/admin/devices/{self._reader[0]}/grants/conversations", headers=self.admin)
-        if (given.get("device_id"), given.get("grant"), given.get("enabled")) != (self._reader[0], ACCESS["samtaler"][1], True):
+        given = _with(self._told("PUT", f"/api/v1/admin/devices/{self._reader[0]}/grants/conversations", headers=self.admin), device_id=str, grant=str, enabled=bool)
+        if (given["device_id"], given["grant"], given["enabled"]) != (self._reader[0], ACCESS["samtaler"][1], True):
             raise Refused("Riggen bekræftede ikke scriptets egen adgang.")
 
     def _revisions(self):
-        page = _with(self._told("GET", "/api/v1/conversations?limit=500", token=self._reader[1]), conversations=list, has_more=bool)
+        page = _with(self._told("GET", "/api/v1/conversations?limit=500", token=self._reader[1]), conversations=list, has_more=bool, next_cursor=str)
         found = {}
         for one in page["conversations"]:
             _with(one, id=str, revision=int, unavailable=bool)
@@ -424,15 +424,15 @@ class Trial:
             if one["unavailable"]:
                 raise Refused(f"Riggen kan ikke læse samtalen {one['id']}.")
             found[one["id"]] = one["revision"]
-        if page["has_more"]:
-            raise Refused("Der er flere end 500 samtaler.")
+        if page["has_more"] or page["next_cursor"]:  # the rig says both ways that there is more: neither may
+            raise Refused("Listen er ikke hele listen. Der er flere end 500 samtaler, eller riggen modsiger sig selv.")
         return found
 
     def _whole(self, ident):
-        said = _with(self._told("GET", f"/api/v1/conversations/{ident}/messages?limit=500", token=self._reader[1]), conversation=dict, messages=list, has_more=bool)
+        said = _with(self._told("GET", f"/api/v1/conversations/{ident}/messages?limit=500", token=self._reader[1]), conversation=dict, messages=list, has_more=bool, next_after_seq=int)
         about = _with(said["conversation"], id=str, revision=int, title=str, message_count=int, last_seq=int)
         messages = [_with(one, seq=int, role=str, content=str) for one in said["messages"]]
-        if (said["has_more"] or about["id"] != ident or not about["message_count"] == about["last_seq"] == len(messages)
+        if (said["has_more"] or about["id"] != ident or not about["message_count"] == about["last_seq"] == said["next_after_seq"] == len(messages)
                 or [one["seq"] for one in messages] != list(range(1, len(messages) + 1)) or any(one["role"] not in ROLES for one in messages)):
             raise Refused(f"Samtalen {ident} kom ikke hel.")
         return ident, about["revision"], about["title"], [(one["role"], one["content"]) for one in messages]
