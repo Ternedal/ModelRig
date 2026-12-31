@@ -10,8 +10,9 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
+from ._single_read import build_checked, plain_json_copy
 from ._improvement_pilot_execution_admission_attestation_impl import (
     PILOT_EXECUTION_ADMISSION_ATTESTATION_PROOF_AUTHORITY,
     PilotExecutionAdmissionAttestationProof,
@@ -76,6 +77,14 @@ def _require_satisfied_attestation(
         raise PilotExactTaskExecutionAdmissionRequirementsError(
             "ADR-DC-028 proof replay identity mismatch"
         )
+    return _require_inert_satisfied_attestation(value)
+
+
+def _require_inert_satisfied_attestation(value: Any) -> PilotExecutionAdmissionAttestationProof:
+    if type(value) is not PilotExecutionAdmissionAttestationProof:
+        raise PilotExactTaskExecutionAdmissionRequirementsError(
+            "exact ADR-DC-028 PilotExecutionAdmissionAttestationProof is required"
+        )
     if (
         value.authority != PILOT_EXECUTION_ADMISSION_ATTESTATION_PROOF_AUTHORITY
         or value.host_attestation_verified is not True
@@ -99,8 +108,11 @@ def _require_satisfied_attestation(
     return value
 
 
-def _proof_binding(proof: PilotExecutionAdmissionAttestationProof) -> dict[str, Any]:
-    exact = _require_satisfied_attestation(proof)
+def _proof_binding(
+    proof: PilotExecutionAdmissionAttestationProof,
+    require_nested: Callable[[Any], PilotExecutionAdmissionAttestationProof] = _require_satisfied_attestation,
+) -> dict[str, Any]:
+    exact = require_nested(proof)
     requirements = exact.attestation.packet.admission_requirements
     return {
         "admission_attestation_proof_sha256": exact.sha256,
@@ -179,11 +191,14 @@ class PilotExactTaskExecutionAdmissionRequirements:
     schema: str = PILOT_EXACT_TASK_EXECUTION_ADMISSION_REQUIREMENTS_SCHEMA
 
     def __post_init__(self) -> None:
+        self._check(_require_satisfied_attestation)
+
+    def _check(self, require_nested: Callable[[Any], PilotExecutionAdmissionAttestationProof]) -> None:
         if self.schema != PILOT_EXACT_TASK_EXECUTION_ADMISSION_REQUIREMENTS_SCHEMA:
             raise PilotExactTaskExecutionAdmissionRequirementsError(
                 "exact-task execution-admission requirements schema unsupported"
             )
-        proof = _require_satisfied_attestation(self.admission_attestation_proof)
+        proof = require_nested(self.admission_attestation_proof)
         for name in (
             "admission_attestation_proof_sha256",
             "admission_attestation_sha256",
@@ -205,7 +220,7 @@ class PilotExactTaskExecutionAdmissionRequirements:
             raise PilotExactTaskExecutionAdmissionRequirementsError(
                 "local_commits_allowed_by_human_scope must be boolean"
             )
-        expected = _proof_binding(proof)
+        expected = _proof_binding(proof, require_nested)
         mismatch = next(
             (name for name, item in expected.items() if getattr(self, name) != item),
             None,
@@ -288,6 +303,10 @@ class PilotExactTaskExecutionAdmissionRequirements:
             raise PilotExactTaskExecutionAdmissionRequirementsError(
                 "admission_attestation_proof must be an object"
             )
+        plain = plain_json_copy(data) if cls is PilotExactTaskExecutionAdmissionRequirements else None
+        if plain is not None:
+            data = plain
+            proof = data["admission_attestation_proof"]
         try:
             data["admission_attestation_proof"] = (
                 PilotExecutionAdmissionAttestationProof.from_mapping(proof)
@@ -296,7 +315,9 @@ class PilotExactTaskExecutionAdmissionRequirements:
             raise PilotExactTaskExecutionAdmissionRequirementsError(
                 "nested ADR-DC-028 proof is invalid"
             ) from exc
-        return cls(**data)
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_satisfied_attestation)
 
     def to_dict(self) -> dict[str, Any]:
         return {

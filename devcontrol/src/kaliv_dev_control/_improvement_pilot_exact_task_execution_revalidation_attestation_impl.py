@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
+from ._single_read import build_checked, plain_json_copy
 from .asymmetric_authority import (
     AsymmetricAuthorityError,
     DetachedEd25519AuthoritySignature,
@@ -236,6 +237,14 @@ def _require_packet(
         raise PilotExactTaskExecutionRevalidationAttestationError(
             "ADR-DC-031 packet replay identity mismatch"
         )
+    return _require_inert_packet(value)
+
+
+def _require_inert_packet(value: Any) -> PilotExactTaskExecutionRevalidationObservationPacket:
+    if type(value) is not PilotExactTaskExecutionRevalidationObservationPacket:
+        raise PilotExactTaskExecutionRevalidationAttestationError(
+            "exact ADR-DC-031 PilotExactTaskExecutionRevalidationObservationPacket is required"
+        )
     if (
         value.authority
         != PILOT_EXACT_TASK_EXECUTION_REVALIDATION_OBSERVATION_AUTHORITY
@@ -319,11 +328,14 @@ class PilotExactTaskExecutionRevalidationAttestation:
     schema: str = PILOT_EXACT_TASK_EXECUTION_REVALIDATION_ATTESTATION_SCHEMA
 
     def __post_init__(self) -> None:
+        self._check(_require_packet)
+
+    def _check(self, require_nested: Callable[[Any], PilotExactTaskExecutionRevalidationObservationPacket]) -> None:
         if self.schema != PILOT_EXACT_TASK_EXECUTION_REVALIDATION_ATTESTATION_SCHEMA:
             raise PilotExactTaskExecutionRevalidationAttestationError(
                 "exact-task revalidation attestation schema is unsupported"
             )
-        packet = _require_packet(self.packet)
+        packet = require_nested(self.packet)
         for name in (
             "packet_sha256",
             "execution_authorization_proof_sha256",
@@ -426,10 +438,16 @@ class PilotExactTaskExecutionRevalidationAttestation:
             raise PilotExactTaskExecutionRevalidationAttestationError(
                 "revalidation packet is invalid"
             )
+        plain = plain_json_copy(data) if cls is PilotExactTaskExecutionRevalidationAttestation else None
+        if plain is not None:
+            data = plain
+            packet = data["packet"]
         data["packet"] = (
             PilotExactTaskExecutionRevalidationObservationPacket.from_mapping(packet)
         )
-        return cls(**data)
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_packet)
 
     def to_dict(self) -> dict[str, Any]:
         return {
