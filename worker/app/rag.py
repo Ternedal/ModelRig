@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 
 from . import ollama_client as oc
+from . import person_runtime
 from .store import DocStore
 
 
@@ -12,6 +13,25 @@ CHUNKER_VERSION = "v1"
 
 class CorpusModelMismatch(RuntimeError):
     """The active embedding model cannot read this corpus."""
+
+
+# Last, so nothing in the text before it comes after it.
+ONLY_THE_CONTEXT = "Answer using ONLY the provided context. If the answer is not in the context, say you don't know."
+
+
+def answer_messages(question: str, matches: list[dict], system: str | None = None) -> list[dict]:
+    """What the model is asked, streamed or not (U4-P2a).
+
+    The person chosen on the rig answers, or else the app's own instructions, as in /tools/chat:
+    without either, what answered a question to the documents was the bare model, and in no
+    particular tone. The rule about the context stands after them."""
+    own = system.strip() if isinstance(system, str) else ""
+    who, _person = person_runtime.resolve_system_prompt(own or None)
+    context = "\n\n".join(f"[{m['source'] or m['id']}] {m['text']}" for m in matches)
+    return [
+        {"role": "system", "content": "\n\n".join(part for part in (who, ONLY_THE_CONTEXT) if part)},
+        {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"},
+    ]
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -178,6 +198,7 @@ async def query(
     model: str | None = None,
     source: str | None = None,
     min_score: float = 0.3,
+    system: str | None = None,
 ) -> dict:
     """Retrieve the top_k most relevant chunks, but only ones that clear
     min_score first -- without this, a query with no genuinely relevant
@@ -205,16 +226,7 @@ async def query(
     result: dict = {"matches": matches}
     if synthesize:
         if matches:
-            context = "\n\n".join(f"[{m['source'] or m['id']}] {m['text']}" for m in matches)
-            messages = [
-                {
-                    "role": "system",
-                    "content": "Answer using ONLY the provided context. "
-                               "If the answer is not in the context, say you don't know.",
-                },
-                {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {q}"},
-            ]
-            result["answer"] = await oc.chat(messages, model=model)
+            result["answer"] = await oc.chat(answer_messages(q, matches, system), model=model)
         else:
             # No chunk cleared min_score -> there is no grounded context to
             # answer from. Return an explicit, deterministic "don't know"

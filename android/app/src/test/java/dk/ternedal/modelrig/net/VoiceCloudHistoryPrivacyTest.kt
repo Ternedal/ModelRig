@@ -34,6 +34,7 @@ class VoiceCloudHistoryPrivacyTest {
                 cloudBaseUrl = "https://ollama.com",
                 cloudKey = "test-only-cloud-key",
                 history = previousTurns,
+                system = "PERSONA 4410",
                 onTranscript = {},
                 onChunk = { _, _, _, _ -> },
                 onDone = { _, _, _ -> finished = true },
@@ -44,6 +45,7 @@ class VoiceCloudHistoryPrivacyTest {
             assertFalse(body.has("history"))
             assertEquals("https://ollama.com", body.getString("llm_base_url"))
             assertFalse(body.toString().contains("blå elefant"))
+            assertFalse("the spoken words alone (U4)", body.has("system"))
         } finally {
             server.shutdown()
         }
@@ -58,6 +60,7 @@ class VoiceCloudHistoryPrivacyTest {
             ModelRigClient(server.url("/").toString()).voiceConverseStream(
                 audioB64 = "UklGRg==",
                 history = previousTurns,
+                system = "PERSONA 4410",
                 onTranscript = {},
                 onChunk = { _, _, _, _ -> },
                 onDone = { _, _, _ -> },
@@ -65,6 +68,7 @@ class VoiceCloudHistoryPrivacyTest {
             )
             val body = JSONObject(server.takeRequest().body.readUtf8())
             val history = body.getJSONArray("history")
+            assertEquals("the rig's model is told who it is (U4)", "PERSONA 4410", body.getString("system"))
             assertEquals(2, history.length())
             assertEquals("user", history.getJSONObject(0).getString("role"))
             assertEquals("Mit lokale testord er blå elefant", history.getJSONObject(0).getString("content"))

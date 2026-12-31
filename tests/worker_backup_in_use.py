@@ -575,7 +575,7 @@ for schema in (1, 2):
     (rig / "notes" / "loes.db-wal").write_bytes(log)
     old = backdated(backup.create(str(out)), schema)
     no_notes()
-    hurt = rewritten(old, lambda files, _about: files.update({"data/notes/loes.db-wal": files["data/notes/loes.db-wal"][:-1] + b"?"}), schema)
+    hurt = rewritten(old, lambda files, _about: files.update({"data/notes/loes.db-wal": files["data/notes/loes.db-wal"][:-1] + bytes([files["data/notes/loes.db-wal"][-1] ^ 1])}), schema)
     check(backup.verify(str(hurt))["problems"] == ["hash mismatch: notes/loes.db-wal"], f"schema {schema}: the fixture is hurt in one place", backup.verify(str(hurt))["problems"])
     goes(f"schema {schema}: a log that does not fit the list", hurt)
 

@@ -659,7 +659,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                 convRef = db.conversationRef(cid)
                                 DesktopRagTurn.run(
                                     RagClient(turnConfig.localUrl, turnConfig.deviceToken.ifBlank { null }),
-                                    text, turnConfig.localModel, srcFilter,
+                                    text, turnConfig.localModel, srcFilter, system = turnConfig.localSystem,
                                     stillWritable = { writableOrUnreadable { db.isRigDeleted(cid) } },
                                     onSources = onSources, onPhase = onPhase,
                                     conversations = rigConversations, localIsRig = localIsRig,
