@@ -8,37 +8,40 @@ came from, when, and from which attempt. Review 6562614488 showed five ways in
 which such a record can say more than was measured.
 
 This tool keeps no record. Every fact it uses is read at the moment of the
-decision, and a yes needs every one of them (review 6573711101):
+decision, and a yes needs every one of them (reviews 6573711101, 6574597588):
 
-* **The whole history.** Every run of every workflow that calls the chain
-  (``SOURCES``) is listed as far back as a run can still matter: the age a
-  green may have, plus the 30 days in which GitHub lets a run be started
-  again, plus a day. The listing is read page by page and must add up to the
-  count GitHub gives. A history that cannot be shown whole is a no.
-* **Which inputs.** The chain fingerprint of the commit being qualified is
-  compared with the fingerprint of the commit each run was made for, computed
-  here from that commit's tree. Nothing a run or a file says about its own
+* **Which commits.** Main's whole first-parent line is read from git objects
+  in the job's own clone, back to the first commit, and its tip must be
+  GitHub's main right now. Every commit on it whose chain fingerprint is the
+  asked one is found there. Nothing a run or a file says about its own
   fingerprint is believed.
-* **What ran.** For each attempt of each such run, GitHub's list of jobs and
-  steps says whether the nine chain jobs ran and how they ended.
+* **Which runs.** For each such commit GitHub lists every run it has, however
+  old the run, whenever it ran and whatever ref it names (a release build
+  names a tag): no span of time is assumed. A listing must add up to the
+  count GitHub gives, and each workflow's recent runs, listed the other way,
+  must be among them. A history that cannot be shown whole is a no. A run for
+  a commit that main never pointed at is not evidence, green or red.
+* **What ran.** For each attempt, GitHub's list of jobs and steps:
 
   - *green*: a finished first attempt of the qualification workflow on main,
-    all nine jobs green in it, the admission prefix and the admission chain
-    run in it (not taken from a cache), every shard's own step green;
-  - *red*: in any attempt of any source, finished or not, a shard red, or the
-    admission chain red behind a green prefix;
-  - *pending*: an attempt that has not finished and shows no red. It is not
-    evidence, and it is named in the answer;
+    all nine chain jobs green in it, the admission prefix and the admission
+    chain run in it (not taken from a cache), every shard's own step green;
+  - *red*: in any attempt of any source, finished or not: a shard job red, a
+    shard's own step red or broken off while it ran, or the admission chain
+    red or broken off behind a green prefix. What a step has shown counts at
+    once, whatever its job says later;
+  - *pending*: an attempt that has not finished and shows no red;
   - anything else is no evidence. A red prefix is product code, not the chain.
 
 * **Which is newest.** A green stands only when every red ended clearly
   before that green began. A red that ended later, or has not ended, decides
   (``red``). A red that overlaps the green, or two greens ending in the same
-  second, leave the order open (``unsettled``). Open is a no.
+  second, leave the order open (``unsettled``). An attempt for the same
+  inputs that has not finished is a no as well (``pending``; ADR Q19).
 * **Where and in what.** The green's commit must be on main, and each of its
   nine jobs must have reported, once, the environment of the runner that asks.
-* **Nothing moved meanwhile.** The history is listed again at the end. A run
-  that appeared, was started again or changed state while it was read is a no.
+* **Nothing moved meanwhile.** Main and every listing are read again at the
+  end. Anything that differs is a no.
 
 A started-again run can end a reuse (its red counts) but cannot begin one (only
 a first attempt is green). Nothing can be written that makes old evidence new.
@@ -54,7 +57,10 @@ Usage::
 answer, and so is every answer GitHub gave that could not be used. ``accept``
 is the only reader a workflow or the landing tool may use: it prints ``true``
 for a whole, fresh yes for exactly these inputs and this environment, and
-``false`` for everything else. Both exit 2 only when called wrongly. Read-only.
+``false`` for everything else. It checks the form and the age of an answer,
+not where the answer came from: the caller must hand it an answer that a
+trusted step of the same job has just made. Both exit 2 only when called
+wrongly. Read-only.
 """
 from __future__ import annotations
 
@@ -75,8 +81,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stage_b_chain as chain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = "kaliv-stage-b-chain-authority/v2"
-LOOK_BACK_SCHEMA = "kaliv-stage-b-chain-look-back/v1"
+SCHEMA = "kaliv-stage-b-chain-authority/v3"
+LOOK_BACK_SCHEMA = "kaliv-stage-b-chain-look-back/v2"
+MAIN_REF = "refs/remotes/origin/main"
 
 
 class Source(NamedTuple):
@@ -84,18 +91,18 @@ class Source(NamedTuple):
 
     workflow: str  # file name under .github/workflows
     caller: str  # GitHub names the chain's jobs "<caller> / <job>"
-    branch: str | None  # the listing's branch filter; None reads every ref
     green: bool  # may a green run of it stand in? A red one always counts.
+    branch: str | None  # the branch its runs on main name; None when they name something else (a release build names its tag)
 
 
 #: Every workflow that calls the chain. tests/workflow_stage_b_authority.py
 #: holds this list against the workflow files: a new caller fails there until
 #: it is named here.
 SOURCES: tuple[Source, ...] = (
-    Source("exact-head-qualification.yml", "stage-b-slices", "main", True),
-    Source("ci.yml", "test / stage-b-slices", "main", False),
-    Source("agent3-full-diagnostics.yml", "stage-b-slices", "main", False),
-    Source("build-and-release.yml", "server-tests / stage-b-slices", None, False),
+    Source("exact-head-qualification.yml", "stage-b-slices", True, "main"),
+    Source("ci.yml", "test / stage-b-slices", False, "main"),
+    Source("agent3-full-diagnostics.yml", "stage-b-slices", False, "main"),
+    Source("build-and-release.yml", "server-tests / stage-b-slices", False, None),
 )
 GREEN_EVENTS: tuple[str, ...] = ("push", "workflow_dispatch")
 PREFIX_STEP = "Run Stage-B admission prefix"
@@ -103,13 +110,22 @@ CHAIN_STEP = "Run Stage-B admission chain and publish canonical cache root"
 SHARD_STEP = "Run bounded Stage-B shard"
 ENVIRONMENT_NOTICE_TITLE = "stage-b-environment"
 ACTIONS_APP_ID = 15368
+#: The values GitHub documents. Anything else is an answer the tool does not know how to read.
+RUN_STATUSES = ("queued", "in_progress", "completed", "waiting", "requested", "pending")
+CONCLUSIONS = ("success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure")
+STEP_STATUSES = ("queued", "in_progress", "completed", "pending")
+STEP_CONCLUSIONS = ("success", "failure", "cancelled", "skipped", "neutral", "timed_out")
+#: How a chain job can end and still be one the rules below know.
+CHAIN_JOB_CONCLUSIONS = ("success", "failure", "timed_out", "cancelled", "skipped")
+#: A job that ended like this is red.
 RED = ("failure", "timed_out")
-#: GitHub lets a run be started again for 30 days after it was first made
-#: ("Re-running workflows and jobs"). A run older than the age a green may
-#: have plus this, plus a day for the attempt to end, cannot hold anything
-#: newer than a green that is still young enough.
-RERUN_DAYS = 30
-MARGIN_DAYS = 1
+#: A chain step that ended like this began the chain's work and did not end it well: red, or broken off while it ran.
+BROKEN = ("failure", "timed_out", "cancelled")
+RULES = ("none", "red", "unsettled", "pending", "age", "ref", "environment", "incomplete", "unreadable")
+#: ADR Q19, the owner's choice. True: an attempt for the same inputs that has
+#: not finished is a no. False: it is named in the answer, looked at once more
+#: at the end, and the finished green stands.
+OPEN_ATTEMPTS_BLOCK = True
 PAGE = 100
 #: "This endpoint will return up to 1,000 results for each search" when the
 #: listing is filtered. A count at the cap may be a count that was cut.
@@ -118,9 +134,14 @@ LIST_CAP = 1000
 MAX_API_CALLS = 400
 #: A red and a green closer than this are not told apart by their times.
 ORDER_MARGIN = timedelta(minutes=2)
-#: How old a yes may be when something is landed on it.
+#: How old a yes may be when something is landed on it. A caller can ask for less, never for more.
 LANDING_WINDOW = timedelta(minutes=10)
 MAX_AGE_DAYS = (1, 30)
+
+FIELDS = ("schema", "chain_fingerprint", "environment", "reuse", "rule", "newest", "source", "pending", "history", "read_at", "error")
+SOURCE_FIELDS = ("run_id", "run_attempt", "git_sha", "event", "workflow", "start", "end", "why", "environment")
+PENDING_FIELDS = ("run_id", "run_attempt", "workflow")
+HISTORY_FIELDS = ("main", "first_parent_commits", "same_input_commits", "runs", "attempts_read", "passed_over", "commits_fingerprinted", "api_calls", "max_age_days")
 
 Api = Callable[[str], Any]
 _OID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -173,6 +194,16 @@ def _maybe_text(value: object, what: str) -> str | None:
     return None if value is None else _text(value, what)
 
 
+def _one_of(value: object, known: Iterable[str], what: str) -> str:
+    if not isinstance(value, str) or value not in known:
+        raise AuthorityError(f"{what} is not a value this tool knows: {value!r}")
+    return value
+
+
+def _maybe_one_of(value: object, known: Iterable[str], what: str) -> str | None:
+    return None if value is None else _one_of(value, known, what)
+
+
 def _number(value: object, what: str, least: int = 1) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < least:
         raise AuthorityError(f"{what} is not a number from {least}: {value!r}")
@@ -198,6 +229,13 @@ def _maybe_time(value: object, what: str) -> datetime | None:
 
 def _stamp(moment: datetime | None) -> str | None:
     return None if moment is None else moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _exactly(value: object, fields: Iterable[str], what: str) -> dict:
+    fields = tuple(fields)
+    if not isinstance(value, dict) or sorted(value) != sorted(fields):
+        raise AuthorityError(f"{what} does not have exactly the fields {', '.join(fields)}")
+    return value
 
 
 def _pages(api: Api, base: str, key: str, what: str) -> list:
@@ -321,41 +359,129 @@ def fingerprint_of_commit(api: Api, repo: str, sha: str) -> str | None:
     return Inputs(api, repo).of(_oid(sha, "the commit"))
 
 
+# ------------------------------------------------------------------- main ---
+class Mainline:
+    """Main's first-parent line as this clone holds it: every commit main has pointed at, back to the first.
+
+    A run on main is a run for a commit main pointed at. Which of those
+    commits have the asked inputs is a question for git, not for a listing
+    with a span of time: a run can wait for months and still run (runs of this
+    repository have stood ``queued`` since 15/9 and 7/12/2026), and a run can
+    be started again long after it was made. So the line must be whole: it
+    ends at the repository's first commit and not at a place where a shallow
+    clone was cut, and no grafts file rewrites it.
+    """
+
+    def __init__(self, root: Path, ref: str) -> None:
+        os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+        self.root, self.ref = root, ref
+        code, out = chain.rf._git(root, "rev-list", "--first-parent", ref)
+        self.commits = out.split()
+        if code != 0 or not self.commits or not all(_OID.match(sha) for sha in self.commits):
+            raise Incomplete(f"this clone has no {ref}")
+        self.tip = self.commits[0]
+        self.on_line = frozenset(self.commits)
+        if self.commits[-1] in self._first_words("shallow"):  # the walk ends where git sees no parent: at the first commit, or where a shallow clone was cut
+            raise Incomplete(f"this clone holds main's history only back to {self.commits[-1]}, not to its first commit")
+        if self._first_words("info/grafts"):
+            raise Incomplete("this clone rewrites history with a grafts file")
+
+    def _first_words(self, name: str) -> set[str]:
+        code, where = chain.rf._git(self.root, "rev-parse", "--git-path", name)
+        if code != 0 or not where.strip():
+            raise AuthorityError(f"git does not say where its {name} file is")
+        path = Path(where.strip())
+        try:
+            return {line.split()[0] for line in (path if path.is_absolute() else self.root / path).read_text(encoding="utf-8").splitlines() if line.strip()}
+        except FileNotFoundError:
+            return set()
+        except (OSError, ValueError) as exc:
+            raise AuthorityError(f"the {name} file of this clone cannot be read: {exc}") from exc
+
+    def list_oid(self, sha: str) -> str | None:
+        """The object id of the input list in one commit, or None when the commit has none."""
+        code, out = chain.rf._git(self.root, "ls-tree", sha, "--", chain.INPUTS_FILE)
+        if code != 0:
+            raise Incomplete(f"this clone cannot show the tree of {sha}")
+        for record in out.splitlines():
+            meta, _, path = record.partition("\t")
+            if path == chain.INPUTS_FILE and len(meta.split()) == 3:
+                return meta.split()[2]
+        return None
+
+    def with_inputs(self, fingerprint: str, list_oid: str | None, inputs: Inputs) -> list[str]:
+        """Every commit on the line with this fingerprint. The list is itself an input, so only a commit with the same list can have it."""
+        return [sha for sha in self.commits if self.list_oid(sha) == list_oid and inputs.of(sha) == fingerprint]
+
+
+def github_main(api: Api, repo: str) -> str:
+    """The commit GitHub's main points at now."""
+    body = _object(api(f"repos/{repo}/git/ref/heads/main"), "main's ref")
+    target = _object(body.get("object"), "main's ref")
+    if body.get("ref") != "refs/heads/main" or target.get("type") != "commit":
+        raise AuthorityError("GitHub answered with another ref than main")
+    return _oid(target.get("sha"), "main's commit")
+
+
 # ---------------------------------------------------------------- history ---
-def _run(entry: object, source: Source) -> dict:
+def _run(entry: object) -> dict:
     entry = _object(entry, "a run")
     home = entry.get("head_repository")
-    if _text(entry.get("path"), "a run's workflow") != f".github/workflows/{source.workflow}":
-        raise AuthorityError(f"a run of {entry.get('path')!r} came in the listing of {source.workflow}")
+    path = _text(entry.get("path"), "a run's workflow")
     run = {
         "id": _number(entry.get("id"), "a run's id"),
         "run_attempt": _number(entry.get("run_attempt"), "a run's attempt"),
-        "status": _text(entry.get("status"), "a run's status"),
-        "conclusion": _maybe_text(entry.get("conclusion"), "a run's conclusion"),
+        "status": _one_of(entry.get("status"), RUN_STATUSES, "a run's status"),
+        "conclusion": _maybe_one_of(entry.get("conclusion"), CONCLUSIONS, "a run's conclusion"),
         "event": _text(entry.get("event"), "a run's event"),
         "head_branch": _maybe_text(entry.get("head_branch"), "a run's branch"),
         "head_sha": _oid(entry.get("head_sha"), "a run's commit"),
         "created_at": _time(entry.get("created_at"), "a run's creation"),
         "home": None if home is None else _text(_object(home, "a run's repository").get("full_name"), "a run's repository"),
-        "workflow": source.workflow,
+        "source": next((source for source in SOURCES if path == f".github/workflows/{source.workflow}"), None),
     }
+    if (run["status"] == "completed") != (run["conclusion"] is not None):
+        raise AuthorityError(f"run {run['id']} is {run['status']} with conclusion {run['conclusion']!r}")
     return run
 
 
-def list_history(api: Api, repo: str, since: datetime) -> dict[str, list[dict]]:
-    """Every run of every source created since then, whole, or an error."""
-    listed: dict[str, list[dict]] = {}
+def read_runs(api: Api, repo: str, line: Mainline, same: list[str], *, recent: datetime) -> dict[int, dict]:
+    """Every run of a source, in this repository, for a commit of main with these inputs. Whole, or an error."""
+    runs: dict[int, dict] = {}
+    seen: set[int] = set()
+    for sha in same:
+        for entry in _pages(api, f"repos/{repo}/actions/runs?head_sha={sha}", "workflow_runs", f"the runs of commit {sha}"):
+            run = _run(entry)
+            if run["head_sha"] != sha:
+                raise AuthorityError(f"a run of another commit came in the listing of {sha}")
+            if run["id"] in seen:
+                raise Incomplete(f"the runs of commit {sha} came with run {run['id']} twice")
+            seen.add(run["id"])
+            if run["source"] is not None and run["home"] == repo:
+                runs[run["id"]] = run
+    # A second way to the same runs: each source's recent runs, listed by workflow. A run that names main must be for
+    # a commit main pointed at, and every run for a commit with these inputs must be in that commit's listing above.
     for source in SOURCES:
-        base = f"repos/{repo}/actions/workflows/{source.workflow}/runs?created=%3E%3D{_stamp(since)}" + (f"&branch={source.branch}" if source.branch else "")
-        runs = [_run(entry, source) for entry in _pages(api, base, "workflow_runs", f"the runs of {source.workflow}")]
-        if len({run["id"] for run in runs}) != len(runs):
-            raise Incomplete(f"the runs of {source.workflow} came with one run twice")
-        listed[source.workflow] = runs
-    return listed
+        base = f"repos/{repo}/actions/workflows/{source.workflow}/runs?created=%3E%3D{_stamp(recent)}" + (f"&branch={source.branch}" if source.branch else "")
+        ids: set[int] = set()
+        for entry in _pages(api, base, "workflow_runs", f"the recent runs of {source.workflow}"):
+            run = _run(entry)
+            if run["source"] is not source:
+                raise AuthorityError(f"a run of another workflow came in the listing of {source.workflow}")
+            if run["id"] in ids:
+                raise Incomplete(f"the recent runs of {source.workflow} came with run {run['id']} twice")
+            ids.add(run["id"])
+            if run["home"] != repo:
+                continue
+            if source.branch and run["head_sha"] not in line.on_line:
+                raise Incomplete(f"run {run['id']} says {source.branch}, and its commit {run['head_sha']} is not on main's first-parent line in this clone")
+            if run["head_sha"] in same and run["id"] not in runs:
+                raise Incomplete(f"run {run['id']} is missing from the listing of its own commit {run['head_sha']}")
+    return runs
 
 
-def _marks(listed: Mapping[str, list[dict]]) -> dict[int, tuple]:
-    return {run["id"]: (run["run_attempt"], run["status"], run["conclusion"]) for runs in listed.values() for run in runs}
+def _marks(runs: Mapping[int, Mapping[str, Any]]) -> dict[int, tuple]:
+    return {run_id: (run["run_attempt"], run["status"], run["conclusion"]) for run_id, run in runs.items()}
 
 
 def _job(entry: object, run: Mapping[str, Any]) -> dict:
@@ -363,22 +489,27 @@ def _job(entry: object, run: Mapping[str, Any]) -> dict:
     if entry.get("run_id") != run["id"] or entry.get("head_sha") != run["head_sha"]:
         raise AuthorityError(f"a job of another run or commit came with run {run['id']}")
     steps = []
-    for step in _array(entry.get("steps") or [], "a job's steps"):
+    for step in _array(entry.get("steps"), "a job's steps"):
         step = _object(step, "a step")
-        steps.append({"name": _text(step.get("name"), "a step's name"), "conclusion": _maybe_text(step.get("conclusion"), "a step's conclusion"), "completed_at": _maybe_time(step.get("completed_at"), "a step's end")})
+        said = {"name": _text(step.get("name"), "a step's name"), "status": _one_of(step.get("status"), STEP_STATUSES, "a step's status"),
+                "conclusion": _maybe_one_of(step.get("conclusion"), STEP_CONCLUSIONS, "a step's conclusion"), "completed_at": _maybe_time(step.get("completed_at"), "a step's end")}
+        if (said["status"] == "completed") != (said["conclusion"] is not None):
+            raise AuthorityError(f"step {said['name']!r} is {said['status']} with conclusion {said['conclusion']!r}")
+        steps.append(said)
     job = {
         "id": _number(entry.get("id"), "a job's id"),
         "name": _text(entry.get("name"), "a job's name"),
         "run_attempt": _number(entry.get("run_attempt"), "a job's attempt"),
-        "status": _text(entry.get("status"), "a job's status"),
-        "conclusion": _maybe_text(entry.get("conclusion"), "a job's conclusion"),
+        "status": _one_of(entry.get("status"), RUN_STATUSES, "a job's status"),
+        "conclusion": _maybe_one_of(entry.get("conclusion"), CONCLUSIONS, "a job's conclusion"),
         "started_at": _maybe_time(entry.get("started_at"), "a job's start"),
         "completed_at": _maybe_time(entry.get("completed_at"), "a job's end"),
         "steps": steps,
     }
-    if (job["status"] == "completed") != (job["conclusion"] is not None and job["completed_at"] is not None):
-        raise AuthorityError(f"job {job['id']} is {job['status']} with conclusion {job['conclusion']!r}")
-    return job
+    done = job["status"] == "completed"
+    if done != (job["conclusion"] is not None) or done != (job["completed_at"] is not None):
+        raise AuthorityError(f"job {job['id']} is {job['status']} with conclusion {job['conclusion']!r} and end {entry.get('completed_at')!r}")
+    return job  # a job that has ended can still list a step as running: GitHub leaves it so when the job is cancelled under it
 
 
 def jobs_of(api: Api, repo: str, run: Mapping[str, Any], attempt: int) -> list[dict]:
@@ -401,7 +532,7 @@ def _as_of(jobs: list[dict], attempt: int, when: datetime) -> tuple[list[dict], 
         if job["completed_at"] is not None and job["completed_at"] <= when:
             then.append(job)
         elif job["started_at"] is not None and job["started_at"] <= when:
-            steps = [step if step["completed_at"] is not None and step["completed_at"] <= when else dict(step, conclusion=None, completed_at=None) for step in job["steps"]]
+            steps = [step if step["completed_at"] is not None and step["completed_at"] <= when else dict(step, status="in_progress", conclusion=None, completed_at=None) for step in job["steps"]]
             then.append(dict(job, status="in_progress", conclusion=None, completed_at=None, steps=steps))
     ended = begun and all(job["completed_at"] is not None and job["completed_at"] <= when for job in mine)
     return then, begun, ended
@@ -409,8 +540,35 @@ def _as_of(jobs: list[dict], attempt: int, when: datetime) -> tuple[list[dict], 
 
 # --------------------------------------------------------------- evidence ---
 def _step(job: Mapping[str, Any], name: str) -> str | None:
-    hits = [step["conclusion"] for step in job["steps"] if step["name"] == name]
-    return hits[0] if len(hits) == 1 else None
+    """How the job's one step of that name stands: its conclusion when it has ended, "running" when it has begun and not ended, None when it is not listed or has not begun."""
+    hits = [step for step in job["steps"] if step["name"] == name]
+    if len(hits) > 1:
+        raise AuthorityError(f"{job['name']} lists the step {name!r} {len(hits)} times")
+    if not hits or hits[0]["status"] not in ("completed", "in_progress"):
+        return None
+    return hits[0]["conclusion"] if hits[0]["status"] == "completed" else "running"
+
+
+def _broken(job: Mapping[str, Any], name: str) -> bool:
+    """Did the job's step of that name begin the chain's work and not end it well?
+
+    A step that ended red, timed out or cancelled did. So did a step that
+    still says it runs in a job that has ended: GitHub leaves a step so when
+    the job is cancelled under it (seen in run 52540083473, 29/12/2026).
+    """
+    how = _step(job, name)
+    return how in BROKEN or (how == "running" and job["status"] == "completed")
+
+
+def _known_chain_job(name: str, job: Mapping[str, Any]) -> None:
+    """A chain job in a state the rules know, or an error: an odd state is never read as "nothing happened"."""
+    if job["conclusion"] is not None and job["conclusion"] not in CHAIN_JOB_CONCLUSIONS:
+        raise AuthorityError(f"{job['name']} ended as {job['conclusion']}")
+    for step in (PREFIX_STEP, CHAIN_STEP) if name == "stage-b-admission" else (SHARD_STEP,):
+        if job["conclusion"] == "success" and _step(job, step) not in ("success", "skipped"):
+            raise AuthorityError(f"{job['name']} says success, and its step {step!r} is {_step(job, step)}")
+    if job["conclusion"] == "success" and (job["started_at"] is None or job["started_at"] > job["completed_at"]):
+        raise AuthorityError(f"{job['name']} says success, and has no usable start and end")
 
 
 def classify(jobs: Iterable[Mapping[str, Any]], attempt: int, *, caller: str, finished: bool) -> dict:
@@ -432,6 +590,7 @@ def classify(jobs: Iterable[Mapping[str, Any]], attempt: int, *, caller: str, fi
             continue  # carried over from an earlier attempt: it did not run in this one
         if name in ran:
             raise AuthorityError(f"{job['name']} is listed twice in attempt {attempt}")
+        _known_chain_job(name, job)
         ran[name] = job
     still = sorted(name for name, job in ran.items() if job["status"] != "completed")
     if finished and still:
@@ -440,11 +599,12 @@ def classify(jobs: Iterable[Mapping[str, Any]], attempt: int, *, caller: str, fi
     ended = [job["completed_at"] for job in ran.values() if job["completed_at"] is not None]
     admission = ran.get("stage-b-admission")
     prefix_step = _step(admission, PREFIX_STEP) if admission else None
-    red = sorted(name for name, job in ran.items() if name != "stage-b-admission" and job["conclusion"] in RED)
-    if admission is not None and prefix_step == "success" and _step(admission, CHAIN_STEP) in RED:
+    # What a step has shown counts at once: a job that is still clearing up, or that was cancelled after its step went red, does not take it back.
+    red = sorted(name for name, job in ran.items() if name != "stage-b-admission" and (job["conclusion"] in RED or _broken(job, SHARD_STEP)))
+    if admission is not None and prefix_step == "success" and _broken(admission, CHAIN_STEP):
         red.insert(0, "stage-b-admission")
     if red:
-        return {"state": "red", "why": f"{', '.join(red)} red", "start": min(began, default=None), "end": max(ended) if finished and ended else None}
+        return {"state": "red", "why": f"{', '.join(red)} red or broken off", "start": min(began, default=None), "end": max(ended) if finished and ended else None}
     if not finished:
         return {"state": "pending", "why": "the attempt has not finished"}
     missing = [name for name in chain.REQUIRED_CHAIN_JOBS if name not in ran]
@@ -460,38 +620,40 @@ def classify(jobs: Iterable[Mapping[str, Any]], attempt: int, *, caller: str, fi
         return {"state": "none", "why": f"{lazy[0]} did not run its shard step"}
     if attempt != 1:
         return {"state": "none", "why": "green, but not in the first attempt"}
-    if len(began) != len(ran) or min(began) > max(ended):
-        raise AuthorityError("a green chain job has no usable start and end")
     return {"state": "green", "why": "nine jobs green in the first attempt", "start": min(began), "end": max(ended), "job_ids": {name: ran[name]["id"] for name in chain.REQUIRED_CHAIN_JOBS}}
 
 
-def survey(api: Api, repo: str, fingerprint: str, listed: Mapping[str, list[dict]], inputs: Inputs, *, as_of: datetime | None = None) -> tuple[list[dict], list[dict], dict]:
-    """Every piece of chain evidence for these inputs, the attempts still open, and what was looked at."""
+def survey(api: Api, repo: str, runs: Mapping[int, Mapping[str, Any]], line: Mainline, *, as_of: datetime | None = None) -> tuple[list[dict], list[dict], dict]:
+    """Every piece of chain evidence in these runs, the attempts still open, and what was looked at."""
     evidence: list[dict] = []
     pending: list[dict] = []
-    looked = {"listed": {name: len(runs) for name, runs in listed.items()}, "ours": 0, "same_inputs": 0, "attempts_read": 0}
-    for source in SOURCES:
-        for run in listed[source.workflow]:
-            if run["home"] != repo or (as_of is not None and run["created_at"] > as_of):
-                continue  # another repository's run (a fork's branch can be called main), or not yet made
-            looked["ours"] += 1
-            if inputs.of(run["head_sha"]) != fingerprint:
-                continue
-            looked["same_inputs"] += 1
-            for attempt in range(1, run["run_attempt"] + 1):
-                jobs = jobs_of(api, repo, run, attempt)
-                finished = attempt < run["run_attempt"] or run["status"] == "completed"
-                if as_of is not None:
-                    jobs, begun, finished = _as_of(jobs, attempt, as_of)
-                    if not begun and attempt > 1:
-                        break
-                looked["attempts_read"] += 1
-                found = classify(jobs, attempt, caller=source.caller, finished=finished)
-                where = {"run_id": run["id"], "run_attempt": attempt, "workflow": source.workflow}
-                if found["state"] == "pending":
-                    pending.append(where)
-                elif found["state"] == "red" or (found["state"] == "green" and source.green and run["event"] in GREEN_EVENTS and run["head_branch"] == "main"):
-                    evidence.append({**found, **where, "git_sha": run["head_sha"], "event": run["event"], "caller": source.caller})
+    looked = {"attempts_read": 0, "passed_over": 0}
+    for run_id in sorted(runs):
+        run = runs[run_id]
+        source = run["source"]
+        if as_of is not None and run["created_at"] > as_of:
+            continue
+        may_stand = source.green and run["event"] in GREEN_EVENTS and run["head_branch"] == "main" and run["head_sha"] in line.on_line
+        plain = run["status"] == "completed" and run["conclusion"] == "success" and run["run_attempt"] == 1
+        if plain and not may_stand and as_of is None:
+            looked["passed_over"] += 1  # it cannot be green (it is not a run that may stand in) and it is not red (the run says success)
+            continue
+        for attempt in range(1, run["run_attempt"] + 1):
+            jobs = jobs_of(api, repo, run, attempt)
+            finished = attempt < run["run_attempt"] or run["status"] == "completed"
+            if as_of is not None:
+                jobs, begun, finished = _as_of(jobs, attempt, as_of)
+                if not begun and attempt > 1:
+                    break
+            looked["attempts_read"] += 1
+            found = classify(jobs, attempt, caller=source.caller, finished=finished)
+            where = {"run_id": run["id"], "run_attempt": attempt, "workflow": source.workflow}
+            if found["state"] == "red" and plain and as_of is None:
+                raise AuthorityError(f"run {run['id']} says success, and a chain job of it is red")
+            if found["state"] == "pending":
+                pending.append(where)
+            elif found["state"] == "red" or (found["state"] == "green" and may_stand):
+                evidence.append({**found, **where, "git_sha": run["head_sha"], "event": run["event"], "caller": source.caller})
     return evidence, pending, looked
 
 
@@ -519,11 +681,9 @@ def weigh(evidence: Iterable[Mapping[str, Any]], *, now: datetime, max_age_days:
 
 
 def on_main(api: Api, repo: str, sha: str) -> bool:
-    """Is the commit main's tip or behind it? A run that says "main" proves nothing about its commit."""
+    """Is the commit main's tip or behind it, as GitHub compares them? A run that says "main" proves nothing about its commit."""
     body = _object(api(f"repos/{repo}/compare/{sha}...main"), "the comparison with main")
-    status = _text(body.get("status"), "the comparison's status")
-    if status not in ("ahead", "behind", "identical", "diverged"):
-        raise AuthorityError(f"the comparison with main says {status!r}")
+    status = _one_of(body.get("status"), ("ahead", "behind", "identical", "diverged"), "the comparison's status")
     if _object(body.get("base_commit"), "the comparison's base").get("sha") != sha:
         raise AuthorityError("the comparison with main is of another commit")
     return status in ("ahead", "identical") and _object(body.get("merge_base_commit"), "the comparison's merge base").get("sha") == sha
@@ -549,7 +709,7 @@ def notices_of(api: Api, repo: str, job_id: int, *, run_id: int, git_sha: str, n
             note = _object(note, "a notice")
             if not isinstance(note.get("message"), str):
                 raise AuthorityError(f"a notice of {name} has no text")
-            notes.append({"title": _maybe_text(note.get("title") or None, "a notice's title"), "level": _text(note.get("annotation_level"), "a notice's level"), "message": note["message"]})
+            notes.append({"title": _maybe_text(note.get("title") or None, "a notice's title"), "level": _one_of(note.get("annotation_level"), ("notice", "warning", "failure"), "a notice's level"), "message": note["message"]})
     if len(notes) != count:
         raise Incomplete(f"the notices of {name}: {len(notes)} came, {count} counted")
     return notes
@@ -571,6 +731,76 @@ def environment_of(api: Api, repo: str, green: Mapping[str, Any]) -> tuple[str |
 
 
 # --------------------------------------------------------------- verdicts ---
+def check_verdict(said: object) -> dict:
+    """The one form a verdict has, yes or no. The maker checks its own answer with this, and so does ``accept``."""
+    said = _exactly(said, FIELDS, "the verdict")
+    rule = said["rule"]
+    if said["schema"] != SCHEMA:
+        raise AuthorityError("another schema")
+    if rule is not None and (not isinstance(rule, str) or rule not in RULES):
+        raise AuthorityError(f"a rule this schema does not have: {rule!r}")
+    if not isinstance(said["reuse"], bool) or said["reuse"] != (rule is None):
+        raise AuthorityError("reuse and rule do not say the same")
+    read_at = _time(said["read_at"], "the verdict's time")
+    if said["chain_fingerprint"] is not None and (not isinstance(said["chain_fingerprint"], str) or not _HEX64.match(said["chain_fingerprint"])):
+        raise AuthorityError("the verdict's fingerprint is not one")
+    workflows = [source.workflow for source in SOURCES]
+    for item in _array(said["pending"], "the verdict's open attempts"):
+        item = _exactly(item, PENDING_FIELDS, "an open attempt")
+        _number(item["run_id"], "an open attempt's run")
+        _number(item["run_attempt"], "an open attempt's number")
+        _one_of(item["workflow"], workflows, "an open attempt's workflow")
+    if rule in ("unreadable", "incomplete"):
+        if said["newest"] != "unknown" or said["source"] is not None or said["pending"] != [] or said["history"] is not None or not isinstance(said["error"], str) or not said["error"]:
+            raise AuthorityError("an answer that could not be read says more than that")
+        if said["environment"] is not None and not isinstance(said["environment"], str):
+            raise AuthorityError("the verdict's environment is not text")
+        return said
+    if said["error"] is not None or said["chain_fingerprint"] is None or not isinstance(said["environment"], str) or not chain._ENVIRONMENT.match(said["environment"]):
+        raise AuthorityError("a judged verdict without its fingerprint or environment, or with an error")
+    history = _exactly(said["history"], HISTORY_FIELDS, "the verdict's history")
+    _oid(history["main"], "the history's main")
+    for field in HISTORY_FIELDS[1:-1]:
+        _number(history[field], f"the history's {field}", 0)
+    max_age = _number(history["max_age_days"], "the history's age limit", MAX_AGE_DAYS[0])
+    if max_age > MAX_AGE_DAYS[1] or history["first_parent_commits"] < 1 or history["same_input_commits"] > history["first_parent_commits"]:
+        raise AuthorityError("the verdict's history does not hold together")
+    newest = {None: "green", "none": "none", "red": "red"}.get(rule, "green")
+    if said["newest"] != newest or (said["source"] is None) != (rule == "none"):
+        raise AuthorityError("rule, newest evidence and source do not say the same")
+    if rule == "none":
+        return said
+    source = _exactly(said["source"], SOURCE_FIELDS, "the verdict's source")
+    _number(source["run_id"], "the source's run")
+    _number(source["run_attempt"], "the source's attempt")
+    _oid(source["git_sha"], "the source's commit")
+    _text(source["event"], "the source's event")
+    _one_of(source["workflow"], workflows, "the source's workflow")
+    _text(source["why"], "the source's reason")
+    start, end = _maybe_time(source["start"], "the source's start"), _maybe_time(source["end"], "the source's end")
+    if source["environment"] is not None and (not isinstance(source["environment"], str) or not chain._ENVIRONMENT.match(source["environment"])):
+        raise AuthorityError("the source's environment is not a plain key")
+    if newest == "green":
+        if (source["run_attempt"] != 1 or source["event"] not in GREEN_EVENTS or source["workflow"] not in [item.workflow for item in SOURCES if item.green]
+                or start is None or end is None or not start <= end <= read_at + chain.CLOCK_SKEW):
+            raise AuthorityError("the source is not a green that may stand in")
+        if history["same_input_commits"] < 1 or history["runs"] < 1 or history["attempts_read"] < 1:
+            raise AuthorityError("a green without the history it was read from")
+    if rule is None:
+        if source["environment"] != said["environment"] or read_at - end > timedelta(days=max_age) or (OPEN_ATTEMPTS_BLOCK and said["pending"]):
+            raise AuthorityError("a yes that its own source, age or open attempts do not allow")
+    if rule == "environment" and source["environment"] == said["environment"]:
+        raise AuthorityError("a no for the environment, with the same environment")
+    if rule == "pending" and not said["pending"]:
+        raise AuthorityError("a no for an open attempt, with none named")
+    return said
+
+
+def _no(rule: str, error: object, *, fingerprint: object, environment: object, now: datetime) -> dict:
+    return {"schema": SCHEMA, "chain_fingerprint": fingerprint if isinstance(fingerprint, str) and _HEX64.match(fingerprint) else None, "environment": environment if isinstance(environment, str) else None,
+            "reuse": False, "rule": rule, "newest": "unknown", "source": None, "pending": [], "history": None, "read_at": _stamp(now), "error": str(error)[:300] or "no reason given"}
+
+
 class _Counted:
     def __init__(self, api: Api) -> None:
         self.api, self.calls = api, 0
@@ -585,77 +815,91 @@ class _Counted:
 def _source(item: Mapping[str, Any] | None, why: str) -> dict | None:
     if item is None:
         return None
-    return {**{key: item[key] for key in ("run_id", "run_attempt", "git_sha", "event", "workflow")}, "start": _stamp(item.get("start")), "end": _stamp(item.get("end")), "why": why}
+    return {**{key: item[key] for key in ("run_id", "run_attempt", "git_sha", "event", "workflow")}, "start": _stamp(item.get("start")), "end": _stamp(item.get("end")), "why": why, "environment": None}
 
 
-def _since(now: datetime, max_age_days: int) -> datetime:
-    return now - timedelta(days=max_age_days + RERUN_DAYS + MARGIN_DAYS)
+def _not_here(path: str) -> Any:
+    raise Incomplete("a commit of main's line is not whole in this clone, and its inputs are never asked of GitHub")
 
 
-def decide(api: Api, repo: str, fingerprint: str, environment: str, *, now: datetime, max_age_days: int = chain.DEFAULT_MAX_AGE_DAYS, root: Path | None = None) -> dict:
-    """May a green chain run on main stand in for these inputs in this environment? Always an answer, never an exception."""
-    report: dict[str, Any] = {"schema": SCHEMA, "chain_fingerprint": fingerprint, "environment": environment, "reuse": False, "rule": "unreadable", "newest": "unknown", "source": None, "pending": [],
-                              "history": None, "read_at": _stamp(now), "error": None}
+def _read(api: Api, repo: str, root: Path, main_ref: str, asked: Mapping[str, Any], inputs: Inputs, recent: datetime) -> tuple[Mainline, list[str], dict[int, dict]]:
+    """Main's line, the commits on it with the asked commit's inputs, and their runs."""
+    line = Mainline(root, main_ref)
+    theirs = github_main(api, repo)
+    if theirs != line.tip:
+        raise Incomplete(f"this clone's main is {line.tip}, and GitHub's is {theirs}")
+    same = line.with_inputs(asked["chain_fingerprint"], line.list_oid(asked["git_sha"]), inputs)
+    return line, same, read_runs(api, repo, line, same, recent=recent)
+
+
+def decide(api: Api, repo: str, sha: str, environment: str, *, now: datetime, root: Path, main_ref: str = MAIN_REF, max_age_days: int = chain.DEFAULT_MAX_AGE_DAYS) -> dict:
+    """May a green chain run on main stand in for this commit in this environment? Always an answer, never an exception."""
+    fingerprint = None
     counted = _Counted(api)
     try:
-        if not isinstance(repo, str) or not _REPO.match(repo) or not isinstance(fingerprint, str) or not _HEX64.match(fingerprint):
-            raise AuthorityError("called without a repository or a chain fingerprint")
+        if not isinstance(repo, str) or not _REPO.match(repo) or not isinstance(sha, str) or not sha or not isinstance(root, Path):
+            raise AuthorityError("called without a repository, a commit or a clone")
         if not isinstance(environment, str) or not chain._ENVIRONMENT.match(environment):
             raise AuthorityError("called without the environment of the runner that asks")
         if isinstance(max_age_days, bool) or not isinstance(max_age_days, int) or not MAX_AGE_DAYS[0] <= max_age_days <= MAX_AGE_DAYS[1]:
             raise AuthorityError(f"the age limit must be {MAX_AGE_DAYS[0]} to {MAX_AGE_DAYS[1]} days")
-        since = _since(now, max_age_days)
-        inputs = Inputs(counted, repo, root)
-        listed = list_history(counted, repo, since)
-        evidence, pending, looked = survey(counted, repo, fingerprint, listed, inputs)
+        recent = now - timedelta(days=max_age_days + 1)
+        inputs = Inputs(_not_here, repo, root)  # main's commits are fingerprinted from this clone's git objects, never through the API
+        asked = chain.compute(root, sha)
+        fingerprint = asked["chain_fingerprint"]
+        line, same, runs = _read(counted, repo, root, main_ref, asked, inputs, recent)
+        evidence, pending, looked = survey(counted, repo, runs, line)
         rule, newest, decisive, why = weigh(evidence, now=now, max_age_days=max_age_days)
-        report.update(newest=newest, source=_source(decisive, why), pending=pending)
+        source = _source(decisive, why)
+        if rule is None and OPEN_ATTEMPTS_BLOCK and pending:
+            rule, source["why"] = "pending", f"run {pending[0]['run_id']} attempt {pending[0]['run_attempt']} for the same inputs has not finished"
         if rule is None and not on_main(counted, repo, decisive["git_sha"]):
             rule = "ref"
         if rule is None:
             ran_in, said = environment_of(counted, repo, decisive)
-            report["source"]["environment"] = ran_in
+            source["environment"] = ran_in
             if ran_in != environment:
-                rule = "environment"
-                report["source"]["why"] = said if ran_in is None else f"the chain ran in {ran_in}"
+                rule, source["why"] = "environment", said if ran_in is None else f"the chain ran in {ran_in}"
         if rule is None:
-            # Nothing may have moved while it was read: list again, and look once more at what was open.
-            if _marks(list_history(counted, repo, since)) != _marks(listed):
-                rule = "unsettled"
-                report["source"]["why"] = "the history changed while it was read"
+            # Nothing may have moved while it was read: main and every listing once more, and a second look at what was open.
+            if github_main(counted, repo) != line.tip or _marks(read_runs(counted, repo, line, same, recent=recent)) != _marks(runs):
+                rule, source["why"] = "unsettled", "the history changed while it was read"
             for open_ in pending if rule is None else ():
-                run = next(run for run in listed[open_["workflow"]] if run["id"] == open_["run_id"])
-                again = classify(jobs_of(counted, repo, run, open_["run_attempt"]), open_["run_attempt"], caller=next(source.caller for source in SOURCES if source.workflow == open_["workflow"]), finished=False)
+                run = runs[open_["run_id"]]
+                again = classify(jobs_of(counted, repo, run, open_["run_attempt"]), open_["run_attempt"], caller=run["source"].caller, finished=False)
                 if again["state"] == "red":
-                    rule, report["newest"] = "red", "red"
-                    report["source"] = {**open_, "git_sha": run["head_sha"], "event": run["event"], "start": _stamp(again["start"]), "end": None, "why": again["why"]}
+                    rule, newest = "red", "red"
+                    source = {**open_, "git_sha": run["head_sha"], "event": run["event"], "start": _stamp(again["start"]), "end": None, "why": again["why"], "environment": None}
                     break
-        report["history"] = {"since": _stamp(since), "days": max_age_days + RERUN_DAYS + MARGIN_DAYS, **looked, "fingerprints_from_git": inputs.local, "fingerprints_from_api": inputs.remote, "api_calls": counted.calls}
-        report.update(reuse=rule is None, rule=rule)
-        return report
+        history = {"main": line.tip, "first_parent_commits": len(line.commits), "same_input_commits": len(same), "runs": len(runs), **looked, "commits_fingerprinted": inputs.local, "api_calls": counted.calls, "max_age_days": max_age_days}
+        return check_verdict({"schema": SCHEMA, "chain_fingerprint": fingerprint, "environment": environment, "reuse": rule is None, "rule": rule, "newest": newest, "source": source, "pending": pending, "history": history,
+                              "read_at": _stamp(now), "error": None})
     except Incomplete as exc:
-        report.update(reuse=False, rule="incomplete", newest="unknown", source=None, error=str(exc)[:300])
+        return _no("incomplete", exc, fingerprint=fingerprint, environment=environment, now=now)
     except Exception as exc:  # noqa: BLE001 - whatever went wrong, the answer is no (D15.7)
-        report.update(reuse=False, rule="unreadable", newest="unknown", source=None, error=f"{type(exc).__name__}: {exc}"[:300])
-    return report
+        return _no("unreadable", f"{type(exc).__name__}: {exc}", fingerprint=fingerprint, environment=environment, now=now)
 
 
-def look_back(api: Api, repo: str, fingerprint: str, *, as_of: datetime, max_age_days: int = chain.DEFAULT_MAX_AGE_DAYS, root: Path | None = None, known: dict[str, str | None] | None = None) -> dict:
+def look_back(api: Api, repo: str, sha: str, *, as_of: datetime, root: Path, main_ref: str = MAIN_REF, max_age_days: int = chain.DEFAULT_MAX_AGE_DAYS, known: dict[str, str | None] | None = None) -> dict:
     """What the history showed at an earlier moment. For measuring the rule on old runs, never for a decision.
 
     The environment is not judged, nothing is read twice, and today's main
     stands in for main as it was. The answer has another schema than a verdict
     and no ``reuse``: ``accept`` refuses it, and so does anything that reads
-    ``reuse``.
+    ``reuse``. ``would_stand`` is the answer under the rule for open attempts
+    as it is set; ``open_attempts`` says how many there were at that moment.
     """
-    report: dict[str, Any] = {"schema": LOOK_BACK_SCHEMA, "authoritative": False, "chain_fingerprint": fingerprint, "as_of": _stamp(as_of), "would_stand": False, "rule": "unreadable", "newest": "unknown", "source": None, "pending": []}
+    report: dict[str, Any] = {"schema": LOOK_BACK_SCHEMA, "authoritative": False, "chain_fingerprint": None, "as_of": _stamp(as_of), "would_stand": False, "rule": "unreadable", "newest": "unknown", "source": None, "pending": [], "open_attempts": 0}
     try:
-        inputs = Inputs(api, repo, root, known)
-        evidence, pending, looked = survey(api, repo, fingerprint, list_history(api, repo, _since(as_of, max_age_days)), inputs, as_of=as_of)
+        asked = chain.compute(root, sha)
+        fingerprint = report["chain_fingerprint"] = asked["chain_fingerprint"]
+        line, same, runs = _read(api, repo, root, main_ref, asked, Inputs(_not_here, repo, root, known), as_of - timedelta(days=max_age_days + 1))
+        evidence, pending, looked = survey(api, repo, runs, line, as_of=as_of)
         rule, newest, decisive, why = weigh(evidence, now=as_of, max_age_days=max_age_days)
-        if rule is None and not on_main(api, repo, decisive["git_sha"]):
-            rule = "ref"
-        report.update(would_stand=rule is None, rule=rule, newest=newest, source=_source(decisive, why), pending=pending, history=looked)
+        if rule is None and OPEN_ATTEMPTS_BLOCK and pending:
+            rule = "pending"
+        report.update(would_stand=rule is None, rule=rule, newest=newest, source=_source(decisive, why), pending=pending, open_attempts=len(pending),
+                      history={"same_input_commits": len(same), "runs": len(runs), **looked})
     except Incomplete as exc:
         report.update(rule="incomplete", error=str(exc)[:300])
     except Exception as exc:  # noqa: BLE001
@@ -663,33 +907,27 @@ def look_back(api: Api, repo: str, fingerprint: str, *, as_of: datetime, max_age
     return report
 
 
-def accept(text: object, *, fingerprint: str, environment: str, now: datetime, window: timedelta = LANDING_WINDOW) -> tuple[bool, str]:
-    """Is this text a whole, fresh yes for exactly these inputs and this environment? Anything else is a no."""
+def accept(text: object, *, fingerprint: str, environment: str, now: datetime, window: timedelta | None = None) -> tuple[bool, str]:
+    """Is this text a whole, fresh yes for exactly these inputs and this environment? Anything else is a no.
+
+    The form is ``check_verdict``'s, the same the maker holds its own answer
+    to. The window is ``LANDING_WINDOW``; a caller may ask for a shorter one.
+    """
     try:
+        if window is not None and not timedelta(0) < window <= LANDING_WINDOW:
+            return False, "a window longer than a yes is good for"
         said = json.loads(text) if isinstance(text, (str, bytes)) else None
         if not isinstance(said, dict):
             return False, "not a verdict"
-        if said.get("schema") != SCHEMA:
-            return False, "another schema"
-        if said.get("reuse") is not True or said.get("rule") is not None or said.get("newest") != "green" or said.get("error") is not None:
-            return False, f"the verdict says no ({said.get('rule')})"
-        if said.get("chain_fingerprint") != fingerprint or not _HEX64.match(str(fingerprint)):
+        check_verdict(said)
+        if said["reuse"] is not True:
+            return False, f"the verdict says no ({said['rule']})"
+        if said["chain_fingerprint"] != fingerprint:
             return False, "a verdict for other inputs"
-        if said.get("environment") != environment or not chain._ENVIRONMENT.match(str(environment)):
+        if said["environment"] != environment:
             return False, "a verdict for another environment"
-        source, history = said.get("source"), said.get("history")
-        if not isinstance(source, dict) or not isinstance(history, dict):
-            return False, "a verdict without its source or its history"
-        _number(source.get("run_id"), "the source's run")
-        _oid(source.get("git_sha"), "the source's commit")
-        _time(source.get("start"), "the source's start")
-        _time(source.get("end"), "the source's end")
-        _time(history.get("since"), "the history's start")
-        if (source.get("run_attempt") != 1 or source.get("event") not in GREEN_EVENTS or source.get("environment") != environment
-                or source.get("workflow") not in [item.workflow for item in SOURCES if item.green]):
-            return False, "a verdict whose source may not stand in"
-        age = now - _time(said.get("read_at"), "the verdict's time")
-        if not -chain.CLOCK_SKEW <= age <= window:
+        age = now - _time(said["read_at"], "the verdict's time")
+        if not -chain.CLOCK_SKEW <= age <= (LANDING_WINDOW if window is None else window):
             return False, f"the verdict is {int(age.total_seconds())} seconds old"
         return True, "a whole, fresh yes"
     except Exception as exc:  # noqa: BLE001
@@ -705,6 +943,7 @@ def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Pat
     one.add_argument("sha", nargs="?", default="HEAD")
     one.add_argument("--environment", required=True)
     one.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    one.add_argument("--main-ref", default=MAIN_REF)
     one.add_argument("--max-age-days", type=int, default=chain.DEFAULT_MAX_AGE_DAYS)
     two = sub.add_parser("accept")
     two.add_argument("file", nargs="?", default="-")
@@ -715,6 +954,7 @@ def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Pat
     three.add_argument("sha", nargs="?", default="HEAD")
     three.add_argument("--as-of", required=True)
     three.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    three.add_argument("--main-ref", default=MAIN_REF)
     three.add_argument("--max-age-days", type=int, default=chain.DEFAULT_MAX_AGE_DAYS)
     four = sub.add_parser("fingerprint-of")
     four.add_argument("sha")
@@ -722,8 +962,8 @@ def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Pat
     args = parser.parse_args(list(argv) if argv is not None else None)
     now = datetime.now(timezone.utc).replace(microsecond=0) if now is None else now
     if args.command == "accept":
-        if not _HEX64.match(args.fingerprint) or not chain._ENVIRONMENT.match(args.environment) or not 1 <= args.window_minutes <= 60:
-            print("--fingerprint must be 64 hex digits, --environment a plain key and --window-minutes 1 to 60", file=sys.stderr)
+        if not _HEX64.match(args.fingerprint) or not chain._ENVIRONMENT.match(args.environment) or not 1 <= args.window_minutes <= LANDING_WINDOW.total_seconds() // 60:
+            print(f"--fingerprint must be 64 hex digits, --environment a plain key and --window-minutes 1 to {int(LANDING_WINDOW.total_seconds() // 60)}", file=sys.stderr)
             return 2
         try:
             text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
@@ -754,21 +994,12 @@ def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Pat
         except AuthorityError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        try:
-            said = look_back(api, args.repo, chain.compute(root, args.sha)["chain_fingerprint"], as_of=as_of, max_age_days=args.max_age_days, root=root)
-        except Exception as exc:  # noqa: BLE001
-            said = {"schema": LOOK_BACK_SCHEMA, "authoritative": False, "would_stand": False, "rule": "unreadable", "error": f"{type(exc).__name__}: {exc}"[:300]}
-        print(json.dumps(said, indent=2, sort_keys=True))
+        print(json.dumps(look_back(api, args.repo, args.sha, as_of=as_of, root=root, main_ref=args.main_ref, max_age_days=args.max_age_days), indent=2, sort_keys=True))
         return 0
     if not chain._ENVIRONMENT.match(args.environment):
         print("--environment must be a plain key", file=sys.stderr)
         return 2
-    try:
-        said = decide(api, args.repo, chain.compute(root, args.sha)["chain_fingerprint"], args.environment, now=now, max_age_days=args.max_age_days, root=root)
-    except Exception as exc:  # noqa: BLE001 - also when this commit's own fingerprint cannot be made
-        said = {"schema": SCHEMA, "chain_fingerprint": None, "environment": args.environment, "reuse": False, "rule": "unreadable", "newest": "unknown", "source": None, "pending": [], "history": None,
-                "read_at": _stamp(now), "error": f"{type(exc).__name__}: {exc}"[:300]}
-    print(json.dumps(said, indent=2, sort_keys=True))
+    print(json.dumps(decide(api, args.repo, args.sha, args.environment, now=now, root=root, main_ref=args.main_ref, max_age_days=args.max_age_days), indent=2, sort_keys=True))
     return 0
 
 
