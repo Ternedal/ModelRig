@@ -22,7 +22,8 @@ import (
 const (
 	chatPersonPath = "/persons/active/prompt"
 	// chatPersonHeader says which person revision the model was given, or why the app's text
-	// stood although a person may be chosen. An answered chat without it: nobody is chosen.
+	// stood although a person may be chosen. A plain chat that is answered
+	// without it: there is no registry, or nobody with an active revision is chosen.
 	chatPersonHeader      = "X-Kaliv-Person"
 	chatPersonUnavailable = "unavailable"
 	chatPersonNotLocal    = "not-local"

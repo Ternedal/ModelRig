@@ -274,6 +274,38 @@ class PersonRuntimeTests(unittest.TestCase):
         self.store.write_text(text[:-1] + ', "selected_person_id": null}', encoding="utf-8")
         self._asked_by_the_backend(503)  # a name twice: two answers
 
+    def test_text_that_cannot_be_written_is_damage_wherever_it_stands(self) -> None:
+        # Review 6579621085 of #2801: half a character passed, and was a 500 or no word at all.
+        self._activate_kaliv()
+        self._activate_kaliv()
+        whole = json.loads(self.store.read_text(encoding="utf-8"))
+        for chosen in (whole["persons"][1]["person_id"], None):
+            for number in (0, 1):
+                for listed, name in (
+                    (None, "display_name"), ("body_revisions", "source_id"), ("voice_revisions", "note"),
+                    ("personality_revisions", "system_instructions"), ("personality_revisions", "default_language"),
+                    ("personality_revisions", "style_notes"), ("personality_revisions", "feedback"),
+                    ("person_revisions", "reviewer"), ("person_revisions", "note"),
+                ):
+                    for text, status in (("a\ud83d", 503), ("\udc00", 503), ("blåbærgrød 🦊", 200)):
+                        doc = json.loads(json.dumps({**whole, "selected_person_id": chosen}))
+                        person = doc["persons"][number]
+                        (person if listed is None else person[listed][0])[name] = text
+                        self.store.write_text(json.dumps(doc), encoding="utf-8")
+                        with self.subTest(f"{number} {listed}.{name} {text!a} chosen={chosen}"):
+                            answer = self._asked_by_the_backend(status)
+                            if status == 200:
+                                self.assertEqual(answer["person"] is None, chosen is None)
+
+    def test_a_time_is_the_one_the_registry_writes(self) -> None:
+        from app import person_registry as pr
+
+        for good in ("2026-12-31T23:59:59.000001Z", "2026-12-31T23:59:59Z", pr._now()):
+            self.assertTrue(pr._is_time(good), good)
+        for bad in ("2026-12-31", "2026-12-31T23:59:59", "2026-12-31 23:59:59Z", "2026-12-31T23:59:59+00:00",
+                    "2026-12-31T23:59:59+01:00", "2026-13-01T00:00:00Z", "20261231T235959Z", "Z", "", None, 1):
+            self.assertFalse(pr._is_time(bad), bad)
+
     def test_what_the_registry_writes_is_always_whole(self) -> None:
         from dataclasses import fields
         from app import person_registry as pr

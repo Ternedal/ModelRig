@@ -57,8 +57,12 @@ class Conflict(RegistryError):
     status = 409
 
 
+def _stamp(when: datetime) -> str:
+    return when.isoformat().replace("+00:00", "Z")
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return _stamp(datetime.now(timezone.utc))
 
 
 def new_person_id() -> str:
@@ -121,17 +125,22 @@ def _must(held: bool, what: str) -> None:
 
 
 def _is_text(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+    return _is_note(value) and bool(value.strip())
 
 
 def _is_note(value: Any) -> bool:
-    return isinstance(value, str)
+    """Text that _save can write. JSON can spell half a character (a lone surrogate),
+    which UTF-8 has no way to say."""
+    try:
+        return isinstance(value, str) and value.encode("utf-8") is not None
+    except UnicodeEncodeError:
+        return False
 
 
 def _is_time(value: Any) -> bool:
+    """A time exactly as _now writes it."""
     try:
-        # The Z is written by _now; Python before 3.11 does not read it.
-        return isinstance(value, str) and datetime.fromisoformat(value.replace("Z", "+00:00")).tzinfo is not None
+        return isinstance(value, str) and _stamp(datetime.fromisoformat(value.replace("Z", "+00:00"))) == value
     except ValueError:
         return False
 
