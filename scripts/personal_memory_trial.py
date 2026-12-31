@@ -429,7 +429,7 @@ class Trial:
         said = _with(self._told("GET", f"/api/v1/conversations/{ident}/messages?limit=500", token=self._reader[1]),
                      schema=str, conversation=dict, messages=list, has_more=bool, next_after_seq=int)
         about, messages = _about(said["conversation"]), [_with(one, seq=int, revision=int, role=str, content=str) for one in said["messages"]]
-        revisions = [0, *(one["revision"] for one in messages), about["revision"] + 1]
+        revisions = [1, *(one["revision"] for one in messages), about["revision"] + 1]  # the first one made the conversation
         if (said["schema"] != SCHEMA or said["has_more"] or about["id"] != ident or not about["message_count"] == said["next_after_seq"] == len(messages)
                 or [one["seq"] for one in messages] != list(range(1, len(messages) + 1)) or revisions != sorted(set(revisions))
                 or any(one["role"] not in ROLES for one in messages)):
@@ -445,17 +445,18 @@ class Trial:
             try:
                 found = [self._whole(ident) for ident in before]
             except Refused:
-                if self._listed() == before:  # and not one that was deleted meanwhile
+                if _same(self._listed(), before):  # and not one that was deleted meanwhile
                     raise
                 continue
-            if {about["id"]: about for about, _ in found} == before == self._listed():
+            if _same({about["id"]: about for about, _ in found}, before) and _same(self._listed(), before):
                 return [(about["id"], about["revision"], about["title"], messages) for about, messages in found]
         raise Refused("Samtalerne ændrer sig, mens der spørges, eller riggen modsiger sig selv. Vent, til svarene er færdige, og skriv: samtaler")
 
 
 def _about(one):
     """What the rig tells of a conversation, the same in a list and with its messages; or [Refused]."""
-    _with(one, id=str, revision=int, title=str, message_count=int, last_seq=int, unavailable=bool)
+    _with(one, id=str, revision=int, title=str, message_count=int, last_seq=int, unavailable=bool,
+          source=str, model=str, created_at=str, updated_at=str, created_by_device=str)
     if not CONVERSATION.fullmatch(one["id"]) or one["revision"] < 1 or not 0 <= one["message_count"] == one["last_seq"]:
         raise Refused("Det, riggen siger om en samtale, hænger ikke sammen.")
     if one["unavailable"]:
@@ -468,6 +469,11 @@ def _with(said, **fields):
     if type(said) is not dict or any(type(said.get(name)) is not kind for name, kind in fields.items()):
         raise Refused(f"Riggens svar kan ikke læses. Det skulle have {', '.join(fields)}.")
     return said
+
+
+def _same(one, other):
+    """As JSON, and so also for a field that is not known here: to Python 1, 1.0 and True are equal."""
+    return json.dumps(one, sort_keys=True) == json.dumps(other, sort_keys=True)
 
 
 def as_shown(there, only=""):
