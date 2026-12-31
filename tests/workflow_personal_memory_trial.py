@@ -3,6 +3,7 @@
 processes is tested by tests/backend_personal_memory_journey.py, which starts them through it."""
 import importlib.util
 import io
+import json
 import os
 import shutil
 import socket
@@ -691,7 +692,7 @@ class Checks(unittest.TestCase):
 class AtTheRig(unittest.TestCase):
     def test_a_name_must_name_one_device(self):
         it = mock.Mock(lost=None)
-        it.devices.return_value = {"1": "Telefon", "2": "pc", "3": "pc"}
+        it.devices.return_value = [("1", "Telefon", []), ("2", "pc", []), ("3", "pc", [])]
         it.grant.side_effect = [200, 200, 503]
         typed, said = iter(["adgang hukommelse telefon", "adgang samtaler Telefon", "adgang samtaler pc", "adgang hukommelse ur", "adgang telefon", "adgang", "fratag Samtaler  Telefon", "hjælp", "stop"]), []
         trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
@@ -708,6 +709,37 @@ class AtTheRig(unittest.TestCase):
             typed = iter([f"{word} telefon", "stop"])
             trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
             self.assertEqual("også dem uden adgang til hukommelsen" in told[-1], before)  # said before it is given
+
+    def _said(self, it, *typed):
+        typed, said = iter([*typed, "stop"]), []
+        trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
+        return said[1:]
+
+    def test_the_devices_are_shown_with_their_access_and_told_apart(self):
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        it = trial.Trial(folder, "backend", model="m", admin_key="k")
+        self.assertEqual(self._said(it, "enheder"), ["  Ingen endnu."])
+
+        def given(*grants):
+            Path(it.env["MODELRIG_DATA"]).write_text(json.dumps({"devices": [
+                {"id": "a1", "name": "Telefon", "grants": list(grants)}, {"id": "b2", "name": "pc"}, {"id": "c3", "name": "PC", "grants": ["personal_memory"]}]}), encoding="utf-8")
+        given("conversations", "personal_memory")
+        self.assertEqual(self._said(it, "enheder"), ["  Telefon: samtaler og hukommelse\n  pc (id b2): ingen adgang\n  PC (id c3): hukommelse"])
+        given("personal_memory")
+        self.assertIn("  Telefon: hukommelse\n", self._said(it, "enheder")[0])
+        with mock.patch.object(it, "grant", return_value=200) as grant:
+            said = self._said(it, "adgang samtaler pc", "adgang samtaler c3", "adgang samtaler")
+        grant.assert_called_once_with("c3", give=True, what="conversations")
+        self.assertIn("2 enheder hedder 'pc'", said[0])
+        self.assertIn("0 enheder hedder ''", said[-1])
+
+    def test_what_the_rig_has_is_shown_or_it_is_said_that_it_was_not_seen(self):
+        it = mock.Mock(lost=None)
+        it.on_the_rig.side_effect = [[("Digt", 4, "Et\nkort  digt"), ("", 0, "")], [], trial.Refused("Riggen svarede 503."), TimeoutError("væk")]
+        self.assertEqual(self._said(it, *["samtaler"] * 4), [
+            "  Digt: 4 beskeder, sidst: Et kort digt\n  (uden titel): 0 beskeder, sidst: ", "  Riggen har ingen samtaler.",
+            "  Ikke set: Riggen svarede 503.", "  Ikke set: væk"])
 
 
 MISSING = [name for name, there in (("go", shutil.which("go")), ("fastapi", importlib.util.find_spec("fastapi")), ("uvicorn", importlib.util.find_spec("uvicorn"))) if not there]
