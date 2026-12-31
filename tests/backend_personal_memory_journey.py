@@ -365,13 +365,16 @@ def main():
             may = {device: words for device, _, words in rig.devices()}
             check(may[reader_id] == ["samtaler"] and may[tablet_id] == ["samtaler", "hukommelse"], "the prompt shows what each may use", may)
             paired = rig.devices()
-            seen = {title: (count, last) for title, count, last in rig.on_the_rig()}
-            check(seen["Kat"][0] == 2 and "Pjuske" in seen["Kat"][1] and rig.devices() == paired, "the prompt can show what the rig has, and leaves no device behind", (seen, rig.devices()))
-            gone = "7c0c2a52-3f3e-4b0b-9d62-1f6f5a1f7a12"
-            assert rig.ask("PUT", f"/api/v1/conversations/{gone}", {"title": "Slettes"}, reader)[0] == 201
-            check(("Slettes", 0, "") in rig.on_the_rig(), "also one that is new")
+            rig.begin_reading()
+            there = {ident: (title, messages) for ident, _, title, messages in rig.on_the_rig()}
+            check(there[told][0] == "Kat" and [role for role, _ in there[told][1]] == ["user", "assistant"] and "Pjuske" in there[told][1][1][1],
+                  "the prompt can show what the rig has: which conversation, the question and the answer", there)
+            check(rig.devices() == paired, "the script's own device is not one of those that are given access", rig.devices())
+            gone, begun = "7c0c2a52-3f3e-4b0b-9d62-1f6f5a1f7a12", len(there)
+            assert rig.ask("PUT", f"/api/v1/conversations/{gone}", {"title": "Kat"}, reader)[0] == 201
+            check((gone, 1, "Kat", []) in rig.on_the_rig(), "also one that is new, and has the same title")
             assert rig.ask("DELETE", f"/api/v1/conversations/{gone}", token=reader)[0] == 200
-            check("Slettes" not in [title for title, *_ in rig.on_the_rig()], "and not one that is deleted")
+            check(gone not in (left := [one[0] for one in rig.on_the_rig()]) and told in left and len(left) == begun, "and not one that is deleted", left)
             check(rig.grant(tablet_id, give=False) == 200 and rig.ask("GET", f"/api/v1/conversations/{told}/messages", token=tablet)[0] == 200
                   and rig.ask("POST", LIST, {"cursor": ""}, tablet)[0] == 403, "taking memory from the tablet leaves it the conversations")
             check(rig.grant(tablet_id) == 200 and rig.grant(tablet_id, give=False, what="conversations") == 200 and rig.ask("GET", f"/api/v1/conversations/{told}/messages", token=tablet)[0] == 403
@@ -387,7 +390,8 @@ def main():
                 check(held(rig.env[store], lock), f"while it runs, a restore does not get the lock beside {store}")
             check(known_after := [m["value"] for m in rig.memories(watch)], "after one more restart the rig still remembers")
             check(not any("bar" in value for value in known_after), "but not what was forgotten or corrected", known_after)
-            check(sorted(title for title, *_ in rig.on_the_rig()) == ["Kat", "Test"], "and the deleted conversation is still gone", rig.on_the_rig())
+            rig.begin_reading()
+            check(sorted(one[0] for one in rig.on_the_rig()) == sorted([talk, told]), "and the deleted conversation is still gone", rig.on_the_rig())
 
         print("the switches are off, as they are by default")
         with Rig(folder, ollama, memory=False) as rig:

@@ -93,21 +93,23 @@ Brug en **ny samtale** til hvert spørgsmål; ellers kan svaret komme fra samtal
 **Et trin er kun bestået, når det i sidste kolonne er set.** Skriv ellers FEJL eller IKKE PRØVET; en fejl, der gik over,
 eller et trin, der blev sprunget over, er ikke bestået.
 
-Skriv `samtaler` på riggen for at se, hvad **den** har: titel, antal beskeder og den sidste. Scriptet spørger som en
-enhed, der er parret til det ene spørgsmål og fjernet igen, så svaret kan ikke komme fra en kopi i en app. Står der
-`Ikke set`, ved man det ikke. Appene har også deres egne kopier; at en kendt samtale står på listen, viser ikke, at
+Skriv `samtaler` på riggen for at se, hvad **den** har: titel, antal beskeder, id, revision og det sidste spørgsmål og
+svar. Scriptet spørger med sin egen enhed, som er parret fra start og forsvinder med prøvens mappe, så svaret kan ikke
+komme fra en kopi i en app. Listen vises kun, når alt er læst helt og fra samme øjeblik. Står der `Ikke set`, ved man
+det ikke: vent, til svarene er færdige, og skriv den igen. To samtaler kan hedde det samme; **id'et** er det samme hele
+vejen, så notér det. Appene har også deres egne kopier; at en kendt samtale står på listen, viser ikke, at
 den lige er hentet. Derfor bruger trinnene nedenfor hver gang noget nyt.
 
 **Samtalerne for sig** (fortsæt på en anden enhed). Listen henter fra riggen, hver gang den åbnes; giv den et øjeblik.
 
 | # | Hvor | Gør | Bestået, når |
 |---|---|---|---|
-| 1 | Pc | Ny samtale: Skriv et kort digt om en rød cykel | Svaret slutter normalt; `samtaler` viser den med 2 beskeder |
+| 1 | Pc | Ny samtale: Skriv et kort digt om en rød cykel | Svaret slutter normalt; `samtaler` viser den med 2 beskeder. Notér **digtets id** |
 | 2 | Telefon | Åbn listen over samtaler, og åbn den fra pc'en | Spørgsmål og svar står der, én gang |
 | 3 | Telefon | Fortsæt i den: Gør det kortere | Svaret handler om digtet |
 | 4 | Pc | Åbn listen igen, og åbn samtalen | Telefonens besked og svaret står der, én gang |
 | 5 | Rig | Skriv `genstart`; gentag 3 og 4 med beskeden: Skriv ordet Havn | Som før; intet mangler eller står dobbelt |
-| 6 | Telefon og pc | Telefonen i flytilstand. Skriv **på pc'en** i samtalen: Skriv ordet Fyrtårn | `samtaler` viser to beskeder mere; telefonen har dem ikke |
+| 6 | Telefon og pc | Telefonen i flytilstand. Skriv **på pc'en** i samtalen: Skriv ordet Fyrtårn | `samtaler` viser digtets id med to beskeder mere, Fyrtårn og svaret; telefonen har dem ikke |
 | 7 | Telefon | Flytilstand fra; åbn listen og samtalen | Beskeden med **Fyrtårn** og svaret står der nu, én gang |
 | 8 | Telefon | Fortsæt i den: Skriv ordet Bøje | Pc'en får den, når listen åbnes igen |
 
@@ -118,14 +120,14 @@ gør. Kender den ikke navnet, hvor den burde, så stop her: så siger de næste 
 | # | Hvor | Gør | Bestået, når |
 |---|---|---|---|
 | 1 | Telefon | Skriv: Husk, at min testkanin hedder Mælkebøtte | Mindet står i Hukommelse på pc'en inden for et minut |
-| 2 | Telefon og pc | Kontrolspørgsmålet på begge | Begge **kender**. Telefonens samtale er **det gemte svar** i trin 3, 6 og 9 |
+| 2 | Telefon og pc | Kontrolspørgsmålet på begge | Begge **kender**. Telefonens samtale er **det gemte svar** i trin 3, 6 og 9; notér dens id fra `samtaler` |
 | 3 | Rig og tredje enhed | `adgang samtaler <tredje enhed>`; åbn det gemte svar på den | Mælkebøtte står i det gemte svar |
 | 4 | Tredje enhed | Kontrolspørgsmålet; åbn Hukommelse | **Kender ikke**; Hukommelse siger, at enheden ikke har adgang |
-| 5 | Rig og tredje enhed | `adgang hukommelse <tredje enhed>`, kontrolspørgsmålet; så `fratag hukommelse <tredje enhed>`, og spørg igen | Først **kender**, så **kender ikke** |
-| 6 | Rig og pc | `fratag hukommelse <pc>`; kontrolspørgsmålet; skriv så i det gemte svars samtale: Skriv ordet Anker | **Kender ikke**, og Hukommelse siger, at pc'en ikke har adgang. `samtaler` viser den nye besked |
+| 5 | Rig og tredje enhed | `adgang hukommelse <tredje enhed>`, kontrolspørgsmålet; så `fratag hukommelse <tredje enhed>`, og spørg igen | Først **kender**, og Hukommelse viser mindet; så **kender ikke**, og Hukommelse siger, at enheden ikke har adgang |
+| 6 | Rig og pc | `fratag hukommelse <pc>`; kontrolspørgsmålet; skriv så i det gemte svars samtale: Skriv ordet Anker | **Kender ikke**, og Hukommelse siger, at pc'en ikke har adgang. `samtaler` viser det gemte svars id med to beskeder mere, Anker og svaret |
 | 7 | Rig og pc | `adgang hukommelse <pc>`; kontrolspørgsmålet | **Kender** igen, og mindet står i Hukommelse |
 | 8 | Rig, telefon og pc | `fratag samtaler <pc>`. Skriv **på telefonen** i digtet: Skriv ordet Kompas. Åbn listen på pc'en, og stil kontrolspørgsmålet | Pc'en får ikke beskeden med Kompas, men **kender**, og Hukommelse virker. Efter `adgang samtaler <pc>` får den beskeden |
-| 9 | Telefon | Glem mindet; kontrolspørgsmålet på telefon og pc; åbn så det gemte svar på den tredje enhed | Begge **kender ikke**. Det gemte svar siger **stadig** Mælkebøtte: sådan er det valgt (29/12) |
+| 9 | Telefon | Glem mindet; kontrolspørgsmålet på telefon og pc; åbn så det gemte svar på den tredje enhed | Mindet er væk fra Hukommelse på begge, og begge **kender ikke**. Det gemte svar siger **stadig** Mælkebøtte: sådan er det valgt (29/12) |
 
 Trin 9 viser to forskellige ting: at mindet er glemt (det nye svar), og at gamle svar bliver (det gemte).
 
@@ -133,11 +135,11 @@ Trin 9 viser to forskellige ting: at mindet er glemt (det nye svar), og at gamle
 
 | # | Hvor | Gør | Bestået, når |
 |---|---|---|---|
-| 1 | Rig | Skriv `samtaler` | Digtet står der |
-| 2 | Telefon | Slet digtet | Telefonen siger **ikke**, at riggen mangler at bekræfte. `samtaler` viser det ikke længere |
+| 1 | Rig | Skriv `samtaler` | Digtets id står der. Notér, hvor mange der er i alt |
+| 2 | Telefon | Slet digtet | Telefonen siger **ikke**, at riggen mangler at bekræfte. `samtaler` viser ikke digtets id længere, og der er én færre |
 | 3 | Pc | Åbn listen | Digtet forsvinder også her |
-| 4 | Rig | Skriv `genstart`, og så `samtaler` | De andre samtaler står der; digtet gør ikke |
-| 5 | Telefon og pc | Åbn listen på begge, og skriv `samtaler` igen | Digtet er ingen af stederne |
+| 4 | Rig | Skriv `genstart`, og så `samtaler` | De samme samtaler som i trin 2, med samme id'er; digtets id er der ikke |
+| 5 | Telefon og pc | Åbn listen på begge, og skriv `samtaler` igen | Digtet er ingen af stederne, og dets id er ikke på riggen |
 
 Trin 4 er beviset for riggen; trin 3 og 5 viser kun, hvad appene gør.
 
