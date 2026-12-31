@@ -1081,6 +1081,16 @@ class OnlyOurs(unittest.TestCase):
         self.assertEqual(self._run("look", str(outside), archive[1])[0], {"result": "afvist"})
         self.assertEqual(self._run("create")[0]["result"], "hel")  # and it was not for another reason
 
+    def test_the_folder_of_backups_is_looked_at_also_for_the_first_one(self):
+        away = self.ours / "away"
+        away.mkdir()
+        for to in (away, self.others):
+            self._link(self.ours / "backups", to)
+            with self.subTest(to):
+                came, told = self._run("create")
+                self.assertEqual((came, os.listdir(away)), ({"result": "afvist"}, []), told)
+            self._unlink(self.ours / "backups")
+
     def _unlink(self, at):
         os.rmdir(at) if os.name == "nt" else os.remove(at)
 
