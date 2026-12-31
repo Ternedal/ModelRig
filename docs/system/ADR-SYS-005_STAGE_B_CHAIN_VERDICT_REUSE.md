@@ -6,6 +6,7 @@
 **Rev. 12, 31-12-2026: review 6574597588 (NO ACCEPT på rev. 11, fire smallere fund; P2-C og de to noter lukket).** Afsnit 15 læser nu historikken efter commit og ikke efter tidsrum (D15.9), et trin, der har vist rødt eller blev afbrudt, tæller med det samme (D15.3), formen på et svar holdes af både den, der laver det, og den, der læser det (D15.7), og tilstande, reglerne ikke kender, er ulæselige (D15.14).
 **Rev. 13, 31-12-2026: review 6577070441 (NO ACCEPT på rev. 12, to afgrænsede restfund; de fire tidligere fund lukket eller næsten lukket).** De to veje til en kørsel holdes nu til én kontrakt, begge veje og på hvert felt, en beslutning hviler på (D15.9), og kædejobbenes tider har én regel (D15.15). `main`s linje er skrevet ned som det, den er: historikken, som den står nu, ikke en log over, hvor `main` har peget (D15.9, afgrænsning).
 **Rev. 14, 31-12-2026: review 6578368502 (NO ACCEPT på rev. 13, to snævre restfund).** En afsluttet kørsels sidste ændring er nu en del af det, hver sammenligning af to svar holder kørslen op mod (D15.9, D15.11), og tidsreglen dækker hvert tidspunkt, et job viser (D15.15). Betingelserne for en senere aktivering er skrevet ned (trin 2).
+**Rev. 15, 31-12-2026: koblingen som skygge (D15.16), efter ACCEPT på rev. 14 (review 6578730091).** De ni kædejob melder miljø, et job for sig selv spørger kørselshistorikken, og skyggejobbet holder svaret op mod kørslens udfald. Der udstedes, gemmes og slås intet op mere. Svaret afgør stadig intet.
 **Serie:** femte dokument i SYS-serien (efter ADR-SYS-001 til 004).
 **Stopreglen (A4-005):** dokumentet lander først, kontrakttestene i afsnit 5 skrives røde derefter. Intet i afsnit 6 må lande før V1-manifestet er samlet og bestået.
 **Målt på:** `main` @ `657f6f53ac1c5b3c0a704f7ac07c4acff304600e`, CI-kørsler 22/11–22/12, og en efterprøvning 23/12 (afsnit 9). Implementeringen i afsnit 10 er verificeret på `main` @ `c9c3eaa740e28a4fe42a2775cbc088defb2b4675` og siden rebaset uden konflikt til `123d5ba543d571c9dc8e2aeae80218347f04b4fa`.
@@ -292,7 +293,7 @@ Hører til trin 1 og 2 og ligger som fjerde commit på grenen `prep/stage-b-chai
 - En gren fra før notitsen skriver ingen notits. Dens kørsler tælles som "uden udsagn" og hverken for eller imod. Et skyggejob, hvis trin fejlede før notitsen, giver heller intet udsagn.
 - Optællingen bruger omkring 100 læsninger pr. døgn og tager halvandet minut pr. døgn i perioden. GitHub afkorter en filtreret liste ved 1000 kørsler; værktøjet læser derfor ét døgn ad gangen og nægter at svare, hvis et døgn når grænsen.
 
-## 15. Autoritet fra kørselshistorikken, 31/12 (rev. 14)
+## 15. Autoritet fra kørselshistorikken, 31/12 (rev. 15)
 
 ### Hvorfor
 
@@ -409,6 +410,24 @@ Det, GitHub ses at gøre med job, der aldrig begyndte, er bevaret: et sprunget-o
 
 Reglen er holdt op mod 860 rigtige kørsler med 5378 job og 40629 trin, og mod hvert af jobbene, ikke kun kædens (se Efterprøvning): ingen af dem bryder den.
 
+**D15.16. Koblingen: ét job spørger, og svaret afgør intet (skygge).** Bygget i sin egen PR oven på værktøjet.
+
+- **De ni job melder miljø.** Hvert kædejob i `_stage_b_slices.yml` skriver én notits med titlen `stage-b-environment` lige efter checkout, dets kontrol og runnerens Python: uden betingelse og før cachen. Nøglen er den samme som hidtil, `<runner-image>-py<Python-version>`.
+- **Spørgsmålet stilles af et job for sig selv,** `stage-b-authority` i `exact-head-qualification.yml`, og ikke af admission-jobbet, som rev. 10 til 14 skrev. Der er to grunde. Tokenet, der må læse kørsler og checks (`actions: read`, `checks: read`), findes så kun i et job, der ikke kører kandidatens tests: `_stage_b_slices.yml`, `_tests.yml` og release-workflowet får ingen nye rettigheder. Og intet af kandidaten har kørt, når der spørges: trinene før er en checkout, runnerens Python og en fetch af `main`s historik (commits og træer, uden filindhold).
+- **Beslutningen træffes af `main`s egen kode eller slet ikke.** Før en eneste af kandidatens filer kører, holder trinnet med git alene de seks filer, kædens egen liste skal nævne (`REQUIRED_SELF_INPUTS`: listen, værktøjet, de to scripts, det bygger på, og de to workflows), op mod `main`s spids. Er én af dem ikke `main`s, byte for byte, eller mangler den hos den ene eller hos begge, bliver der ikke spurgt. En commit, der ændrer en af dem, har alligevel et andet input end `main`s spids. Det gælder også den PR, der bringer koblingen: den spørger ikke i sin egen kørsel.
+- **Spørg og tag imod i samme proces.** `ask` kalder `decide` og giver svaret til `accept`, uden at svaret forlader processen. Det input, `accept` binder svaret til, er spørgerens egen udregning og ikke svarets ord for det, og uret læses igen efter beslutningen. Ud kommer ét af tre ord: `reusable` (et helt, frisk ja for netop dette input og dette miljø), `not-reusable` med nejets regel, eller `unreadable` (ikke en verdikt, eller et ja, `accept` ikke tager). Det fjerde ord, `none`, er koblingens eget: der blev ikke spurgt.
+- **Samme betingelse, samme miljø.** Jobbet kører under kædens betingelse, ord for ord, og på samme runner-image og Python som kædejobbene, så det miljø, det spørger for, er kædens.
+- **Skyggejobbet sammenligner.** `stage-b-chain-shadow` får de to ord gennem spørgejobbets egne outputs, holder dem op mod kædens udfald og skriver den samme ene notits som før (`<udfald> lookup=<ord> rule=<regel> actual=<resultat>`), så `scripts/stage_b_shadow_report.py` tæller perioden uændret. Ord, der ikke hænger sammen, er `unreadable` og aldrig et ja.
+- **Intet udstedes, gemmes eller slås op.** Trinene, der gjorde det, er taget ud af workflowet. Koden for posten (`verdict-create`, `verdict-verify` og `shadow` i `scripts/stage_b_chain.py`) kaldes ikke længere af noget workflow og tages ud for sig (Q26).
+- **Afgør intet.** Hverken kæden eller `stage-b-verdict` venter på spørgejobbet eller læser dets svar. Hvert trin i de to job har `continue-on-error` og sin egen tidsgrænse, og spørgsmålet har sin egen grænse under trinnets (7 minutter), så et spørgsmål, der hænger, bliver til et svar, der ikke kom (`unreadable`), og ikke til et trin, der intet sagde.
+
+Det, koblingen ikke er:
+
+- **Den er ikke det, der giver lov.** I en PR-kørsel er workflow-filen kandidatens egen. Trinnet tjekker netop, at den er `main`s, men en PR, der ændrer filen, kan også ændre tjekket. Derfor kræver et genbrug (næste trin) også landingsværktøjets egen friske forespørgsel (P2.5).
+- **Et push til `main` får altid nej.** Kørslen selv er et åbent forsøg for sit eget input (Q19), så et push kører altid kæden, og det er de kørsler, der er bevis.
+- **Prisen** er en runner i under et halvt minut pr. kørsel og 7 til omkring 50 kald til GitHub pr. spørgsmål; loftet er 400.
+- **Q24 er ikke bygget:** jobbet spørger ikke aktivitetsloggen.
+
 ### Sådan lukker det fundene
 
 | Fund (6578368502) | Lukning | Test |
@@ -454,7 +473,7 @@ Reglen er holdt op mod 860 rigtige kørsler med 5378 job og 40629 trin, og mod h
 
 **Ikke bygget endnu (næste PR'er, i denne rækkefølge):**
 
-1. De ni job melder miljø; admission-jobbet henter `main`s hele historik som git-objekter (commits og træer, ingen filindhold), spørger værktøjet, før kode fra den bedømte commit har kørt, og melder svaret; skyggejobbet sammenligner svaret med kørslens udfald. Udstedelse, lagring og opslag af poster tages ud. Workflowet skal kunne læse Actions og checks (`actions: read`, `checks: read`). Hvis Anders vælger det (Q24): jobbet spørger også GitHubs aktivitetslog, om `main` er skrevet om eller slettet, siden inputlisten kom til. Afgør stadig intet.
+1. **Bygget i rev. 15 (D15.16), med én ændring:** det er et job for sig selv, der spørger, ikke admission-jobbet. ~~De ni job melder miljø; admission-jobbet henter `main`s hele historik som git-objekter (commits og træer, ingen filindhold), spørger værktøjet, før kode fra den bedømte commit har kørt, og melder svaret; skyggejobbet sammenligner svaret med kørslens udfald. Udstedelse, lagring og opslag af poster tages ud. Workflowet skal kunne læse Actions og checks (`actions: read`, `checks: read`).~~ Ikke bygget: at jobbet også spørger GitHubs aktivitetslog (Q24). Afgør stadig intet.
 2. Genbrug bag kontakten (afløser #2761), kun gennem `accept` på et svar fra samme job, med landingsværktøjets egen friske forespørgsel inden for vinduet (P2.5), gate 1's krav om, at admission kørte i den dømte kørsel, og frisk admission for den dispatchede release-kørsel (P2.1). **Før genbrug slås til** (review 6578368502): reglen for `main` fremover og grenbeskyttelsen er verificeret; aktivitetsloggen læses hel og giver nej, når historikken mangler eller er usikker; risikoen ved slettede kørsler har en ejer; og skygge og kobling holdes adskilt fra det, der giver lov.
 3. Release-buildet (afløser #2763).
 
@@ -510,7 +529,37 @@ Reglen er holdt op mod 860 rigtige kørsler med 5378 job og 40629 trin, og mod h
 - **Et admission-job, der fejler uden trin, er ikke set.** Det er set for shards (fem gange). Reglen for admission er sat efter dem.
 - **GitHub gemmer ikke trin for evigt:** kørsler fra juli og august lister job uden trin. Et grønt kædejob uden trin er ulæseligt, så en commit, hvis input `main` har haft længere, end GitHub gemmer trin, får intet genbrug. Hvor længe det er, er ikke målt; det er et nej, ikke et forkert ja.
 - Kædejobbenes navn i `ci.yml` og `agent3-full-diagnostics.yml` er udledt af workflow-filerne. Navnet i `build-and-release.yml` er læst af rigtige kørsler.
-- Koblingen: intet af dette afgør noget endnu.
+- Koblingen: intet af dette afgør noget endnu. (Rev. 15: koblingen er bygget som skygge, se D15.16 og efterprøvningen nedenfor; den afgør stadig intet.)
+
+### Koblingen: efterprøvning (rev. 15)
+
+**Prøvet i Actions med workflowets eget token:** kørsel 53042628567 på grenen `probe/stage-b-authority-contract` (commit `781277aa3d60aa59ef50f2241c4d5b789df97ede`, med denne PR's værktøjsfil: blob `6491294f82a6141025f6da3fe21435ff4faac02f`). Prøvens workflow er lavet af de rigtige filer: spørgejobbet, dets spørgetrin (40 linjer) og skyggejobbets trin (24 linjer) er taget, som de står i `exact-head-qualification.yml`, og de ni job bærer kædens eget meldetrin. Prøven tjekker selv, at det er sådan, linje for linje. Grenen er ikke en PR og skal ikke landes.
+
+- **De ni job:** et kaldt workflow med et admission-job og en shard-matrix gav ni job under de navne, værktøjet læser. `environment_of` læste netop én notits fra hvert af de ni check runs, bundet til sit job, og de nævnte ét miljø: `ubuntu26-py3.12.16`. Uden ventetid.
+- **Spørgerens miljø er kædens:** et job på samme image og samme Python lavede selv samme nøgle.
+- **Spørgejobbet, som det står:** prøvens commit har ikke `main`s maskineri, så der blev ikke spurgt (`none`). Jobbet tog 8 sekunder.
+- **Det samme job med én linje ændret** (den ref, trinnet holder maskineriet op mod, peger på checkouten selv): trinnet gik videre, spurgte, og svaret kom som jobbets outputs: `not-reusable` med reglen `incomplete`. En checkout er skåret af, så `main`s linje er ikke hel i den.
+- **Værktøjets eget `ask` for `main`s spids** (`9f3ff19f9bb685a3d73135ded7246129483e8990`), fra en klon med hele historikken: `not-reusable` med reglen `environment`, efter 10 kald og 11 sekunder. Den grønne kørsel på `main` (53027898699) har ikke meldt miljø, for koblingen er ikke landet. Ordene skrev værktøjet selv til jobbets outputs.
+- **Skyggejobbet** skrev i alle tre tilfælde netop én notits, som tælleværktøjets læser tager tilbage, og som er rapporten for det, spørgejobbet sagde, ved siden af de ni jobs udfald: `would-miss lookup=none rule=- actual=success`, `would-miss lookup=not-reusable rule=incomplete actual=success` og `would-miss lookup=not-reusable rule=environment actual=success`. Ingen advarsel.
+- **Rettighederne** `actions: read` og `checks: read` på jobbet, i et workflow, hvis egen ramme er `contents: read`, var nok til alt ovenfor.
+- **Den forrige prøve** (værktøjets kontrakt, afsnittet ovenfor) kørte igen på samme commit med den nye værktøjsfil og bestod (kørsel 53042628495).
+- To tidligere kørsler af denne prøve (53041892274 og 53042142874) endte røde på ét tjek i prøven selv, ikke i koblingen: første gang talte tjekket forkert, anden gang blev et udtryk i prøvens eget script udfyldt af Actions, før scriptet kørte. Alle øvrige tjek bestod i dem begge, med samme svar som ovenfor.
+
+**Verificeret lokalt:**
+
+- `tests/workflow_stage_b_authority.py`, 619 tjek (før 478). `ask`: et ja, hver af værktøjets ni regler som nej, et ja, der var for længe undervejs, et helt ja for et andet input og for et andet miljø end spørgerens, og elleve ting, der ikke er en verdikt. `shadow`: hvert ord ved siden af hvert udfald, og elleve par af ord, der ikke hænger sammen; ingen af dem bliver et ja.
+- `tests/workflow_stage_b_chain_verdict.py`, 438 tjek (før 400). De to job er læst som kode (hvem der venter på hvem, rettigheder, tidsgrænser, betingelser regnet ud for otte slags kørsler). Spørgetrinnet og skyggetrinnet er kørt, taget direkte fra workflow-filen, mod et kasseret repository med et program i stedet for `gh`: der spørges, når maskineriet er `main`s (samme input som `main` og et input, `main` aldrig har haft); der spørges ikke, når en af de seks filer er ændret (hver for sig), fjernet, mangler hos `main`, mangler begge steder, eller når `main` ikke er hentet; trinnet standser, hvis checkouten er en anden commit; og et værktøj uden svar giver `unreadable`.
+- **71 håndlavede mutationer** (24 i værktøjet, 38 i `exact-head-qualification.yml`, 9 i `_stage_b_slices.yml`); alle fanges. Én overlevede første gennemløb (`accept` bundet til svarets eget ord for miljøet) og fik en skarpere test. Otte blev kørt om for sig selv, fordi to sæt kørsler en overgang skrev i de samme mapper.
+- De øvrige kædetests består (fingerprint 129, skyggerapport 112), og repositoryets gates er grønne. Hele suiten på 195 workflow-tests er kørt på grenen: 189 grønne; de 6 røde er de samme, der er røde på urørt `main` i dette miljø.
+
+**Ikke verificeret:**
+
+- **Spørgejobbet har ikke kørt i `exact-head-qualification.yml` selv.** En kladde kører ikke Stage B, og indtil landing er maskineriet ikke `main`s, så også togets egen kørsel vil sige `none`. Det første rigtige spørgsmål i workflowet kommer med den første PR efter landing.
+- **Et ja gennem workflowet er ikke set.** Det kræver en grøn kørsel på `main`, hvor de ni job har meldt miljø, altså en kørsel efter landing. Vejen er gået i testen, med et fast ur.
+- **Samme nøgle i alle ni job er set i tre prøvekørsler,** ikke vist som regel. Giver GitHub to job i samme kørsel forskellig Python, er svaret `environment`: et nej, ikke et forkert ja.
+- **Et spørgejob, hvis runner forsvinder,** gør ikke kørslen rød, men dets eget check bliver rødt, som skyggejobbets ville i dag. Hvad landingsværktøjet gør ved det, er ikke prøvet.
+- **Spørgsmålets egen tidsgrænse** (7 minutter) er ikke set udløst.
+- **Merge group-kørsler** er kun regnet ud af betingelsen; repositoryet har ingen merge queue.
 
 ### Nye valg til Anders
 
@@ -527,3 +576,5 @@ Reglen er holdt op mod 860 rigtige kørsler med 5378 job og 40629 trin, og mod h
 | Q22 | Skal et overlap mellem en rød og en grøn kørsel på samme input være et nej, selv om den grønne sluttede sidst? | Ja (reviewet er enigt) |
 | Q23 | Skal en kæde, der blev afbrudt, mens den kørte (annulleret eller timeout), tælle som rød? | Ja (reviewet er enigt). Ellers kan en kæde, der hænger, stå som "intet bevis", mens et ældre grønt bliver ved med at træde i stedet. Prisen: en annulleret kørsel på `main` lukker genbruget, indtil næste grønne kørsel. I rev. 13 gælder det samme et admission-job, der sluttede rødt uden at liste et trin |
 | Q24 | Skal det være en skreven regel, at `main` aldrig skrives om, holdt af grenbeskyttelsen, og skal koblingen spørge GitHubs aktivitetslog og sige nej efter en omskrivning? | Ja til begge. `main` er skrevet om tre gange (sidst 11/9), alle før kæden fandtes. Værktøjet kan ikke se en omskrivning; aktivitetsloggen kan (ét kald) |
+| Q25 | Skal spørgsmålet stilles af et job for sig selv og ikke af admission-jobbet (D15.16)? | Ja, og det er sådan, det er bygget. Tokenet, der læser kørsler og checks, er så ikke i et job, der kører kandidatens tests, og release-workflowet får ingen nye rettigheder. Prisen er en runner i under et halvt minut pr. kørsel. Vælger du admission-jobbet i stedet, skal fem workflows have læseadgangen, release-workflowet iblandt |
+| Q26 | Skal koden for posten (`verdict-create`, `verdict-verify`, `shadow` i `stage_b_chain.py`) og dens tests tages ud nu? | Ja, i sin egen lille PR efter denne, så dette review kun handler om koblingen. Ingen workflow kalder den længere |
