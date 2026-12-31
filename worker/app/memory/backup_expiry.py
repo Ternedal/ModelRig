@@ -1,4 +1,4 @@
-"""While personal memory is on, backups that hold it do not outlive their 30 days (U2-M1i, activation stop 3).
+"""While personal memory or conversations are on, backups that hold them do not outlive their 30 days (U2-M1i, activation stop 3).
 
 Making a backup deletes the old ones beside it, but if backups are no longer made, nobody would. So the
 worker looks in every folder one has been made in, when it starts and four times a day.
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 from contextlib import asynccontextmanager
 from functools import wraps
@@ -74,7 +75,7 @@ class BackupExpiry:
 
 
 def compose_backup_expiry_lifespan(inner_lifespan: Callable[[Any], Any]) -> Callable[[Any], Any]:
-    """One for the process, while any part of personal memory is on, also if it is only read. Outermost: it
+    """One for the process, while any part of personal memory is on, also if it is only read, or conversations are. Outermost: it
     begins when the whole worker has started, so a start that fails deletes nothing, and it ends first.
 
     ``__wrapped__`` keeps pointing at the innermost owner, as in compose_health_warmup_lifespan.
@@ -86,6 +87,7 @@ def compose_backup_expiry_lifespan(inner_lifespan: Callable[[Any], Any]) -> Call
     async def composed(app: Any):
         async with inner_lifespan(app) as state:
             on = any(getattr(app.state, f"memory4_{part}_mounted", False) for part in ("write", "context"))
+            on = on or os.getenv("KALIV_CONVERSATIONS_API", "0") == "1"  # as the backend reads it: those are in the backups too
             expiry = BackupExpiry() if on else None
             try:
                 yield state
