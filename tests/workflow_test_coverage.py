@@ -448,6 +448,7 @@ expected_modules = {
     "test_publisher_recovery_signature_window_h6.py",
     "test_dc_l13_local_candidate_boundary.py",
     "test_dc_l14_reproducible_packaging.py",
+    "test_dc_l16_exact_task_authorization_single_read.py",
     "test_dc_l16_exact_task_single_read.py",
     "test_dc_l16_execution_admission_single_read.py",
     "test_dc_l16_human_selection_single_read.py",
@@ -493,7 +494,7 @@ observed_modules = {
 }
 check(
     observed_modules == expected_modules,
-    f"the sixty-three DC-L01–L16 test modules are present: {sorted(observed_modules)}",
+    f"the sixty-four DC-L01–L16 test modules are present: {sorted(observed_modules)}",
 )
 
 worker_requirements = code_of(root / "worker/requirements.txt")
