@@ -6,7 +6,7 @@ data class ChatResult(val content: String, val source: Source) {
 }
 
 private const val LEGACY_LOCAL_IDENTITY =
-    "Du er Kaliv, en personlig AI-assistent der kører på Anders' egen maskine. "
+    "Du er Kaliv, en personlig AI-assistent der kører på Anders' egen maskine."
 
 private const val LEGACY_LOCAL_TOOL_CLAIM =
     "- Du er en lokal assistent med værktøjer (bl.a. læse riggens status og " +
@@ -41,8 +41,10 @@ internal fun messagesForChatSource(
     val system = when (source) {
         ChatResult.Source.LOCAL -> configured
         ChatResult.Source.CLOUD -> {
-            val cloudSafe = configured
-                .replace(LEGACY_LOCAL_IDENTITY, "Du er Kaliv, en personlig AI-assistent. ")
+            var own = configured
+            while (own.startsWith(CLOUD_EXECUTION_IDENTITY)) own = own.removePrefix(CLOUD_EXECUTION_IDENTITY).trim()
+            val cloudSafe = own
+                .replace(LEGACY_LOCAL_IDENTITY, "Du er Kaliv, en personlig AI-assistent.")
                 .replace(LEGACY_LOCAL_TOOL_CLAIM, CLOUD_TOOL_BOUNDARY)
                 .trim()
             listOf(CLOUD_EXECUTION_IDENTITY, cloudSafe)

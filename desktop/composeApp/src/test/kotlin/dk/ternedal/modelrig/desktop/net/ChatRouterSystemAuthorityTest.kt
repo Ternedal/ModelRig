@@ -54,6 +54,17 @@ class ChatRouterSystemAuthorityTest {
         assertEquals(currentOnly, routed.drop(1))
     }
 
+    /** P2.2 on #2792: at the end of the trimmed text, and behind the line that is put in front. */
+    @Test
+    fun theLocalClaimDoesNotSurviveAloneOrBehindTheCloudLine() {
+        fun cloud(own: String) = messagesForChatSource(ChatResult.Source.CLOUD, conversation, "", own).first().content
+        val first = "Du er Kaliv, en personlig AI-assistent der kører på Anders' egen maskine."
+        val clean = cloud(first)
+        assertTrue(clean.endsWith("Du er Kaliv, en personlig AI-assistent."), clean)
+        assertEquals(clean, cloud(clean))
+        assertEquals(clean, cloud(clean.substringBefore("Du er Kaliv") + first))
+    }
+
     @Test
     fun cloudFallbackSelectsCloudSystemInsteadOfPreferredLocalSystem() {
         val routed = messagesForChatSource(

@@ -2,20 +2,21 @@ package dk.ternedal.modelrig.logic
 
 /**
  * Who Kaliv is, until the user writes something else in Settings, and what a cloud model is told
- * instead (the same rule as the desktop's `messagesForChatSource`).
+ * instead (the same rule as the desktop's `messagesForChatSource` and the rig's
+ * `execution_identity.for_cloud`, which has the last word when a person is chosen there).
  *
  * The default says that Kaliv runs on Anders' own machine. That is true on the rig. Sent to a cloud
  * model it made Kaliv claim, in a cloud answer, to be running at home.
  */
 object KalivPersona {
-    private const val LOCAL_IDENTITY = "Du er Kaliv, en personlig AI-assistent der kører på Anders' egen maskine. "
+    private const val LOCAL_IDENTITY = "Du er Kaliv, en personlig AI-assistent der kører på Anders' egen maskine."
     private const val LOCAL_TOOLS =
         "- Du er en lokal assistent med værktøjer (bl.a. læse riggens status og " +
         "tilføje noter) når de er slået til. Kald et værktøj når det giver mening — " +
         "beskriv det ikke bare, og pral ikke med evner du ikke bruger."
 
     const val DEFAULT =
-        LOCAL_IDENTITY +
+        LOCAL_IDENTITY + " " +
         "Du taler dansk, medmindre du bliver bedt om andet.\n\n" +
         "ABSOLUT VIGTIGST — tone:\n" +
         "- INGEN emojis. Slet ingen. Ikke 😊, ikke 🌟, ikke ✨, ikke 🌈. Aldrig.\n" +
@@ -42,12 +43,13 @@ object KalivPersona {
     /**
      * [system] for a cloud model: the two claims of the product's own default that are only true on
      * the rig are rewritten, and a line says where the answer is made. The user's own words are left
-     * as they are. Run twice it changes nothing more.
+     * as they are. Run twice it changes nothing more: the line is there once, and a text that
+     * already begins with it is still read for the two claims.
      */
     fun forCloud(system: String): String {
-        val own = system.trim()
-        if (own.startsWith(CLOUD_IDENTITY)) return own
-        val rest = own.replace(LOCAL_IDENTITY, "Du er Kaliv, en personlig AI-assistent. ").replace(LOCAL_TOOLS, CLOUD_TOOLS)
+        var rest = system.trim()
+        while (rest.startsWith(CLOUD_IDENTITY)) rest = rest.removePrefix(CLOUD_IDENTITY).trim()
+        rest = rest.replace(LOCAL_IDENTITY, "Du er Kaliv, en personlig AI-assistent.").replace(LOCAL_TOOLS, CLOUD_TOOLS)
         return listOf(CLOUD_IDENTITY, rest).filter { it.isNotBlank() }.joinToString("\n\n")
     }
 }

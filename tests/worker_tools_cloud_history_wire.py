@@ -33,6 +33,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import main_impl as MAIN  # noqa: E402
 import app.ollama_client as oc  # noqa: E402
+from app.execution_identity import for_cloud  # noqa: E402
 
 passed = failed = 0
 
@@ -134,7 +135,7 @@ def run():
             _ = resp.content
             if sent:
                 msgs = sent[0]["body"]["messages"]
-                check(any(m["role"] == "system" and m["content"] == "LEGACY PERSONA" for m in msgs),
+                check(any(m["role"] == "system" and m["content"] == for_cloud("LEGACY PERSONA") for m in msgs),
                       "cloud: a leading legacy persona is kept as an instruction")
                 check(non_system(sent[0]["body"]) == [{"role": "user", "content": CURRENT}],
                       "cloud: still only the current user message besides instructions")

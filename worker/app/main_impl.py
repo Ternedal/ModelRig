@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 from . import ollama_client as oc
 from . import rag
 from .env_compat import legacy_names_in_use
-from . import body_session, person_runtime
+from . import body_session, execution_identity, person_runtime
 from .store import DocStore
 
 VERSION = "1.58.143"
@@ -1160,6 +1160,10 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" 
     # takes precedence over the client's persona text; with no person
     # selected the client's prompt is used exactly as before.
     system_text, person = person_runtime.resolve_system_prompt(req.system)
+    if system_text and req.cloud_base_url:
+        # After the person is resolved: the client corrected its own text, not the person's (U4).
+        # The address decides, not the key: a key alone is answered by the rig's own model.
+        system_text = execution_identity.for_cloud(system_text)
     if system_text:
         messages.append({"role": "system", "content": system_text})
     trimmed = _trim_history(req.history)
@@ -1182,6 +1186,8 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" 
         # instruction, not conversation, and is kept. Either field counts: a
         # cloud URL without a key is still a cloud upstream.
         trimmed = [m for m in trimmed[:1] if m.role == "system"]
+        if trimmed and req.cloud_base_url:
+            trimmed[0].content = execution_identity.for_cloud(trimmed[0].content)
     messages.extend(m.model_dump() for m in trimmed)
 
     sources: list[str] = []
