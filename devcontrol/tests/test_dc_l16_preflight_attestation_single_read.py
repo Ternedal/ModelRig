@@ -21,6 +21,7 @@ for entry in (ROOT / "tests" / "support", ROOT / "devcontrol" / "src"):
         sys.path.insert(0, str(entry))
 
 from kaliv_dev_control import (  # noqa: E402
+    _single_read,
     _improvement_pilot_integration_human_selection_impl as selection,
     _improvement_pilot_runtime_preflight_attestation_impl as impl,
     improvement_pilot_integration_selection_candidate as candidate,
@@ -159,15 +160,15 @@ class SingleRead(unittest.TestCase):
                 self.same(document, (path, "subclass"))
         self.same(OrderedDict(self.document), "another mapping")
         for value in ({"a": [OrderedDict()]}, {1: "a"}, {"a": ("b",)}, {"a": Text("b")}, {Text("a"): 1}):
-            with self.assertRaises(impl._NotPlainJson):
-                impl._plain_json_copy(value, budget=iter(range(99)))
+            with self.assertRaises(_single_read._NotPlainJson):
+                _single_read._copy(value, budget=iter(range(99)))
         plain = {"a": [None, True, 1, 1.0, "b", {}]}
-        out = impl._plain_json_copy(plain, budget=iter(range(99)))
+        out = _single_read._copy(plain, budget=iter(range(99)))
         self.assertEqual(out, plain)
         self.assertIsNot(out["a"], plain["a"])
 
-        with self.assertRaises(impl._NotPlainJson):
-            impl._plain_json_copy([0] * 9, budget=iter(range(9)))
+        with self.assertRaises(_single_read._NotPlainJson):
+            _single_read._copy([0] * 9, budget=iter(range(9)))
 
     def test_the_packet_is_read_from_the_copy_that_was_looked_at(self):
         seen = []
@@ -211,8 +212,8 @@ class SingleRead(unittest.TestCase):
 
     def test_the_limits_leave_room_for_a_real_document(self):
         found = list(places(self.document))
-        self.assertLess(len(found) * 8, impl._PLAIN_MAX_VALUES)
-        self.assertLess(max(len(path) for path, _ in found) * 3, impl._PLAIN_MAX_DEPTH)
+        self.assertLess(len(found) * 8, _single_read._PLAIN_MAX_VALUES)
+        self.assertLess(max(len(path) for path, _ in found) * 3, _single_read._PLAIN_MAX_DEPTH)
 
     def test_a_subclass_is_built_the_ordinary_way(self):
         class Child(Attestation):
