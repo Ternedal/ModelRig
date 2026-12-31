@@ -62,7 +62,14 @@ class ChatRouterSystemAuthorityTest {
         val clean = cloud(first)
         assertTrue(clean.endsWith("Du er Kaliv, en personlig AI-assistent."), clean)
         assertEquals(clean, cloud(clean))
-        assertEquals(clean, cloud(clean.substringBefore("Du er Kaliv") + first))
+        val line = clean.substringBefore("\n\n")
+        assertEquals(clean, cloud(line + first))
+        assertEquals("$line\n\nVær sjov.\n\nOg kort.", cloud("Vær sjov.\n$line\nOg kort."), "further down: moved to the top")
+        val android = "- Du er en lokal assistent med værktøjer (bl.a. læse riggens status og tilføje noter) når de er slået til. " +
+            "Kald et værktøj når det giver mening — beskriv det ikke bare, og pral ikke med evner du ikke bruger."
+        for (copied in listOf(android, android.substringBefore(" — ") + ".")) {
+            assertEquals("$line\n\n- Brug kun værktøjer, hvis den aktuelle kørselsvej eksplicit stiller dem til rådighed.", cloud(copied))
+        }
     }
 
     @Test

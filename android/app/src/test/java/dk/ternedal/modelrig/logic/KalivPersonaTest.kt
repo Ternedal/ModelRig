@@ -46,6 +46,12 @@ class KalivPersonaTest {
         val line = KalivPersona.CLOUD_IDENTITY
         val cloud = KalivPersona.forCloud(KalivPersona.DEFAULT)
         for (before in listOf(line, "$line\n\n", "$line $line\n")) assertEquals(before, cloud, KalivPersona.forCloud(before + KalivPersona.DEFAULT))
+        assertEquals("further down: moved to the top", "$line\n\nVær sjov.\n\nOg kort.", KalivPersona.forCloud("Vær sjov.\n$line\nOg kort."))
+        val android = "- Du er en lokal assistent med værktøjer (bl.a. læse riggens status og tilføje noter) når de er slået til. " +
+            "Kald et værktøj når det giver mening — beskriv det ikke bare, og pral ikke med evner du ikke bruger."
+        for (copied in listOf(android, android.substringBefore(" — ") + ".")) {
+            assertEquals("$line\n\n- Brug kun værktøjer, hvis den aktuelle kørselsvej eksplicit stiller dem til rådighed.", KalivPersona.forCloud(copied))
+        }
         assertEquals("in the middle of the user's own", "$line\n\nHej. Du er Kaliv, en personlig AI-assistent. Vær sjov.",
             KalivPersona.forCloud("Hej. $first Vær sjov."))
     }

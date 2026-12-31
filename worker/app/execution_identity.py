@@ -30,9 +30,7 @@ CLAIMS = (
 def for_cloud(system: str) -> str:
     """[system] with where it runs said first, once, and the product's claims about the rig
     rewritten. Everything else is left as it was written."""
-    rest = system.strip()
-    while rest.startswith(CLOUD_IDENTITY):
-        rest = rest[len(CLOUD_IDENTITY):].strip()
+    rest = "\n\n".join(part for part in map(str.strip, system.split(CLOUD_IDENTITY)) if part)
     for claim, instead in CLAIMS:
         rest = rest.replace(claim, instead)
     return "\n\n".join(part for part in (CLOUD_IDENTITY, rest) if part)

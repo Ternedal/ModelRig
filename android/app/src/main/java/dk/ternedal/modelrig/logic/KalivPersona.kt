@@ -14,6 +14,10 @@ object KalivPersona {
         "- Du er en lokal assistent med værktøjer (bl.a. læse riggens status og " +
         "tilføje noter) når de er slået til. Kald et værktøj når det giver mening — " +
         "beskriv det ikke bare, og pral ikke med evner du ikke bruger."
+    /** The desktop's shorter line; a text can be copied from one app's settings to the other's. */
+    private const val DESKTOP_TOOLS =
+        "- Du er en lokal assistent med værktøjer (bl.a. læse riggens status og " +
+        "tilføje noter) når de er slået til. Kald et værktøj når det giver mening."
 
     const val DEFAULT =
         LOCAL_IDENTITY + " " +
@@ -43,13 +47,13 @@ object KalivPersona {
     /**
      * [system] for a cloud model: the two claims of the product's own default that are only true on
      * the rig are rewritten, and a line says where the answer is made. The user's own words are left
-     * as they are. Run twice it changes nothing more: the line is there once, and a text that
-     * already begins with it is still read for the two claims.
+     * as they are. Run twice it changes nothing more: the line is there once, first, wherever it
+     * stood before.
      */
     fun forCloud(system: String): String {
-        var rest = system.trim()
-        while (rest.startsWith(CLOUD_IDENTITY)) rest = rest.removePrefix(CLOUD_IDENTITY).trim()
-        rest = rest.replace(LOCAL_IDENTITY, "Du er Kaliv, en personlig AI-assistent.").replace(LOCAL_TOOLS, CLOUD_TOOLS)
+        val own = system.split(CLOUD_IDENTITY).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
+        val rest = own.replace(LOCAL_IDENTITY, "Du er Kaliv, en personlig AI-assistent.")
+            .replace(LOCAL_TOOLS, CLOUD_TOOLS).replace(DESKTOP_TOOLS, CLOUD_TOOLS)
         return listOf(CLOUD_IDENTITY, rest).filter { it.isNotBlank() }.joinToString("\n\n")
     }
 }

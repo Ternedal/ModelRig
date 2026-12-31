@@ -12,6 +12,12 @@ private const val LEGACY_LOCAL_TOOL_CLAIM =
     "- Du er en lokal assistent med værktøjer (bl.a. læse riggens status og " +
         "tilføje noter) når de er slået til. Kald et værktøj når det giver mening."
 
+// Android's longer line; a text can be copied from one app's settings to the other's.
+private const val ANDROID_LOCAL_TOOL_CLAIM =
+    "- Du er en lokal assistent med værktøjer (bl.a. læse riggens status og " +
+        "tilføje noter) når de er slået til. Kald et værktøj når det giver mening — " +
+        "beskriv det ikke bare, og pral ikke med evner du ikke bruger."
+
 private const val CLOUD_EXECUTION_IDENTITY =
     "KØRSELSIDENTITET: Denne modelkørsel foregår via en cloud-model. " +
         "Den foregår ikke på brugerens egen maskine; påstå ikke at den gør."
@@ -41,10 +47,10 @@ internal fun messagesForChatSource(
     val system = when (source) {
         ChatResult.Source.LOCAL -> configured
         ChatResult.Source.CLOUD -> {
-            var own = configured
-            while (own.startsWith(CLOUD_EXECUTION_IDENTITY)) own = own.removePrefix(CLOUD_EXECUTION_IDENTITY).trim()
-            val cloudSafe = own
+            val cloudSafe = configured.split(CLOUD_EXECUTION_IDENTITY)
+                .map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
                 .replace(LEGACY_LOCAL_IDENTITY, "Du er Kaliv, en personlig AI-assistent.")
+                .replace(ANDROID_LOCAL_TOOL_CLAIM, CLOUD_TOOL_BOUNDARY)
                 .replace(LEGACY_LOCAL_TOOL_CLAIM, CLOUD_TOOL_BOUNDARY)
                 .trim()
             listOf(CLOUD_EXECUTION_IDENTITY, cloudSafe)

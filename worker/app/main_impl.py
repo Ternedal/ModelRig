@@ -860,9 +860,17 @@ async def _final_answer(messages: list[dict], model: str | None,
 
 
 def _cloud_upstream(req: "ToolChatReq") -> bool:
-    """Is the answering model off the rig? A cloud URL without a key is still a cloud
-    upstream (the same rule as the history cut in _tools_chat_turn and as voice)."""
+    """May this turn's content be on its way off the rig? The careful reading, for what is held
+    back: either field counts (the same rule as the history cut in _tools_chat_turn and as voice).
+    Where the turn IS answered is [_answered_in_the_cloud]."""
     return bool(req.cloud_key or req.cloud_base_url)
+
+
+def _answered_in_the_cloud(req: "ToolChatReq") -> bool:
+    """Where chat_tools sends the turn: the address decides. A key alone is answered by the rig's
+    own model, and such a turn is local also when it is parked for an approval; called cloud, it
+    was taken up again in the cloud with the local model's text and the tool's result."""
+    return bool(req.cloud_base_url)
 
 
 def _rag_cloud_allowed(req: "ToolChatReq") -> bool:
@@ -1160,9 +1168,8 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" 
     # takes precedence over the client's persona text; with no person
     # selected the client's prompt is used exactly as before.
     system_text, person = person_runtime.resolve_system_prompt(req.system)
-    if system_text and req.cloud_base_url:
+    if system_text and _answered_in_the_cloud(req):
         # After the person is resolved: the client corrected its own text, not the person's (U4).
-        # The address decides, not the key: a key alone is answered by the rig's own model.
         system_text = execution_identity.for_cloud(system_text)
     if system_text:
         messages.append({"role": "system", "content": system_text})
@@ -1186,7 +1193,7 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" 
         # instruction, not conversation, and is kept. Either field counts: a
         # cloud URL without a key is still a cloud upstream.
         trimmed = [m for m in trimmed[:1] if m.role == "system"]
-        if trimmed and req.cloud_base_url:
+        if trimmed and _answered_in_the_cloud(req):
             trimmed[0].content = execution_identity.for_cloud(trimmed[0].content)
     messages.extend(m.model_dump() for m in trimmed)
 
@@ -1252,7 +1259,7 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" 
         user_msg["images"] = [req.image_base64]
     messages.append(user_msg)
 
-    origin = "cloud" if _cloud_upstream(req) else "local"
+    origin = "cloud" if _answered_in_the_cloud(req) else "local"
     # Which pictures this conversation holds, for video_generate's "latest" (#2459). Set for
     # exactly this turn's tool calls and taken away again: a parked confirmation continues in
     # another request, without it, and falls back like an older client.
