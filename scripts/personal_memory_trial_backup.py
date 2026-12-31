@@ -75,7 +75,7 @@ class _Border:
                 return
             if stat.S_ISREG(there.st_mode) and there.st_nlink > 1:
                 self._no(name)
-        elif not (reads and any(_within(code, real) for code in self.code)) and real != os.path.normcase(os.devnull):
+        elif not (reads and any(_within(code, real) for code in self.code)) and os.path.normcase(name) != os.path.normcase(os.devnull):
             self._no(name)
 
     def __call__(self, event, args):
