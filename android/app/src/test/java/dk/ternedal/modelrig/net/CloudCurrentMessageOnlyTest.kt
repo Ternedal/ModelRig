@@ -25,7 +25,7 @@ class CloudCurrentMessageOnlyTest {
     @Test
     fun turnKeepsLeadingInstructionsAndCurrentMessageOnly() {
         assertEquals(
-            listOf("system" to "Du er Kaliv.", "user" to "hvad er klokken"),
+            listOf("system" to dk.ternedal.modelrig.logic.KalivPersona.forCloud("Du er Kaliv."), "user" to "hvad er klokken"),
             cloudTurnMessages(conversation),
         )
     }

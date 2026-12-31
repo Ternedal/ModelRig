@@ -16,7 +16,8 @@ The current inventory covers:
 - Agent 3 run, read-review, replan, replan-preview, memory, memory-grant, plan,
   task-plan and approval-use databases;
 - home-rig pilot grant/audit/data-sharing stores;
-- the notes directory used by `note_append`.
+- the notes directory used by `note_append`;
+- the conversations on the rig (below).
 
 Every per-store environment override is honoured. Relative overrides in
 `modelrig.env` are evaluated from the appliance runtime working directory, just
@@ -197,7 +198,7 @@ killed left, and can be deleted.
 A backup that holds personal memory is deleted when it is more than 30 days old (Anders, 29/12), so what has been
 forgotten goes from the backups too. It happens when a new backup is made in the same folder, with
 `python -m worker.app.backup prune --out FOLDER`, and four times a day by the worker while personal memory is on, also if it is only read, in
-every folder a backup has been made in. Backups without personal memory stay.
+every folder a backup has been made in. Backups without personal memory and without conversations stay.
 
 - **It counts wherever it lies in the backup**: a copy of the memory store among the notes is found by what it is, not by
   its name, also if it is damaged, as long as its mark or its tables are there. A log beside a store of memories
@@ -231,7 +232,31 @@ every folder a backup has been made in. Backups without personal memory stay.
 - **It is also deleted if it is the only one.** Make new ones, for instance with the daily task.
 - An archive you have moved or copied to another folder is not found. Delete it yourself.
 - Memories forgotten since the backup was made come back with a restore. Forget them again.
-- The conversations on the rig are **not** in the backup.
+
+## The conversations on the rig
+
+They are in the backup from schema 3 on, as the backend keeps them (`conversations/` beside its device list, or
+`MODELRIG_CONVERSATIONS_DIR`), also if the backend runs meanwhile. The phone's and the desktop's own copies are not.
+
+- **Such a backup is deleted after 30 days** (Anders, 29/12), as one with personal memory: when a new one is made, by
+  `prune`, and by the worker while `KALIV_CONVERSATIONS_API=1`. On a rig with conversations that is every backup.
+- **What is deleted stays deleted.** A restore puts the two lists of deleted conversations together, and does not put
+  back what is on either. If one of the lists cannot be read, no conversation is put back: a list that is damaged in the
+  backup makes it `DAMAGED conversations`, and `--skip-damaged` restores the rest. Only a line as the backend writes it
+  can be read; the backend itself takes some more.
+- **It can delete here.** A conversation that is here, and deleted in the backup, goes when Kaliv starts. That needs
+  `--force`, and it says `DELETED HERE` and which.
+- **Newer messages are kept.** If the conversation here has all that is in the backup and goes on, it is left as it is,
+  also with `--force`. If it is another than in the backup, or Kaliv cannot read it, only `--force` replaces it, it says
+  `REPLACED` and which, and what was only here is gone.
+- A conversation that Kaliv could not read where the backup was made is in it as it is. It is put back only where there
+  is none, and it is said.
+- If those here and those in the backup are together more than Kaliv reads (1 GiB, or 200 000 ids), nothing is restored.
+- The restore needs the backend to be stopped, also one with another device list that uses the same folder.
+- **Among the notes** a conversation is not taken in as a note: not where the one folder is in the other, and not by a
+  link or a hard link to it, which is said as `NOT IN THE BACKUP`. A copy among the notes is taken in, and gives the
+  backup 30 days too, if it is a file that begins as a log does. In an archive, or with something before it, it is not seen. If the backend
+  takes a conversation away in the moment the backup looks for them, it gets 30 days whatever is in it.
 
 ## Guarantees
 

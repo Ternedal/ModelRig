@@ -69,7 +69,7 @@ class RecordedRagDesktopTest {
     ): String {
         DesktopRagTurn.run(
             RagClient(rig.base, "t"), "Hvad står der?", "qwen", null,
-            stillWritable = stillWritable, onSources = {}, onPhase = {},
+            stillWritable = stillWritable, onSources = {}, onPhase = {}, system = " PERSONA 4410\n",
             conversations = ConversationClient(rig.base, "t"), localIsRig = true,
             conversationRef = conv, userMessageId = idA, rigKey = keyA,
             binding = binding, bind = bind,
@@ -84,6 +84,7 @@ class RecordedRagDesktopTest {
         assertEquals(conv, recorded.headers["x-kaliv-conversation-id"])
         assertEquals(idA, recorded.headers["x-kaliv-client-message-id"])
         assertTrue(rig.seen.single { it.method == "PUT" }.body.contains("\"source\":\"rag\""))
+        assertTrue(recorded.body.contains("\"system\":\"PERSONA 4410\""), "who answers (U4-P2a): ${recorded.body}")
         // Higher sequence numbers are the rig's word too (the accepted Android slice's nit).
         for (seq in listOf("2", "42")) {
             rig.rag = { Triple(200, answer("Svar"), seq) }

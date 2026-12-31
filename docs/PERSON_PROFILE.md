@@ -95,12 +95,15 @@ arbejdsmappe).
 - Backend-forwarding `/api/v1/persons` bag device-token: landet. Lukket
   allowlist af under-ruter; ugyldige id'er og ukendte handlinger afvises
   FØR workeren nås; kræver loopback-worker.
-- Runtime-binding: landet for `tools/chat` og `tools/chat/stream` (den vej
-  Android altid bruger). Med en valgt person med aktiv revision vinder
+- Runtime-binding: landet for `tools/chat` og `tools/chat/stream` (værktøjer
+  slået til), for talte ture (`voice/converse/*`, U4-P1, kun når riggens egen
+  model svarer) og for spørgsmål til dokumenter (`rag/chat` og `rag/query`,
+  U4-P2a; reglen om kun at bruge konteksten står efter personens tekst). Med en valgt person med aktiv revision vinder
   registrets personality over klientens `system`-tekst, og svaret bærer
   `person` (person_id, person_revision, personality_revision). Uden valgt
   person er adfærden uændret. Plain `/api/v1/chat` går direkte til Ollama
-  uden om workeren og er IKKE bundet — kendt hul for desktop-plain-chat.
+  uden om workeren og er IKKE bundet — kendt hul for almindelig chat uden
+  værktøjer, på både Windows og Android (U4-P2b).
 - Voice-binding: landet, og den virker mod VoiceRig som den er i dag.
   Personens voice-`source_id` er VoiceRigs **`.mrvoice`-pakkenavn** (fx
   `kaliv.mrvoice`). Med en aktiv person sender workeren `voice_package` til

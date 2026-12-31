@@ -78,7 +78,7 @@ class RecordedRagTurnTest {
             conversationRef = conv, userMessageId = idA, userText = "Hvad står der?", model = "qwen",
             binding = binding, bind = { true }, stop = stop,
         ) { client, recorded, register ->
-            client.ragChatStream("Hvad står der?", "qwen", null, registerCall = register, record = recorded,
+            client.ragChatStream("Hvad står der?", "qwen", null, system = "PERSONA 4410", registerCall = register, record = recorded,
                 onSources = {}, onDelta = { out.append(it) })
         }
         return out.toString()
@@ -99,6 +99,7 @@ class RecordedRagTurnTest {
         assertEquals(conv, recorded.getHeader(ConversationClient.CONVERSATION_HEADER))
         assertEquals(idA, recorded.getHeader(ConversationClient.MESSAGE_HEADER))
         assertEquals("rag", JSONObject(creates.single()).getString("source"))
+        assertEquals("who answers (U4-P2a)", "PERSONA 4410", JSONObject(recorded.body.clone().readUtf8()).getString("system"))
         // Higher sequence numbers are the rig's word too (review nit, comment 7845719802).
         for (seq in listOf("2", "42")) {
             rag = { MockResponse().setHeader(ConversationTurnRefusedException.USER_SEQ_HEADER, seq).setBody(answerBody("Svar")) }
@@ -256,7 +257,7 @@ class RecordedRagTurnTest {
     fun theChatScreenSendsDocumentTurnsThroughTheRecordedTurn() {
         val ui = java.io.File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
         assertEquals(2, Regex("""RecordedRigTurn\.rag\(""").findAll(ui).count())
-        assertEquals(2, Regex("""ragChatStream\(t, rigModel, srcFilter, registerCall = hook, record = recorded,""").findAll(ui).count())
+        assertEquals(2, Regex("""ragChatStream\(t, rigModel, srcFilter, system = sys, registerCall = hook, record = recorded,""").findAll(ui).count())
         assertEquals("no unrecorded document call", 2, Regex("""\.ragChatStream\(""").findAll(ui).count())
         // Review mutation C: the reply is saved under the derived reply id on send and retry.
         // U1-S3f rev. 1: the reply id comes through RecordedToolSave.plan, which gives it unchanged
