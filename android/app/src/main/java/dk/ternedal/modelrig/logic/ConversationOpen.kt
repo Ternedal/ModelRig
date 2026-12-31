@@ -47,6 +47,25 @@ class ConversationOpen {
         return load(begin(), ready, { read(requested) }, publish)
     }
 
+    /**
+     * U5-V4b: a conversation was chosen on the chat's own screen, where Send, the queue and the
+     * microphone still are. The caller closed the chat with [begin] in the very step of the press,
+     * not in the effect that opens it. [still] then decides, and [go] navigates; if the choice no
+     * longer holds, or the user has gone elsewhere meanwhile, nothing is opened, and nothing else
+     * is chosen in its place.
+     */
+    suspend fun choose(chosen: Int, still: suspend () -> Boolean, go: () -> Unit) {
+        val holds = try {
+            still()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        if (chosen != current) return
+        if (holds) go() else none()
+    }
+
     /** A saved conversation is being opened, in the same step as the list is cleared. */
     internal fun begin(): Int { state = State.LOADING; return ++current }
 
