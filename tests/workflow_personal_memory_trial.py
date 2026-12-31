@@ -737,12 +737,13 @@ class AtTheRig(unittest.TestCase):
         self.assertIn("0 enheder hedder ''", said[-1])
 
     def test_what_the_rig_has_is_shown_or_it_is_said_that_it_was_not_seen(self):
-        it, long = mock.Mock(lost=None), "ord " * 40
-        it.on_the_rig.side_effect = [[("i1", 5, "Digt", [("user", "a"), ("assistant", "b"), ("user", "Et\nkort  digt"), ("assistant", long)]), ("i2", 1, "", [])],
-                                     [], trial.Refused("Riggen svarede 503.")]
-        self.assertEqual(self._said(it, *["samtaler"] * 3), [
-            "  Digt: 4 beskeder (id i1, revision 5)", "    spurgt: Et kort digt", f"    svaret: {long[:100]} ...", "  (uden titel): 0 beskeder (id i2, revision 1)", "  I alt 2.",
-            "  Riggen har ingen samtaler.", "  Ikke set: Riggen svarede 503."])
+        it, long = mock.Mock(lost=None), "ord " * 39 + "sidst"
+        there = [("i1", 5, "Digt", [("user", "a"), ("assistant", "b"), ("user", "Et\nkort  digt"), ("assistant", long)]), ("i2", 1, "", [])]
+        it.on_the_rig.side_effect = [there, there, there, [], trial.Refused("Riggen svarede 503.")]
+        self.assertEqual(self._said(it, "samtaler", "samtaler I1", "samtaler i3", "samtaler", "samtaler i1"), [
+            f"  Digt: 4 beskeder (id i1, revision 5)\n    spurgt: Et kort digt\n    svaret: {long[:100]} ...\n  (uden titel): 0 beskeder (id i2, revision 1)\n  I alt 2.",
+            f"  Digt: 4 beskeder (id i1, revision 5)\n    spurgt: a\n    svaret: b\n    spurgt: Et kort digt\n    svaret: {long}\n  I alt 2.",
+            "  Riggen har ikke samtalen i3. I alt 2.", "  Riggen har ingen samtaler.", "  Ikke set: Riggen svarede 503."])  # each in one piece
 
     def _asked(self, *answers):
         """A trial whose rig gives these answers, one after the other: a status and a body, or what is raised."""
@@ -760,48 +761,83 @@ class AtTheRig(unittest.TestCase):
         return it, given
 
     def test_what_is_seen_is_whole_and_from_one_moment(self):
-        def listed(**revisions):
-            return 200, {"conversations": [{"id": i, "revision": r} for i, r in revisions.items()], "has_more": False}
+        a, b = "4b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a10", "4b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a11"
 
-        def read(ident, revision, *said, **more):
-            return 200, {"conversation": {"id": ident, "revision": revision, "title": "T", "message_count": len(said)}, "has_more": False,
-                         "messages": [{"seq": n, "role": "user", "content": text} for n, text in enumerate(said, 1)], **more}
-        whole = [("a", 3, "T", [("user", "x"), ("user", "y")])]
-        short = read("a", 3, "x")
-        short[1]["conversation"]["message_count"] = 2
-        gap = read("a", 3, "x", "y")
-        gap[1]["messages"][1]["seq"] = 3
-        good = (listed(a=3), read("a", 3, "x", "y"), listed(a=3))
+        def listed(**revisions):
+            return 200, {"conversations": [{"id": {"a": a, "b": b}[i], "revision": r, "unavailable": False} for i, r in revisions.items()], "has_more": False}
+
+        def read(revision, *said):
+            return 200, {"conversation": {"id": a, "revision": revision, "title": "T", "message_count": len(said), "last_seq": len(said)}, "has_more": False,
+                         "messages": [{"seq": n, "role": "user", "content": text} for n, text in enumerate(said, 1)]}
+        whole = [(a, 3, "T", [("user", "x"), ("user", "y")])]
+        good = (listed(a=3), read(3, "x", "y"), listed(a=3))
         for what, answers, seen in (
             ("still", good, whole), ("none", (listed(), listed()), []),
-            ("a message meanwhile", (listed(a=2), read("a", 3, "x", "y"), *good), whole),
-            ("a message after it was read", (listed(a=2), read("a", 2, "x"), listed(a=3), *good), whole),
+            ("a message meanwhile", (listed(a=2), read(3, "x", "y"), *good), whole),
+            ("a message after it was read", (listed(a=2), read(2, "x"), listed(a=3), *good), whole),
             ("a new one meanwhile", (listed(), listed(a=3), *good), whole),
-            ("one deleted meanwhile", (listed(a=3, b=1), read("a", 3, "x", "y"), (410, "{}"), listed(a=3), *good), whole),
+            ("one deleted meanwhile", (listed(a=3, b=1), read(3, "x", "y"), (410, "{}"), listed(a=3), *good), whole),
         ):
             with self.subTest(what):
                 it, given = self._asked(*answers)
                 self.assertEqual((it.on_the_rig(), list(given)), (seen, []))
-        moving = (listed(a=2), read("a", 3, "x", "y"))
+        moving = (listed(a=2), read(3, "x", "y"))
         for what, answers in {
             "never still": moving * 3, "refused": [(403, "{}")], "no answer": [TimeoutError()], "cut off": [http.client.IncompleteRead(b"")],
             "not JSON": [(200, "<html>")], "no list": [(200, "[]")], "no conversations": [(200, {"has_more": False})], "more of them": [(200, {"conversations": [], "has_more": True})],
-            "one that cannot be read": [(200, {"conversations": [{"id": "a", "revision": 1, "unavailable": True}], "has_more": False})],
-            "one that is refused": [listed(a=3), (503, "{}"), listed(a=3)], "fewer messages than it has": [listed(a=3), short], "one is missing": [listed(a=3), gap],
-            "more messages": [listed(a=3), read("a", 3, "x", "y", has_more=True)], "the last list fails": [*good[:2], (500, "{}")],
+            "one that is refused": [listed(a=3), (503, "{}"), listed(a=3)], "the last list fails": [*good[:2], (500, "{}")],
         }.items():
+            with self.subTest(what), self.assertRaises(trial.Refused):
+                self._asked(*answers)[0].on_the_rig()
+
+        # Every field that is used, away and as everything else than it is, in the list before, the reading and the list after.
+        def places(value, *path):
+            if isinstance(value, (dict, list)):
+                for key in value if isinstance(value, dict) else range(len(value)):
+                    yield (*path, key)
+                    yield from places(value[key], *path, key)
+        wrong = [None, True, 0, 7, 1.0, "", "7", [], {}, [None], {"a": 1}]
+        tried = 0
+        for n in range(3):
+            for path in places(good[n][1]):
+                for other in [*wrong, KeyError]:
+                    answers = json.loads(json.dumps(good))
+                    at = answers[n][1]
+                    for key in path[:-1]:
+                        at = at[key]
+                    if other is KeyError:
+                        del at[path[-1]]
+                    elif path[-1] in ("title", "content") and isinstance(other, str) or other == at[path[-1]] and type(other) is type(at[path[-1]]):
+                        continue  # as good as what is there
+                    else:
+                        at[path[-1]] = other
+                    tried += 1
+                    with self.subTest(answer=n, path=path, other=other), self.assertRaises(trial.Refused):
+                        # What still fits is read again, and is then wrong again: never shown, and never something else than Refused.
+                        self._asked(*[tuple(one) for one in answers] * 3, *[(500, "{}")] * 3)[0].on_the_rig()
+        self.assertGreater(tried, 300)
+        twice = listed(a=3)
+        twice[1]["conversations"] *= 2
+        other = read(3, "x", "y")
+        other[1]["conversation"]["id"] = b
+        for right, wrong_everywhere in ((json.dumps(a), '"../devices"'), ('"revision": 3', '"revision": 0')):  # the same in all three
+            with self.subTest(wrong_everywhere), self.assertRaises(trial.Refused):
+                self._asked(*[(200, json.dumps(said).replace(right, wrong_everywhere)) for _, said in good])[0].on_the_rig()
+        for what, answers in {"named twice": [twice, twice], "another than was asked for": [listed(a=3), other, listed(a=3)]}.items():
             with self.subTest(what), self.assertRaises(trial.Refused):
                 self._asked(*answers)[0].on_the_rig()
 
     def test_the_scripts_own_device_is_there_from_the_start_or_there_is_no_trial(self):
         code, ours = (200, {"code": "AAAA-BBBB"}), (200, {"device_id": "s1", "token": "t"})
-        it, given = self._asked(code, ours, (200, {}))
+        said = {"device_id": "s1", "grant": "conversations", "enabled": True}
+        it, given = self._asked(code, ours, (200, said))
         it.begin_reading()
         self.assertEqual(list(given), [])
         Path(it.env["MODELRIG_DATA"]).write_text(json.dumps({"devices": [{"id": "s1", "name": "scriptet selv"}, {"id": "a1", "name": "pc"}]}), encoding="utf-8")
         self.assertEqual(it.devices(), [("a1", "pc", [])])
         for answers in ([(500, "")], [code, TimeoutError()], [code, (200, "{")], [code, (200, {"device_id": "s1"})], [code, (429, "{}")],
-                        [code, ours, (503, "{}")], [code, ours, ConnectionResetError()]):
+                        [code, (200, {"device_id": "s1", "token": ""})], [code, ours, (503, "{}")], [code, ours, ConnectionResetError()], [code, ours, (200, {})],
+                        *([code, ours, (200, {**said, key: other})] for key, other in (("device_id", "s2"), ("grant", "personal_memory"), ("enabled", False)))):
             with self.subTest(answers), self.assertRaises((trial.Refused, OSError)):
                 self._asked(*answers)[0].begin_reading()
         it = mock.Mock(lost=None, port=1)

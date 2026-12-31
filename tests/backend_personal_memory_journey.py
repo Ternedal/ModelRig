@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from personal_memory_trial import REPO, Trial, build, check_checkout, clean_up, free_port, new_folder, take_out  # noqa: E402
+from personal_memory_trial import REPO, Trial, as_shown, build, check_checkout, clean_up, free_port, new_folder, take_out  # noqa: E402
 
 BIN = os.environ.get("MODELRIG_BIN", "/tmp/modelrig-server")
 SOURCE = REPO  # with KALIV_JOURNEY_SHA, both processes come from that commit instead, as at the rig
@@ -382,6 +382,7 @@ def main():
             for cat in known("Pjuske"):
                 assert rig.ask("POST", FORGET, {"id": cat["id"], "version": cat["version"]}, watch)[0] == 200
             check(not known("Pjuske") and "Pjuske" in read()[1], "and it can also after the memory is forgotten, as the text says", read())
+            check("Pjuske" in as_shown(rig.on_the_rig(), told), "the prompt shows the old answer from the rig itself then", as_shown(rig.on_the_rig(), told))
             log = rig.written()
             check(all(w not in log for w in ("Solsikke", "Kornblomst", "Pjuske", "Boble", "Forgetbar", "Hurtig", first["id"], now["id"])), "no memory and no id is in the rig's log")
 
