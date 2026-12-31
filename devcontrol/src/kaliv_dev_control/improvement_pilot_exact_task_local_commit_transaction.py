@@ -570,11 +570,10 @@ def _live_registry():
 
     def observe(
         receipt: Any,
-        below_before: Callable[[Any], Mapping[str, Any] | None] | None,
-        below_after: Callable[[Any], Mapping[str, Any] | None] | None,
+        below_is_live: Callable[[Any], bool] | None,
+        below_inputs: Callable[[Any], Mapping[str, Any] | None] | None,
     ) -> Mapping[str, Any] | None:
         """One look at this layer; see the execution transaction for the two walks."""
-        inputs: Mapping[str, Any] | None = None
         entry = records.get(id(receipt))
         if entry is None:
             return None
@@ -600,16 +599,17 @@ def _live_registry():
             or receipt.local_commit_write_authorization_sha256 != authorization.sha256
             or receipt.local_commit_object_identity_sha256 != identity.sha256
             or (
-                below_before is not None
-                and (inputs := below_before(authorization)) is None
+                below_is_live is not None
+                and below_is_live(authorization) is not True
             )
             or identity.identity_authenticated is not True
             or _read_bound_file(final_path) != final_payload
             or _read_bound_file(lock_path) != lock_payload
         ):
             return None
-        if below_after is not None:
-            inputs = below_after(authorization)
+        if below_inputs is None:
+            return None if below_is_live is None else MappingProxyType({})
+        inputs = below_inputs(authorization)
         if inputs is None:
             return None
         result = dict(inputs)
@@ -624,8 +624,8 @@ def _live_registry():
             authorization_boundary._observe_live_downwards,
         )
 
-    def upwards(receipt: Any) -> Mapping[str, Any] | None:
-        return observe(receipt, authorization_boundary._observe_live_upwards, None)
+    def upwards(receipt: Any) -> bool:
+        return observe(receipt, authorization_boundary._observe_live_upwards, None) is not None
 
     def downwards(receipt: Any) -> Mapping[str, Any] | None:
         return observe(receipt, None, authorization_boundary._observe_live_downwards)

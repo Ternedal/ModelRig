@@ -424,11 +424,10 @@ def _live_registry():
 
     def observe(
         receipt: Any,
-        below_before: Callable[[Any], Mapping[str, Any] | None] | None,
-        below_after: Callable[[Any], Mapping[str, Any] | None] | None,
+        below_is_live: Callable[[Any], bool] | None,
+        below_inputs: Callable[[Any], Mapping[str, Any] | None] | None,
     ) -> Mapping[str, Any] | None:
         """One look at this layer; see the execution transaction for the two walks."""
-        inputs: Mapping[str, Any] | None = None
         entry = records.get(id(receipt))
         if entry is None:
             return None
@@ -439,15 +438,16 @@ def _live_registry():
             or receipt_ref() is not receipt
             or transaction is None
             or (
-                below_before is not None
-                and (inputs := below_before(transaction)) is None
+                below_is_live is not None
+                and below_is_live(transaction) is not True
             )
             or receipt.sha256 != digest
             or receipt.local_commit_transaction_sha256 != transaction.sha256
         ):
             return None
-        if below_after is not None:
-            inputs = below_after(transaction)
+        if below_inputs is None:
+            return None if below_is_live is None else MappingProxyType({})
+        inputs = below_inputs(transaction)
         if inputs is None:
             return None
         result = dict(inputs)
@@ -461,8 +461,8 @@ def _live_registry():
             transaction_boundary._observe_live_downwards,
         )
 
-    def upwards(receipt: Any) -> Mapping[str, Any] | None:
-        return observe(receipt, transaction_boundary._observe_live_upwards, None)
+    def upwards(receipt: Any) -> bool:
+        return observe(receipt, transaction_boundary._observe_live_upwards, None) is not None
 
     def downwards(receipt: Any) -> Mapping[str, Any] | None:
         return observe(receipt, None, transaction_boundary._observe_live_downwards)

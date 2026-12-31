@@ -531,11 +531,10 @@ def _live_registry():
 
     def observe(
         plan: Any,
-        below_before: Callable[[Any], Mapping[str, Any] | None] | None,
-        below_after: Callable[[Any], Mapping[str, Any] | None] | None,
+        below_is_live: Callable[[Any], bool] | None,
+        below_inputs: Callable[[Any], Mapping[str, Any] | None] | None,
     ) -> Mapping[str, Any] | None:
         """One look at this layer; see the execution transaction for the two walks."""
-        inputs: Mapping[str, Any] | None = None
         entry = records.get(id(plan))
         if entry is None:
             return None
@@ -546,8 +545,8 @@ def _live_registry():
             or plan_ref() is not plan
             or readiness is None
             or (
-                below_before is not None
-                and (inputs := below_before(readiness)) is None
+                below_is_live is not None
+                and below_is_live(readiness) is not True
             )
             or plan.sha256 != digest
             or plan.integration_readiness_sha256 != readiness.sha256
@@ -555,8 +554,9 @@ def _live_registry():
             or plan.remote_target_config_sha256 != payload_digest
         ):
             return None
-        if below_after is not None:
-            inputs = below_after(readiness)
+        if below_inputs is None:
+            return None if below_is_live is None else MappingProxyType({})
+        inputs = below_inputs(readiness)
         if inputs is None:
             return None
         result = dict(inputs)
@@ -570,8 +570,8 @@ def _live_registry():
             readiness_boundary._observe_live_downwards,
         )
 
-    def upwards(plan: Any) -> Mapping[str, Any] | None:
-        return observe(plan, readiness_boundary._observe_live_upwards, None)
+    def upwards(plan: Any) -> bool:
+        return observe(plan, readiness_boundary._observe_live_upwards, None) is not None
 
     def downwards(plan: Any) -> Mapping[str, Any] | None:
         return observe(plan, None, readiness_boundary._observe_live_downwards)

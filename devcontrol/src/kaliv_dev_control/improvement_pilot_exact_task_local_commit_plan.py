@@ -260,11 +260,10 @@ def _live_registry():
 
     def observe(
         plan: Any,
-        below_before: Callable[[Any], Mapping[str, Any] | None] | None,
-        below_after: Callable[[Any], Mapping[str, Any] | None] | None,
+        below_is_live: Callable[[Any], bool] | None,
+        below_inputs: Callable[[Any], Mapping[str, Any] | None] | None,
     ) -> Mapping[str, Any] | None:
         """One look at this layer; see the execution transaction for the two walks."""
-        inputs: Mapping[str, Any] | None = None
         entry = records.get(id(plan))
         if entry is None:
             return None
@@ -275,15 +274,16 @@ def _live_registry():
             or plan_ref() is not plan
             or evaluation is None
             or (
-                below_before is not None
-                and (inputs := below_before(evaluation)) is None
+                below_is_live is not None
+                and below_is_live(evaluation) is not True
             )
             or plan.sha256 != digest
             or plan.post_execution_evaluation_sha256 != evaluation.sha256
         ):
             return None
-        if below_after is not None:
-            inputs = below_after(evaluation)
+        if below_inputs is None:
+            return None if below_is_live is None else MappingProxyType({})
+        inputs = below_inputs(evaluation)
         if inputs is None:
             return None
         result = dict(inputs)
@@ -297,8 +297,8 @@ def _live_registry():
             evaluation_boundary._observe_live_downwards,
         )
 
-    def upwards(plan: Any) -> Mapping[str, Any] | None:
-        return observe(plan, evaluation_boundary._observe_live_upwards, None)
+    def upwards(plan: Any) -> bool:
+        return observe(plan, evaluation_boundary._observe_live_upwards, None) is not None
 
     def downwards(plan: Any) -> Mapping[str, Any] | None:
         return observe(plan, None, evaluation_boundary._observe_live_downwards)
