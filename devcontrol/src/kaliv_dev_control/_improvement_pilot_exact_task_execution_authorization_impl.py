@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
 
+from ._single_read import build_checked, plain_json_copy
 from .asymmetric_authority import (
     AsymmetricAuthorityError,
     DetachedEd25519AuthoritySignature,
@@ -228,6 +229,14 @@ def _require_requirements(value: Any) -> PilotExactTaskExecutionAdmissionRequire
         raise PilotExactTaskExecutionAuthorizationError(
             "ADR-DC-029 requirements replay identity mismatch"
         )
+    return _require_inert_requirements(value)
+
+
+def _require_inert_requirements(value: Any) -> PilotExactTaskExecutionAdmissionRequirements:
+    if type(value) is not PilotExactTaskExecutionAdmissionRequirements:
+        raise PilotExactTaskExecutionAuthorizationError(
+            "exact ADR-DC-029 PilotExactTaskExecutionAdmissionRequirements is required"
+        )
     if (
         value.authority != PILOT_EXACT_TASK_EXECUTION_ADMISSION_REQUIREMENTS_AUTHORITY
         or value.fresh_human_task_execution_authorization_required is not True
@@ -253,8 +262,9 @@ def _require_requirements(value: Any) -> PilotExactTaskExecutionAdmissionRequire
 
 def _start_authorizer_actor_id(
     requirements: PilotExactTaskExecutionAdmissionRequirements,
+    require_nested: Callable[[Any], PilotExactTaskExecutionAdmissionRequirements] = _require_requirements,
 ) -> str:
-    exact = _require_requirements(requirements)
+    exact = require_nested(requirements)
     try:
         return (
             exact.admission_attestation_proof.attestation.packet.admission_requirements
@@ -268,8 +278,9 @@ def _start_authorizer_actor_id(
 
 def _expected_binding(
     requirements: PilotExactTaskExecutionAdmissionRequirements,
+    require_nested: Callable[[Any], PilotExactTaskExecutionAdmissionRequirements] = _require_requirements,
 ) -> dict[str, Any]:
-    exact = _require_requirements(requirements)
+    exact = require_nested(requirements)
     return {
         "execution_requirements_sha256": exact.sha256,
         "admission_attestation_proof_sha256": exact.admission_attestation_proof_sha256,
@@ -336,10 +347,17 @@ class PilotExactTaskExecutionAuthorization:
     schema: str = PILOT_EXACT_TASK_EXECUTION_AUTHORIZATION_SCHEMA
 
     def __post_init__(self) -> None:
+        # By its class: a subclass with a method of this name keeps the parent's checks.
+        PilotExactTaskExecutionAuthorization._check(self, _require_requirements)
+
+    def _check(
+        self,
+        require_nested: Callable[[Any], PilotExactTaskExecutionAdmissionRequirements],
+    ) -> None:
         if self.schema != PILOT_EXACT_TASK_EXECUTION_AUTHORIZATION_SCHEMA:
             raise PilotExactTaskExecutionAuthorizationError("authorization schema unsupported")
         _identifier(self.authorization_id, name="authorization_id")
-        requirements = _require_requirements(self.execution_requirements)
+        requirements = require_nested(self.execution_requirements)
         for name in (
             "execution_requirements_sha256",
             "admission_attestation_proof_sha256",
@@ -363,7 +381,7 @@ class PilotExactTaskExecutionAuthorization:
                 "local_commits_allowed_by_human_scope must be boolean"
             )
         _notes(self.notes)
-        expected = _expected_binding(requirements)
+        expected = _expected_binding(requirements, require_nested)
         mismatch = next(
             (name for name, item in expected.items() if getattr(self, name) != item),
             None,
@@ -372,7 +390,9 @@ class PilotExactTaskExecutionAuthorization:
             raise PilotExactTaskExecutionAuthorizationError(
                 f"exact-task execution authorization binding mismatch: {mismatch}"
             )
-        if self.execution_authorizer_actor_id != _start_authorizer_actor_id(requirements):
+        if self.execution_authorizer_actor_id != _start_authorizer_actor_id(
+            requirements, require_nested
+        ):
             raise PilotExactTaskExecutionAuthorizationError(
                 "execution authorizer must be the same human who authorized pilot start"
             )
@@ -444,13 +464,23 @@ class PilotExactTaskExecutionAuthorization:
             )
         if not isinstance(data.get("notes"), list):
             raise PilotExactTaskExecutionAuthorizationError("notes must be an array")
+        # Asked of the input itself: data is already a plain dict of it.
+        plain = (
+            plain_json_copy(data)
+            if cls is PilotExactTaskExecutionAuthorization and type(value) is dict
+            else None
+        )
+        if plain is not None:
+            data = plain
         data["execution_requirements"] = (
             PilotExactTaskExecutionAdmissionRequirements.from_mapping(
                 data["execution_requirements"]
             )
         )
         data["notes"] = tuple(data["notes"])
-        return cls(**data)
+        if plain is None:
+            return cls(**data)
+        return build_checked(cls, data, _require_inert_requirements)
 
     def to_dict(self) -> dict[str, Any]:
         return {

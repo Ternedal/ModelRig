@@ -57,6 +57,7 @@ REPO = "owner/repo"
 ENV = "ubuntu26-py3.12.16"
 OTHER_ENV = "ubuntu24-py3.12.3"
 NOW = datetime(2026, 12, 31, 12, 0, 0, tzinfo=timezone.utc)
+SOON = NOW + chain.CLOCK_SKEW  # the latest moment a time may show
 MAIN = tool.SOURCES[0]
 passed = failed = 0
 malformed: list = []
@@ -226,7 +227,7 @@ def really(jobs: list[dict], run: dict, attempt: int = 1, finished: bool = True,
     return tool.classify(jobs, attempt, caller=MAIN.caller, finished=finished, run=run, now=now)
 
 
-real_run = tool._run(REAL["run"], REAL_REPO)
+real_run = tool._run(REAL["run"], REAL_REPO, LATER)
 real_jobs = [tool._job(item, real_run) for item in REAL["jobs"]["jobs"]]
 real = really(real_jobs, real_run)
 check(real_run["source"] is MAIN and real_run["calls_chain"] and real["state"] == "green" and tool._stamp(real["start"]) == "2026-12-30T11:59:47Z" and tool._stamp(real["end"]) == "2026-12-30T14:13:05Z" and len(real["job_ids"]) == 9,
@@ -235,27 +236,27 @@ check(really(real_jobs, real_run, 2)["state"] == "none", "and nothing in an atte
 before, begun, ended_ = tool._as_of(real_jobs, 1, utc("2026-12-30T13:00:00Z"))
 check(begun and not ended_ and really(before, real_run, finished=False, now=utc("2026-12-30T13:00:00Z"))["state"] == "pending", "looked at as it stood an hour into the run, the same answer is a pending attempt")
 # Three older runs of main, from before the admission job's steps had today's names. Their shards are read as they are.
-red_run = tool._run(REAL["red_shard"]["run"], REAL_REPO)
+red_run = tool._run(REAL["red_shard"]["run"], REAL_REPO, LATER)
 old_jobs = [tool._job(item, red_run) for item in REAL["red_shard"]["jobs"]["jobs"]]
 real_red = really([item for item in old_jobs if not item["name"].endswith("stage-b-admission")], red_run)
 check(red_run["conclusion"] == "failure" and (real_red["state"], real_red["why"], tool._stamp(real_red["end"])) == ("red", "stage-b-downstream-3 red or broken off", "2026-11-18T16:45:59Z"),
       "GitHub's own answer for the shards of main run 44305462572 (18/11), one of which went red: red, by that shard")
 refused(lambda: really(old_jobs, red_run), "P2-D.2: with its admission job, which says success and lists no step of today's names, the same run is refused: a chain with other steps is not read as this chain")
-gone = tool._run(REAL["cancelled"]["run"], REAL_REPO)
+gone = tool._run(REAL["cancelled"]["run"], REAL_REPO, LATER)
 real_gone = really([item for item in (tool._job(item, gone) for item in REAL["cancelled"]["jobs"]["jobs"]) if not item["name"].endswith("stage-b-admission")], gone)
 check(gone["conclusion"] == "cancelled" and real_gone["state"] == "red" and real_gone["why"].count("stage-b-") == 6, "P2-B.1: GitHub's own answer for the shards of main run 43186954411 (12/11), cancelled while six of them ran: the chain was broken off, and that is red")
-lost_run = tool._run(REAL["runner_lost"]["run"], REAL_REPO)
+lost_run = tool._run(REAL["runner_lost"]["run"], REAL_REPO, LATER)
 lost_jobs = [tool._job(item, lost_run) for item in REAL["runner_lost"]["jobs"]["jobs"]]
 stepless = [item for item in lost_jobs if item["conclusion"] == "failure" and not item["steps"]]
 real_lost = really([item for item in lost_jobs if not item["name"].endswith("stage-b-admission")], lost_run)
 check([item["name"] for item in stepless] == ["stage-b-slices / stage-b-downstream-3"] and (real_lost["state"], real_lost["why"]) == ("red", "stage-b-downstream-3 red or broken off"),
       "GitHub's own answer for the shards of main run 50983464823 (22/12): one shard failed after an hour without listing a single step (its runner was lost), and it is red by what its job says")
-frozen_run = tool._run(REAL["frozen_step"]["run"], REAL_REPO)
+frozen_run = tool._run(REAL["frozen_step"]["run"], REAL_REPO, LATER)
 frozen = tool._job(REAL["frozen_step"]["job"], frozen_run)
 check(frozen["conclusion"] == "cancelled" and [step["status"] for step in frozen["steps"]].count("in_progress") == 1 and tool._step(frozen, "Full repository Python suite on exact head") == "running"
       and tool._broken(frozen, "Full repository Python suite on exact head") and not tool._broken(frozen, "Upload exact-head failed Python log"),
       "P2-B.1: GitHub's own answer for a job that was cancelled while a step ran (run 52540083473, 29/12): the job has ended, the step is still listed as running, and that reads as broken off; a step that never began does not")
-flying_run = tool._run(REAL["in_flight"]["run"], REAL_REPO)
+flying_run = tool._run(REAL["in_flight"]["run"], REAL_REPO, LATER)
 flying = tool._job(REAL["in_flight"]["job"], flying_run)
 check(flying_run["status"] == "in_progress" and really([flying], flying_run, finished=False, now=utc("2026-12-31T18:00:00Z"))["state"] == "pending" and [step["status"] for step in flying["steps"]].count("in_progress") == 1
       and [(step["started_at"], step["completed_at"]) for step in flying["steps"] if step["status"] == "pending"] == [(None, None)] * 3,
@@ -308,6 +309,16 @@ for label, action in (
      lambda: state([dict(job("stage-b-midchain-1", conclusion="failure", began=2.0, ended=4.0), steps=[]) if item["name"].endswith("midchain-1") else item for item in nine()])),
     ("a shard that timed out without listing a step, and ended before it began",
      lambda: state([dict(job("stage-b-midchain-1", conclusion="timed_out", began=2.0, ended=4.0), steps=[]) if item["name"].endswith("midchain-1") else item for item in nine()])),
+    ("a job whose record was made at a time that has not been yet (a later attempt, a run that is going)", lambda: state([dict(item, created_at=at(-0.2)) for item in nine(attempt=2)], 2, finished=True, run=a_run(3, "in_progress"))),
+    ("a job whose record was made before its run was", lambda: state(timed(created_at=at(6.0)), run=a_run(made=5.5))),
+    ("a skipped job that ended before its run was made", lambda: state([dict(job("stage-b-downstream-1", conclusion="skipped", began=4.0, ended=6.0), steps=[]) if item["name"].endswith("downstream-1") else item for item in nine()], run=a_run(made=5.5))),
+    ("a job that began its work, with a record made after its run, which has ended, last changed", lambda: state([dict(item, created_at=at(1.0)) for item in nine(attempt=2)], 2, run=a_run(2, changed=2.0))),
+    ("a job that waits and lists a step that began", lambda: state([dict(job("stage-b-midchain-1", conclusion=None), status="queued", started_at=None) if item["name"].endswith("midchain-1") else item for item in nine()], finished=False)),
+    ("a job that waits, has a start, and lists a step that began", lambda: state([dict(job("stage-b-midchain-1", conclusion=None), status="queued") if item["name"].endswith("midchain-1") else item for item in nine()], finished=False)),
+    ("a shard cancelled under its own step, which is still listed as running and began after the job ended", lambda: state(timed(conclusion="cancelled", steps={tool.SHARD_STEP: "running"}, step_started_at=at(2.5)))),
+    ("a red shard whose own step began after the job ended", lambda: state(timed(step_started_at=at(2.5), step_completed_at=at(2.4), **RED_HERE))),
+    ("a shard whose own step ended before the job began", lambda: state(timed(step_started_at=at(5.6), step_completed_at=at(5.5)))),
+    ("a shard that runs, whose own step ended before the job began", lambda: state(timed(conclusion=None, steps={tool.SHARD_STEP: "failure"}, step_started_at=at(5.6), step_completed_at=at(5.5), ended=5.5), finished=False)),
     ("a shard whose only step runs now, and began before the job did",
      lambda: state([dict(job("stage-b-midchain-1", conclusion=None), steps=[{"name": tool.SHARD_STEP, "status": "in_progress", "conclusion": None, "started_at": at(5.5), "completed_at": None}]) if item["name"].endswith("midchain-1") else item
                     for item in nine()], finished=False)),
@@ -331,11 +342,19 @@ check(shows([tail if item["name"].endswith("downstream-1") else item for item in
       "P2-D.2a: a red attempt ends at the latest time any of its chain jobs shows: a job skipped after the others ended carries that time as its start")
 check(state([dict(job("stage-b-midchain-3", conclusion="cancelled", began=4.0 - 1 / 3600, ended=4.0), steps=[]) if item["name"].endswith("midchain-3") else item for item in nine()]) == "none",
       "P2-D.2a: a job cancelled before its first step, with a start one second after its end and no steps (as GitHub lists them), is not refused and shows nothing")
+waits = [dict(job("stage-b-midchain-1", conclusion=None), status="queued", started_at=None, steps=[]) if item["name"].endswith("midchain-1") else item for item in nine()]
+check(state(waits, finished=False) == "pending" and state([dict(item, steps=[step for step in item["steps"] if step["status"] == "pending"]) if item["status"] == "queued" else item for item in
+                                                                 [dict(job("stage-b-midchain-1", conclusion=None), status="queued", started_at=None) if item["name"].endswith("midchain-1") else item for item in nine()]], finished=False) == "pending",
+      "P2-D.2a: a job that waits, with no start and no step that began (none listed, or only steps that wait), is in order: the attempt is pending")
+after_the_run = [dict(job("stage-b-downstream-1", conclusion="skipped", began=1.99, ended=2.0), created_at=at(1.99), steps=[]) if item["name"].endswith("downstream-1") else item for item in nine(**RED_SHARD)]
+check(state(after_the_run, run=a_run(changed=2.0)) == "red", "P2-D.2a: a skipped job whose record was made, and whose start is, ten seconds after its run last changed (as GitHub lists them) is not refused: the bound is for jobs that began their work")
+check(state([dict(item, created_at=at(1.0)) for item in nine(attempt=2)], 2, finished=True, run=a_run(3, "in_progress", changed=2.0)) == "none",
+      "P2-D.2a: while a run is going, the time of its last change bounds neither the ends of its jobs nor the making of their records")
 copied = [dict(item, created_at=at(1.0)) for item in nine(attempt=2, **RED_SHARD)]
 check(shows(copied, 2, run=a_run(2))["state"] == "red" and shows([dict(item, created_at=at(1.0)) for item in nine(attempt=2)], 2, run=a_run(2))["state"] == "none",
       "P2-D.2a: jobs a partial re-run did not run again are listed in the new attempt with their old times and a record made later: they pass, a red one of them is red there too, and green ones are not a green")
 again = REAL["partial_rerun"]
-again_run = tool._run(again["run"], REAL_REPO)
+again_run = tool._run(again["run"], REAL_REPO, LATER)
 first, second = ([tool._job(item, again_run) for item in again["attempts"][key]] for key in ("1", "2"))
 kept_ = [item for item in second if item["conclusion"] == "success" and item["created_at"] > item["completed_at"]]
 ran_again = [item for item in second if item["conclusion"] == "failure"]
@@ -345,6 +364,10 @@ check(again_run["run_attempt"] == 2 and {item["run_attempt"] for item in second}
       and [(item["started_at"], item["completed_at"], len(item["steps"])) for item in first if item["name"] == kept_[0]["name"]] == [(kept_[0]["started_at"], kept_[0]["completed_at"], len(kept_[0]["steps"]))],
       "GitHub's own answer for run 50254210477 (18/12), whose second attempt ran one failed job again: the job it did not run again is listed in attempt 2 with that attempt's number, a record made an hour after it ended, and the times and steps of attempt 1; every job of both attempts passes the time contract")
 refused(lambda: tool._usable_times(kept_[0], again_run, 1, LATER), "and the same record in a first attempt would be refused")
+between = again_run["created_at"] + (again_run["started_at"] - again_run["created_at"]) / 2
+then_first, then_second = tool._as_of(first + second, 1, between), tool._as_of(second, 2, between)
+check(again_run["started_at"] > again_run["created_at"] and then_second == ([], False, False) and then_first[1:] == (True, True) and {item["run_attempt"] for item in then_first[0]} == {1},
+      "looked at as it stood between its two attempts, the same answer shows a finished first attempt and no second one: a job whose record was made later was not there to see, whatever times it carries")
 late_skip = next(item for item in second if item["conclusion"] == "skipped")
 early_skip = next(item for item in first if item["conclusion"] == "skipped")
 check(early_skip["started_at"] > early_skip["completed_at"] and early_skip["steps"] == [] and late_skip["steps"] == [], "the same answer holds a skipped job whose start is after its end, and that has no steps")
@@ -543,7 +566,8 @@ class GitHub:
         self.corrupt: tuple[int, object] | None = None
 
     def run(self, run_id: int, created: float, attempts: list[list[dict]], *, on: str = "f6", sha: str | None = None, event: str = "push", branch: str = "main", repo: str = REPO, workflow: str = MAIN.workflow,
-            status: str = "completed", conclusion: str | None = None, environment: object = ENV, behind_main: bool | None = None, other_notes: list | None = None, calls_chain: bool | None = None) -> "GitHub":
+            status: str = "completed", conclusion: str | None = None, environment: object = ENV, behind_main: bool | None = None, other_notes: list | None = None, calls_chain: bool | None = None,
+            references: tuple = ()) -> "GitHub":
         sha = sha or C[on]
         calls_chain = any(workflow == source.workflow for source in tool.SOURCES) if calls_chain is None else calls_chain
         if conclusion is None and status == "completed":
@@ -554,7 +578,7 @@ class GitHub:
         self.runs.append({"id": run_id, "head_sha": sha, "event": event, "head_branch": branch, "head_repository": {"full_name": repo}, "repository": {"full_name": REPO}, "path": f".github/workflows/{workflow}",
                           "workflow_id": 1000 + sum(map(ord, workflow)), "run_attempt": max(len(attempts), 1), "status": status, "conclusion": conclusion if status == "completed" else None, "created_at": at(created),
                           "run_started_at": min(newest) if len(attempts) > 1 and newest else at(created), "updated_at": max([at(created), *times]) if status == "completed" else at(0),
-                          "referenced_workflows": [{"path": f"{REPO}/.github/workflows/_tests.yml@{sha}", "sha": sha, "ref": f"refs/heads/{branch}"}, {"path": f"{REPO}/{tool.CHAIN_WORKFLOW}@{sha}", "sha": sha, "ref": f"refs/heads/{branch}"}] if calls_chain else []})
+                          "referenced_workflows": [{"path": path, "sha": sha, "ref": f"refs/heads/{branch}"} for path in (*references, *((f"{REPO}/.github/workflows/_tests.yml@{sha}", f"{REPO}/{tool.CHAIN_WORKFLOW}@{sha}") if calls_chain else ()))]})
         behind_main = sha in (C[name] for name in ("f6", "f5", "g4", "f3", "f2", "f1", "nolist")) if behind_main is None else behind_main
         self.compare[sha] = {"status": "ahead" if behind_main else "diverged", "base_commit": {"sha": sha}, "merge_base_commit": {"sha": sha if behind_main else "0" * 40}}
         for number, jobs in enumerate(attempts or [[]], start=1):
@@ -703,7 +727,7 @@ for label, part, change, want in (
     check(said["reuse"] is False and said["rule"] == want and said["newest"] == "unknown" and said["source"] is None, f"{label}: {want}, and nothing is concluded from the part that came")
 hub = one_green()
 hub.spoil.append((RUNS_OF + C["f6"], lambda body: dict(body, workflow_runs=[dict(item, head_sha=C["f5"]) for item in body["workflow_runs"]])))
-refused(lambda: tool.read_runs(hub.api, REPO, line, [C["f6"]], recent=NOW - timedelta(days=15)), "P2-A.1: the listing of one commit's runs is not allowed to hold a run of another commit, whatever is checked later")
+refused(lambda: tool.read_runs(hub.api, REPO, line, [C["f6"]], recent=NOW - timedelta(days=15), late=SOON), "P2-A.1: the listing of one commit's runs is not allowed to hold a run of another commit, whatever is checked later")
 release_twice = one_green().run(8, 30, [nine(began=29, ended=28, caller=tool.SOURCES[3].caller)], workflow="build-and-release.yml", branch="v9", on="g4")
 release_twice.spoil.append(("/actions/workflows/build-and-release.yml/runs", lambda body: dict(body, workflow_runs=body["workflow_runs"] * 2, total_count=body["total_count"] * 2)))
 check(release_twice.decide()["rule"] == "incomplete", "a release build listed twice among the recent ones, with a count to match: incomplete")
@@ -841,6 +865,15 @@ check(rule(one_green().run(8, 2, [], workflow="nightly.yml", on="f5")) == (True,
 stranger = one_green().run(8, 2, [], workflow="nightly.yml", on="f5", calls_chain=True)
 check(stranger.decide()["rule"] == "unreadable" and "nightly.yml calls the chain, and that workflow is not one of the known callers" in stranger.decide()["error"],
       "P2-A.2: a run of a workflow that calls the chain and is not one of the four known callers, for a commit with these inputs: its jobs' names are not known, so it is not passed by: unreadable")
+near = (f"{REPO}/.github/workflows/_tests.yml@{C['f5']}", f"{REPO}/.github/workflows/not_stage_b_slices.yml@{C['f5']}", f"{REPO}/{tool.CHAIN_WORKFLOW}.old@{C['f5']}", f"{REPO}/.github/workflows/other.yml@refs/heads/_stage_b_slices.yml")
+check(rule(one_green().run(8, 2, [], workflow="nightly.yml", on="f5", references=near)) == (True, None, 7),
+      "P2-A.2: a run that references other reusable workflows, also ones whose names are near the chain's, does not call the chain: the chain is its whole path, up to the @")
+elsewhere = one_green().run(8, 2, [], workflow="nightly.yml", on="f5", references=(f"other/place/{tool.CHAIN_WORKFLOW}@{C['f5']}",))
+check(elsewhere.decide()["rule"] == "unreadable" and "calls the chain" in elsewhere.decide()["error"], "a workflow of that path in another repository counts as the chain: a doubt is not passed by")
+record = one_green().runs[0]
+check(tool._run(record, REPO, SOON)["calls_chain"] is True and tool._run(dict(record, run_started_at=record["created_at"], updated_at=record["created_at"]), REPO, SOON)["id"] == 7, "(a run made, started and last changed in one second is in order)")
+for label, changed in (("started before it was made", {"run_started_at": at(7)}), ("last changed before it started", {"updated_at": at(6.5)}), ("last changed before it was made", {"run_started_at": at(7), "updated_at": at(6.5)})):
+    refused(lambda: tool._run(dict(record, **changed), REPO, SOON), f"P2-D.2a: a run's record that says it {label} is refused where it is read, whatever else is read later")
 check(rule(one_green().run(8, 2, [], workflow="nightly.yml", on="g4", calls_chain=True)) == (True, None, 7) and rule(one_green().run(8, 2, [], workflow="nightly.yml", on="f5", calls_chain=True, repo="fork/repo")) == (True, None, 7),
       "the same for a commit with other inputs, or in another repository's name, is not read")
 check(rule(GitHub().run(7, 6, [nine()[-1:]], calls_chain=False)) == (False, "none", None), "a run of a known caller that does not say it calls the chain, and lists none of the chain's jobs (a caller from before it called the chain), shows nothing")
@@ -861,15 +894,43 @@ for label, action, want in (
 ):
     said = one_green().when(BY_WORKFLOW, 1, action).decide()
     check((said["reuse"], said["rule"]) == (False, "incomplete") and said["error"].endswith(want), f"P2-A.2: {label} between the listing by commit and the listing by workflow: the two differ, and that is a no")
-facts = tool.read_runs(one_green().api, REPO, line, [C["f6"]], recent=NOW - timedelta(days=15))
+facts = tool.read_runs(one_green().api, REPO, line, [C["f6"]], recent=NOW - timedelta(days=15), late=SOON)
 other_value = {"id": 8, "run_attempt": 2, "status": "in_progress", "conclusion": "failure", "event": "workflow_dispatch", "head_branch": "topic", "head_sha": C["f5"], "home": "fork/repo", "workflow": ".github/workflows/ci.yml",
                "workflow_id": 5, "calls_chain": False, "created_at": utc(at(7)), "started_at": utc(at(5.5))}
-check(sorted(other_value) == sorted(tool.RUN_FACTS) and all(tool._facts({7: dict(facts[7], **{field: other_value[field]})}) != tool._facts(facts) for field in tool.RUN_FACTS),
-      "P2-A.2: the reading at the end holds every run to every one of those facts: a change in any single one of them is a change")
-touched = {7: dict(facts[7], updated_at=utc(at(0.1)))}
-going_on = {7: dict(facts[7], status="in_progress", conclusion=None)}
-check(tool._facts(touched) != tool._facts(facts) and tool._facts({7: dict(going_on[7], updated_at=utc(at(0.1)))}) == tool._facts(going_on),
-      "and a run that has ended is held to the time of its last change as well; a run that is going changes all the time, and is held to the rest")
+check(sorted(other_value) == sorted(tool.RUN_FACTS) and all(tool._differ(facts[7], dict(facts[7], **{field: other_value[field]})) == [field] for field in tool.RUN_FACTS if field != "status")
+      and tool._differ(facts[7], dict(facts[7], status="in_progress")) == ["status"] and tool._differ(facts[7], dict(facts[7])) == [],
+      "P2-A.2: one rule says whether two observations of a run agree (_differ), and it is the rule for the two listings, for a run read by itself and for the reading at the end: a change in any single one of the thirteen facts is a difference")
+going_on = dict(facts[7], status="in_progress", conclusion=None)
+check(tool._differ(facts[7], dict(facts[7], updated_at=utc(at(0.1)))) == ["updated_at"] and tool._differ(going_on, dict(going_on, updated_at=utc(at(0.1)))) == []
+      and tool._differ(facts[7], dict(going_on, updated_at=utc(at(0.1)))) == ["status", "conclusion"],
+      "P2-A.2: a run that has ended is held to the time of its last change as well, which bounds the ends of its jobs; a run that is going changes all the time, and is held to the rest")
+check(tool._moved(facts, {7: dict(facts[7], updated_at=utc(at(0.1)))}) and tool._moved(facts, {}) and tool._moved(facts, {**facts, 9: facts[7]}) and tool._moved({}, facts) and not tool._moved(facts, {7: dict(facts[7])}),
+      "two readings differ when a run came, a run went, or they do not say the same of one; otherwise they do not")
+for label, part, hub, want in (
+    ("its workflow's listing says another time of last change of the green run", BY_WORKFLOW, one_green(), "the two listings do not say the same of run 7: updated_at"),
+    ("its commit's listing says another time of last change of the green run", RUNS_OF + C["f6"], one_green(), "the two listings do not say the same of run 7: updated_at"),
+    ("an old run says another time of last change of itself than its commit's listing", "/actions/runs/8", old_and_elsewhere(), "run 8 does not say of itself what the listing of its commit says of it: updated_at"),
+):
+    hub.spoil.append((part, lambda body: dict(body, updated_at=at(0.02)) if isinstance(body, dict) and "run_attempt" in body else dict(body, workflow_runs=[dict(item, updated_at=at(0.02)) for item in body["workflow_runs"]]) if isinstance(body, dict) and "workflow_runs" in body else body))
+    said = hub.decide()
+    check((said["reuse"], said["rule"]) == (False, "incomplete") and said["error"].endswith(want), f"P2-A.2: {label}: the time that bounds its jobs' ends does not come from one answer alone, and that is incomplete")
+hub = open_run()
+hub.spoil.append((BY_WORKFLOW, lambda body: dict(body, workflow_runs=[dict(item, updated_at=at(0.02)) if item["id"] == 8 else item for item in body["workflow_runs"]])))
+check(hub.decide()["rule"] == "pending", "a run that is going may show another time of last change in the next answer: it changes while it is read, and it is an open attempt in any case")
+for label, part, changed, hub in (
+    ("its workflow's listing gives the green run a last change that has not been yet", BY_WORKFLOW, {"updated_at": at(-0.2)}, one_green()),
+    ("its commit's listing gives a run nobody opens a last change that has not been yet", RUNS_OF + C["f5"], {"updated_at": at(-0.2)}, one_green().run(8, 2, [], workflow="ci.yml", on="f5")),
+    ("an old run, read by itself, has a last change that has not been yet", "/actions/runs/8", {"updated_at": at(-0.2)}, old_and_elsewhere()),
+    ("an old run, read by itself, started before it was made", "/actions/runs/8", {"run_started_at": at(24 * 41)}, old_and_elsewhere()),
+):
+    hub.spoil.append((part, lambda body, changed=changed: dict(body, **changed) if isinstance(body, dict) and "run_attempt" in body else dict(body, workflow_runs=[dict(item, **changed) for item in body["workflow_runs"]]) if isinstance(body, dict) and "workflow_runs" in body else body))
+    said = hub.decide()
+    check((said["reuse"], said["rule"]) == (False, "unreadable"), f"P2-A.2: {label}: every observation of a run is held to the form and the plausibility of its own times where it is read, in whichever way it came: unreadable")
+refused(lambda: tool._run(dict(record, updated_at=at(-0.2)), REPO, SOON), "a run's record with a last change beyond the clock skew is refused where it is read")
+check(tool._run(dict(record, updated_at=at(-0.05)), REPO, SOON)["id"] == 7 and tool._run(dict(record, updated_at=at(-0.2)), REPO, None)["id"] == 7, "within the skew it is not; and only a look back, which is never a decision, reads without that bound")
+gone_again = one_green().run(9, 2, [], workflow="ci.yml", on="f5").when(RUNS_OF + C["f5"], 2, lambda hub: hub.runs.pop())
+said = gone_again.decide()
+check((said["reuse"], said["rule"]) == (False, "unsettled"), "P2-A.2: a run that is gone at the second reading (someone deleted it while the history was read): a no")
 said = one_green().when(RUNS_OF + C["f6"], 2, lambda hub: hub.runs[0].update(updated_at=at(0.01))).decide()
 check((said["reuse"], said["rule"]) == (False, "unsettled") and "changed while it was read" in said["source"]["why"], "P2-A.2: the green run is touched while the history is read (nothing but the time of its last change differs): a no")
 ways = REAL["two_ways"]
@@ -892,12 +953,12 @@ class RealLine:
     on_line = {item["head_sha"] for body in ways["by_workflow"].values() for item in body["workflow_runs"]}
 
 
-both_ways = tool.read_runs(real_listings(), REAL_REPO, RealLine, [ways["commit"]], recent=utc(ways["since"]))
+both_ways = tool.read_runs(real_listings(), REAL_REPO, RealLine, [ways["commit"]], recent=utc(ways["since"]), late=LATER)
 check(sorted(run["source"].workflow for run in both_ways.values()) == ["agent3-full-diagnostics.yml", "ci.yml", "exact-head-qualification.yml"] and all(run["calls_chain"] for run in both_ways.values())
-      and ways["by_commit"]["total_count"] == 8 and sum(tool._run(item, REAL_REPO)["calls_chain"] for item in ways["by_commit"]["workflow_runs"]) == 3,
+      and ways["by_commit"]["total_count"] == 8 and sum(tool._run(item, REAL_REPO, LATER)["calls_chain"] for item in ways["by_commit"]["workflow_runs"]) == 3,
       "GitHub's own two listings for main's commit d28ac93b (31/12): eight runs by commit, of which the three that say they call the chain are the three known callers, and the listings by workflow say the same of each in every fact")
 for label, api in (("a fact of the qualification run changed in its workflow's listing", real_listings({"run_attempt": 2})), ("the run left out of its workflow's listing", real_listings(drop=MAIN.workflow)), ("the callers' runs left out of the commit's listing", real_listings(drop="by_commit"))):
-    refused(lambda: tool.read_runs(api, REAL_REPO, RealLine, [ways["commit"]], recent=utc(ways["since"])), f"and with {label}, the same real answers are refused", tool.Incomplete)
+    refused(lambda: tool.read_runs(api, REAL_REPO, RealLine, [ways["commit"]], recent=utc(ways["since"]), late=LATER), f"and with {label}, the same real answers are refused", tool.Incomplete)
 print("   -- the clone and GitHub must be at the same main --")
 behind = one_green()
 behind.main = "9" * 40
