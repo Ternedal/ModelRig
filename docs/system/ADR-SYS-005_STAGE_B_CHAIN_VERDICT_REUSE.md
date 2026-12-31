@@ -2,6 +2,7 @@
 
 **Status:** UDKAST rev. 3, 24-12-2026. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til genbrug på identisk input, men først efter V1. Dokumentet er ikke reviewet, og nummeret er et forslag. **Rev. 3 følger implementeringen** (afsnit 10): D2 til D6 er rettet til det, koden gør, afsnit 5 siger, hvilke kontrakttests der findes, og afsnit 6 er lagt om, så listen bevises i den PR, der indfører den.
 **Rev. 10, 31-12-2026: autoriteten flyttes.** Afsnit 15 erstatter D5, D6 og D10's mekanik: verdikten læses af GitHubs egen kørselshistorik i beslutningsøjeblikket, ikke af en post i en cache. Anders valgte den vej 31/12 kl. 10:14 efter review 6562614488. Indtil afsnit 15 er koblet på workflowet, gælder det landede trin 1 uændret (skygge, afgør intet).
+**Rev. 11, 31-12-2026: review 6573711101 (NO ACCEPT på rev. 10, fire fund).** Afsnit 15 er skrevet om: et ja kræver nu en hel og afklaret historik (D15.8 til D15.13). Reviewet fastholdt selve flytningen af autoriteten.
 **Serie:** femte dokument i SYS-serien (efter ADR-SYS-001 til 004).
 **Stopreglen (A4-005):** dokumentet lander først, kontrakttestene i afsnit 5 skrives røde derefter. Intet i afsnit 6 må lande før V1-manifestet er samlet og bestået.
 **Målt på:** `main` @ `657f6f53ac1c5b3c0a704f7ac07c4acff304600e`, CI-kørsler 22/11–22/12, og en efterprøvning 23/12 (afsnit 9). Implementeringen i afsnit 10 er verificeret på `main` @ `c9c3eaa740e28a4fe42a2775cbc088defb2b4675` og siden rebaset uden konflikt til `123d5ba543d571c9dc8e2aeae80218347f04b4fa`.
@@ -288,70 +289,125 @@ Hører til trin 1 og 2 og ligger som fjerde commit på grenen `prep/stage-b-chai
 - En gren fra før notitsen skriver ingen notits. Dens kørsler tælles som "uden udsagn" og hverken for eller imod. Et skyggejob, hvis trin fejlede før notitsen, giver heller intet udsagn.
 - Optællingen bruger omkring 100 læsninger pr. døgn og tager halvandet minut pr. døgn i perioden. GitHub afkorter en filtreret liste ved 1000 kørsler; værktøjet læser derfor ét døgn ad gangen og nægter at svare, hvis et døgn når grænsen.
 
-## 15. Autoritet fra kørselshistorikken, 31/12 (rev. 10)
+## 15. Autoritet fra kørselshistorikken, 31/12 (rev. 11)
 
 ### Hvorfor
 
 Review 6562614488 gav trin 3 og 4 (#2761) NO ACCEPT med fem blokerende fund. De har én rod: en post i Actions-cachen fortalte selv, hvor den kom fra, hvornår og fra hvilket forsøg, og beslutningen troede på den. En genkørsel af det udstedende job kunne lave en frisk grøn post af gamle outputs (P2.2); "nyeste" var den senest gemte post, ikke den senest kørte kæde (P2.4); miljøet blev læst af det forkerte job (P2.3); hovedets egen cache kunne stå i stedet for en admission, der aldrig kørte (P2.1); en genbrugt PR kunne lande efter, at `main` var blevet rød (P2.5); og en indsat post med opdigtet oprindelse blev godtaget (N1).
 
+Review 6573711101 fastholdt flytningen af autoriteten og gav første udgave af værktøjet (rev. 10) NO ACCEPT med fire fund. De har også én rod: værktøjet kunne sige ja uden at have vist, at det havde set hele historikken, og at den lå stille. Det læste de 40 nyeste kørsler af ét workflow (P2-A), ordnede beviser efter ét tidspunkt pr. forsøg uden regel for lige tider og uafsluttede forsøg (P2-B), læste notitser uden at vide, om det havde fået dem alle, og delte beslutningsfunktion med tilbageblikket (P2-C), og fangede kun sin egen fejltype (P2-D).
+
 ### Beslutning (afløser D5, D6 og mekanikken i D10)
 
-**D15.1. Der gemmes ingen verdikt.** `scripts/stage_b_authority.py` læser hver kendsgerning i beslutningsøjeblikket fra GitHubs API. Ingen post udstedes, gemmes, slås op eller tilbagekaldes.
+**D15.1. Der gemmes ingen verdikt.** `scripts/stage_b_authority.py` læser hver kendsgerning i beslutningsøjeblikket. Ingen post udstedes, gemmes, slås op eller tilbagekaldes.
 
-**D15.2. Hvilket input.** Kandidatens kædefingerprint (D2, uændret) holdes op mod fingerprintet for den commit, hver kørsel på `main` blev lavet for. Det regnes ud her, af den commits træ, som GitHub har det, med samme udvælgelse og hash som `stage_b_chain.compute`. Intet, en kørsel eller en fil siger om sit eget fingerprint, bliver troet. En commit uden brugbar inputliste har intet fingerprint og er ikke samme input.
+**D15.2. Hvilket input.** Kandidatens kædefingerprint (D2, uændret) holdes op mod fingerprintet for den commit, hver kørsel blev lavet for. Det regnes ud her, af den commits træ: af git-objekterne i jobbets egen klon, når commit'en findes der, ellers af træet, som GitHubs API giver det. Begge veje ender i samme udvælgelse og hash som `stage_b_chain.compute`, og udvælgelsen sorterer selv posterne, så rækkefølgen, de kom i, ikke betyder noget. Inputlistens bytes holdes op mod det objekt-id, træet nævner. Git-objekter hedder efter deres indhold, så en klon kan ikke rumme et andet træ under en commits id, undtagen gennem en replace-ref; dem slår værktøjet fra. Koblingen (trin 1 nedenfor) skal sørge for, at beslutningen træffes, før kode fra den commit, der bedømmes, har kørt i jobbet. Intet, en kørsel eller en fil siger om sit eget fingerprint, bliver troet. En commit uden brugbar inputliste har intet fingerprint og er ikke samme input; et svar, der ikke kom helt, er en fejl og aldrig "ingen liste".
 
-**D15.3. Hvad kørte.** For hvert forsøg af hver sådan kørsel læses GitHubs liste over job og trin:
+**D15.3. Hvad kørte.** For hvert forsøg af hver kørsel med samme input læses GitHubs liste over job og trin:
 
-- **grøn:** første forsøg; alle ni kædejob grønne i det forsøg; admission-præfikset og admission-kæden kørt i jobbet (ikke hentet fra hovedets cache); hvert shards eget trin grønt; alle ni job i ét rapporteret miljø.
-- **rød:** i et hvilket som helst forsøg et rødt shard, eller en rød admission-kæde bag et grønt præfiks.
-- **alt andet er intet bevis.** Et rødt præfiks er produktkode, ikke kæden (som D10).
+- **grøn:** et afsluttet første forsøg af kvalifikations-workflowet på `main`; alle ni kædejob grønne i det forsøg; admission-præfikset og admission-kæden kørt i jobbet (ikke hentet fra hovedets cache); hvert shards eget trin grønt.
+- **rød:** i et hvilket som helst forsøg af en hvilken som helst kilde (D15.8), afsluttet eller ej: et rødt shard, eller en rød admission-kæde bag et grønt præfiks.
+- **åben:** et forsøg, der ikke er afsluttet og ikke viser rødt (D15.10).
+- **alt andet er intet bevis.** Et rødt præfiks er produktkode, ikke kæden (som D10). Et afbrudt forsøg siger intet, medmindre et shard nåede at blive rødt.
 
-**D15.4. Hvad er nyest.** Beviser ordnes efter, hvornår deres kædejob sluttede, som GitHub har noteret det. Det nyeste bevis for dette input afgør: rødt betyder, at kæden kører; grønt må træde i stedet, når commit'en ligger på `main`, miljøet er det, den spørgende runner selv har, og beviset ikke er ældre end grænsen (D6's 14 dage, nu regnet fra kædens afslutning).
+**D15.4. Hvad er nyest.** Et forsøg er et tidsrum: fra dets første kædejob begyndte, til dets sidste sluttede. Et grønt står kun, når hvert rødt sluttede tydeligt før, det grønne begyndte. Ellers:
+
+- et rødt, der sluttede senere end det grønne, eller som ikke er sluttet, afgør: `red`;
+- et rødt, der overlapper det grønne, eller som sluttede mindre end to minutter før, det grønne begyndte, lader rækkefølgen stå åben: `unsettled`;
+- to grønne, der sluttede i samme sekund, kan ikke skilles: `unsettled`.
+
+Åben rækkefølge er et nej. Det nyeste grønne skal desuden ligge på `main` (D15.2's commit sammenlignet med `main`, og sammenligningens fælles forfader skal være commit'en selv), være kørt i den spørgende runners miljø (D15.6) og være højst 14 dage gammelt, regnet fra kædens afslutning (D6).
 
 **D15.5. Genkørsler.** En kørsel, der startes igen, kan ende et genbrug (dens røde tæller), men ikke begynde et (kun et første forsøg er grønt). Intet kan skrives, som gør gammelt bevis nyt.
 
-**D15.6. Miljø.** Hvert af de ni job melder selv sit miljø som en notits (`stage-b-environment`). Mangler én, eller er de ikke ens, er der intet miljø, og så intet genbrug. Den spørgende runners eget miljø tages aldrig i stedet.
+**D15.6. Miljø.** Hvert af de ni job melder selv sit miljø som en notits (`stage-b-environment`). Notitserne læses af jobbets check run, som først holdes op mod jobbet: samme id, samme commit, samme navn, samme kørsel, Actions' egen app, afsluttet. Check run'et siger, hvor mange notitser der er; kommer der ikke netop så mange, er svaret ubrugeligt. Præcis én melding pr. job, alle ni ens og lig den spørgende runners; ellers intet genbrug. Den spørgende runners eget miljø tages aldrig i stedet, og en beslutning kan ikke bestilles uden et miljø.
 
-**D15.7. Kan GitHub ikke læses, er svaret nej.** Værktøjet slutter altid med exit 0 og et svar; `unreadable` betyder fuld kørsel.
+**D15.7. Ét nej for alt, der ikke kan bruges.** Hvert svar fra GitHub holdes op mod sin form, når det kommer: type, obligatoriske felter, og at det hører til den kørsel og commit, der blev spurgt om. Alt, der går galt, uanset hvordan, giver samme svar: `reuse: false`, `rule: unreadable` (eller `incomplete`, D15.9), exit 0, de samme elleve felter. Et svar må kun læses med `accept`: den siger `true` for et helt, friskt ja til netop dette input og dette miljø, og `false` til alt andet, også et manglende, afkortet eller ældre svar.
+
+**D15.8. Kilderne.** Fire workflows kalder kæden, og alle fire læses:
+
+| Workflow | Kædejobbenes navn | Læses på | Må et grønt træde i stedet? |
+|---|---|---|---|
+| `exact-head-qualification.yml` | `stage-b-slices / …` | `main` | Ja, ved push til `main` eller dispatch på `main` |
+| `ci.yml` | `test / stage-b-slices / …` | `main` | Nej |
+| `agent3-full-diagnostics.yml` | `stage-b-slices / …` | `main` | Nej |
+| `build-and-release.yml` | `server-tests / stage-b-slices / …` | alle refs (et tag er ikke `main`) | Nej |
+
+Et rødt tæller fra dem alle, uanset hvad der startede kørslen, så længe kørslen er dette repositorys egen. En anden repositorys kørsel læses ikke (en forks gren kan hedde `main`). Testen holder listen op mod workflow-filerne: en ny kalder gør testen rød, indtil den er nævnt her. Kommer kædens job under et andet navn end kildens, er svaret ubrugeligt; det bliver aldrig sprunget over.
+
+**D15.9. Horisonten.** Hver kildes kørsler listes fra *nu minus (aldersgrænsen + 30 dage + 1 dag)*, altså 45 dage med 14 dages grænse. De 30 dage er den tid, GitHub lader en kørsel blive startet igen; den ene dag er til, at forsøget når at slutte. En kørsel, der er ældre end det, kan ikke bære noget, der er nyere end et grønt, som stadig er ungt nok. Listen læses side for side og skal gå op: lige så mange kørsler, som GitHub selv tæller, ingen to gange, samme tal på hver side, og under de 1000, en filtreret liste højst rummer. Jobbene i et forsøg læses på samme måde. Går det ikke op, er svaret `incomplete`, og der sluttes intet af den del, der kom. Aldersgrænsen kan sættes fra 1 til 30 dage, så horisonten bliver inden for det, en liste kan rumme. Én beslutning må højst bruge 400 kald.
+
+**D15.10. Uafsluttede forsøg.** Et forsøg, der ikke er afsluttet, er ikke bevis. Det nævnes i svaret (`pending`), og det afsluttede grønne står. To ting gør det forsvarligt: et uafsluttet forsøg med et rødt shard er rødt med det samme og nyere end alt (ingen venter på, at det slutter), og et grønt tages kun af et afsluttet forsøg. At lade et åbent forsøg spærre er fravalgt af to grunde, begge målt: i tilbageblikket nedenfor stod en kørsel på `main` med samme input åben ved 3 af de 5 PR-beslutninger, der ville have fået ja, og alle tre endte grønne; og en kørsel kan stå åben for evigt (`main`-kørsel 47899496892 har ventet uden job siden 7/12), så en spærre ville kunne slå genbruget fra uden at nogen opdagede det. Hvad et åbent forsøg ender med, ser gentjekket ved landing (D15.12). Valget er Anders' (Q19).
+
+**D15.11. Intet må flytte sig imens.** Når alt andet siger ja, listes historikken en gang til. Er en kørsel kommet til, startet igen eller skiftet tilstand, siden første liste, er svaret `unsettled`. Hvert åbent forsøg med samme input ses efter en gang til; er et shard blevet rødt imens, er svaret `red`.
+
+**D15.12. Svaret har en alder.** Svaret bærer tidspunktet, læsningen begyndte. `accept` godtager det i ti minutter. Den, der lander på et genbrug, skal spørge igen og lande inden for det vindue (trin 3; P2.5).
+
+**D15.13. Tilbageblik er ikke en dom.** At se, hvad historikken viste på et tidligere tidspunkt, er en anden funktion (`look_back`) med et andet skema, mærket som ikke-autoritativ og uden feltet `reuse`. Den bedømmer ikke miljø. `accept` afviser dens svar, også hvis nogen sætter et ja's felter på det.
 
 ### Sådan lukker det fundene
 
-| Fund | Lukning |
+| Fund (6573711101) | Lukning | Test |
+|---|---|---|
+| P2-A, historikkens omfang | D15.8 og D15.9: alle fire kaldere, 45 dage, side for side, skal gå op med GitHubs tal | 250 kørsler på tre sider, hvor det eneste røde ligger på sidste side; 999 og 1000 kørsler; tal, der ikke går op; en side, der kommer tom; en kørsel lavet mellem to sider; en 44 dage gammel kørsel startet igen i dag; grænsen ved 46 dage; alder på sekundet |
+| P2-B, tidsorden og samtidighed | D15.4, D15.10, D15.11, D15.12 | rødt før, efter og oven i grønt; 120 og 121 sekunder; samme sekund; uafsluttet med og uden rødt; afbrudt; en kørsel uden job i 24 dage; fire ting, der flytter sig under læsningen; et shard, der bliver rødt mellem første og andet blik |
+| P2-C, miljøevidens og produktionsgrænse | D15.6 og D15.13 | notitser på to sider; flere eller færre end talt; check run for et andet job, en anden commit, et andet navn, en anden kørsel, en anden app, uafsluttet; GitHubs egne svar for to rigtige job; beslutning uden miljø afvist, før noget læses; **prøvet i Actions med workflowets eget token (se efterprøvning)** |
+| P2-D, ét nej | D15.7 | hvert af de 30 svar i en ren beslutning byttet med 12 ting, der ikke er det svar (360 beslutninger), og med 9 slags fejl (270); 74 enkeltfelter fjernet eller af forkert type; `accept` mod 26 slags ufuldstændige svar |
+
+Reviewets to noter: rækkefølgen i træet er nu kanonisk i begge læseveje (udvælgelsen sorterer), og kommandolinjens udskrifter er låst af testen, også den mutation, reviewet fandt (`none`).
+
+| Fund (6562614488) | Lukning |
 |---|---|
 | P2.2 | Der udstedes intet. Kun første forsøg er grønt, og dets tid er kædens |
-| P2.4 | Rækkefølgen er kædejobbenes sluttid hos GitHub. En rød kørsel kræver ingen post for at tælle |
+| P2.4 | Rækkefølgen er kædejobbenes egne tider hos GitHub. En rød kørsel kræver ingen post for at tælle |
 | N1 | Ingen post at forfalske. At en kørsel siger `main`, er ikke nok: commit'en skal ligge på `main` |
 | P2.3 | Miljøet meldes af de ni job selv (kræver koblingen nedenfor) |
 | P2.1 | En kørsel, hvis admission kom fra en cache, er intet bevis. Resten (gate 1 og den dispatchede release-kørsel) kræver koblingen nedenfor |
-| P2.5 | Samme spørgsmål stilles igen ved landing (kræver koblingen nedenfor) |
+| P2.5 | Samme spørgsmål stilles igen ved landing, og svaret har en alder (kræver koblingen nedenfor) |
 
 ### Hvad der er bygget i denne PR, og hvad der ikke er
 
-**Bygget:** værktøjet, dets test og en optagelse af GitHubs eget svar for `main`-kørsel 52745374491. Værktøjet er sat på kædens egen inputliste, så en ændring af det er en ændring af input. Intet workflow bruger det endnu.
+**Bygget:** værktøjet, dets test og en optagelse af GitHubs egne svar for `main`-kørsel 52745374491 og for et job, der har meldt med en notits. Værktøjet står på kædens egen inputliste, så en ændring af det er en ændring af input. Intet workflow på `main` bruger det.
 
 **Ikke bygget endnu (næste PR'er, i denne rækkefølge):**
 
-1. De ni job melder miljø; admission-jobbet spørger værktøjet og melder svaret; skyggejobbet sammenligner svaret med kørslens udfald. Udstedelse, lagring og opslag af poster tages ud. Workflowet skal kunne læse Actions og checks (`actions: read`, `checks: read`). Afgør stadig intet.
-2. Genbrug bag kontakten (afløser #2761), med landingsværktøjets gentjek (P2.5), gate 1's krav om, at admission kørte i den dømte kørsel, og frisk admission for den dispatchede release-kørsel (P2.1).
+1. De ni job melder miljø; admission-jobbet henter `main`s historik som git-objekter (commits og træer, ingen filindhold), spørger værktøjet og melder svaret; skyggejobbet sammenligner svaret med kørslens udfald. Udstedelse, lagring og opslag af poster tages ud. Workflowet skal kunne læse Actions og checks (`actions: read`, `checks: read`). Afgør stadig intet.
+2. Genbrug bag kontakten (afløser #2761), kun gennem `accept`, med landingsværktøjets gentjek inden for vinduet (P2.5), gate 1's krav om, at admission kørte i den dømte kørsel, og frisk admission for den dispatchede release-kørsel (P2.1).
 3. Release-buildet (afløser #2763).
 
 ### Efterprøvning
 
 **Verificeret mod GitHub, 31/12:**
 
-- Fingerprintet læst gennem API'et er det samme som det lokale på 8 af 8 rigtige commits (fire forskellige inputsæt).
-- Hvad en genkørsel ser ud som hos GitHub, er læst af en rigtig (kørsel 52085565282): dens job har nyt forsøgsnummer og nye id'er.
-- Trinnavnene, værktøjet læser, er læst af en rigtig kørsels admission-job og shard-job.
-- **Tilbageblik over alle fulde Stage B-kørsler siden 28/12** (miljøet ikke bedømt, fordi ingen job meldte det dengang): for hver kørsel er spørgsmålet stillet, som det ville være blevet stillet, da dens præfiks var færdigt. 18 kørsler kunne sammenlignes: **9 gange ville svaret have været ja, og alle 9 kørsler endte grønne; 0 uenige**; 9 gange nej, fordi `main` endnu ikke havde en færdig kørsel for det input.
-- Tilbageblikket viser også, at det landede skyggejob tæller for højt: det slår op, når kørslen er færdig, og ikke, når beslutningen skulle træffes. #2785's kørsel står som `agree` i optællingen, men ville have fået nej i beslutningsøjeblikket.
+- **En rigtig beslutning** for `main`s eget input, med denne sessions token: 177, 176, 177 og 3 kørsler listet for de fire kilder (to sider hver for de tre første), 533 af dem repositoryets egne, 15 med samme input, alle læst. Svaret var `environment`: det nyeste grønne (kørsel 52924135901 på `d28ac93b`) har ingen miljømelding, fordi jobbene ikke melder endnu. Med `main`s historik som git-objekter: 20 sekunder og 25 kald. Kun gennem API'et: 90 sekunder og 203 kald. Et ja koster omkring 25 kald mere (otte check runs og notitser til, og den anden liste).
+- **`main`s historik som git-objekter** for 46 dage, uden filindhold: 1384 commits. En frisk klon af kun det fylder 2,2 MB her; i Actions voksede en eksisterende checkout 23 MB (se prøven nedenfor).
+- **Tilbageblik over alle fulde Stage B-kørsler siden 27/12** med de nye regler (miljøet ikke bedømt): for hver kørsel er spørgsmålet stillet, som det ville være blevet stillet, da dens præfiks var færdigt. 20 kørsler kunne sammenlignes: **11 gange ville svaret have været ja, og alle 11 kørsler endte grønne; 0 uenige**; 9 gange nej, fordi `main` endnu ikke havde en færdig kørsel for det input.
+- **En kørsel kan stå åben for evigt:** `main`-kørsel 47899496892 (7/12) står som `queued` uden et eneste job.
+- **En genkørsel beholder kørslens oprettelsestid:** kørsel 52085565282 har `created_at` fra første forsøg og `run_started_at` fra andet. Derfor skal listen række aldersgrænsen plus genkørselsfristen tilbage.
+- **Release-kørsler** hedder det, D15.8 siger, og bliver startet igen: to af de fem seneste er i andet forsøg.
+- **GitHub har stadig job og trin for de ældste kørsler i horisonten:** de to ældste (16/11) lister 10 job med trin, og røde kørsler fra 17/11 og 18/11 viser stadig, hvilket shard der var rødt.
+- **Et jobs check run** har jobbets id, commit, navn og kørsel i sig og tæller sine notitser; en rigtig advarsel har tom titel. Begge dele ligger som optagelse i testen.
+- Fingerprintet læst gennem API'et er det samme som det lokale på 8 af 8 rigtige commits (rev. 10), og reviewet regnede det efter for de 821 inputfiler.
 
-**Verificeret lokalt:** `tests/workflow_stage_b_authority.py`, 76 tjek. 34 mutationer af værktøjet, alle fanget.
+**Prøvet i Actions med workflowets eget token** (kørsel 52967859073, 31/12 kl. 13:51, på grenen `probe/stage-b-authority-contract`, commit `9c3b083e03696fd1c77d9191c6bfc50adc09c67c`: denne PR's værktøj plus ét prøve-workflow; værktøjsfilen er byte for byte den samme som her, blob `20d99316b3eb846ce5fd45b546ab14a386972281`. Kørsel 52967222238 fem minutter før gav det samme på forrige udgave af værktøjet). Prøve-workflowet kører kun ved push til den gren, afgør intet og skal ikke landes. Med læseadgang til `contents`, `actions` og `checks`:
+
+- Et job meldte sit miljø som notits ved siden af en advarsel. Det næste job læste den tilbage gennem værktøjet: præcis én melding, bundet til jobbets check run, og lig den nøgle, jobbet selv gav videre (`ubuntu26-py3.14.4`). Notitsen kunne læses, så snart jobbet var færdigt (0 sekunders ventetid).
+- `main`s historik for 46 dage blev hentet som git-objekter på under et sekund (0,9 og 1,6 sekunder i de to løb; `.git` voksede 23 MB). Alle 177 commits blev fingerprintet derfra, ingen gennem API'et.
+- En beslutning for prøvens egen commit: hele historikken listet (177, 176, 177 og 3 kørsler), intet bevis, 7 kald.
+- En beslutning for `main`s eget input: job, sammenligningen med `main`, et check run og dets notitser læst for en rigtig grøn kørsel. Svaret var `environment`, som ventet; 25 kald, 21 sekunder.
+- `accept` afviste det svar.
+
+**Verificeret lokalt:** `tests/workflow_stage_b_authority.py`, 217 tjek. 122 mutationer af værktøjet og af den fælles udvælgelse, alle fanget. Testen fandt selv ét hul i denne ændring, før den blev pushet: en læsning af inputlisten, der fejlede, blev taget for en commit uden liste, og en rød kørsel kunne dermed være blevet regnet for andet input.
 
 **Ikke verificeret:**
 
-- Intet workflow har kaldt værktøjet. Token, rettigheder og notitser er ikke prøvet i Actions.
+- **Et ja er aldrig givet mod rigtige data.** De ni kædejob melder ikke miljø endnu, så hver rigtig beslutning ender i `environment` eller tidligere. Vejen til et ja er kun gået i testen. Prøven i Actions er ét løb.
+- **En kørsel, nogen sletter, er væk.** Dens røde tæller ikke mere. Det kræver skriveadgang til repositoryet, og det er en grænse ved at lade GitHubs historik være autoriteten.
+- De 30 dage og de 1000 er GitHubs egne oplysninger (siderne om genkørsler og om workflow-kørsler). Jeg har ikke prøvet, hvad der sker på dag 31 eller ved kørsel 1001.
 - Hvordan GitHub lister job i et forsøg, hvor kun nogle job blev kørt igen. Reglen er lavet, så svaret ikke betyder noget: et job tæller kun i det forsøg, det selv bærer, og kun første forsøg er grønt.
-- Merge group og schedule er ikke observeret.
+- Kædejobbenes navn i `ci.yml` og `agent3-full-diagnostics.yml` er udledt af workflow-filerne. Der er ingen nyere dispatch-kørsel med kædejob at læse det af. Navnet i `build-and-release.yml` er læst af rigtige kørsler.
+- Merge group er ikke observeret; sådanne kørsler læses ikke som bevis.
+- Koblingen: intet af dette afgør noget endnu.
 
 ### Nye valg til Anders
 
@@ -362,4 +418,7 @@ Review 6562614488 gav trin 3 og 4 (#2761) NO ACCEPT med fem blokerende fund. De 
 | Q16 | Må kvalifikations-workflowet få læseadgang til Actions og checks? | Ja; det er kun læsning |
 | Q17 | Skal en PR, der blev grøn ved genbrug, vente ved landing, hvis `main` siden er blevet rød på samme input? | Ja |
 | Q18 | Skal skyggeperioden begynde forfra, når den nye mekanik er koblet på? | Ja, men tilbageblikket kan bruges som første bevis |
-
+| Q19 | Skal en kørsel på `main` med samme input, som stadig er i gang, spærre for genbrug, indtil den er færdig? | Nej. Det ville have fjernet 3 af 5 genbrug i tilbageblikket, og de tre kørsler endte grønne. Gentjekket ved landing ser, hvad den ender med |
+| Q20 | Skal en rød kæde i `ci.yml`, `agent3-full-diagnostics.yml` eller et release-build på samme input ende genbruget? | Ja (det er sådan, værktøjet gør) |
+| Q21 | Må kvalifikationsjobbet hente `main`s historik som git-objekter (omkring et sekund og 23 MB i prøven), så en beslutning koster 25 til 50 kald i stedet for over 200? | Ja |
+| Q22 | Skal et overlap mellem en rød og en grøn kørsel på samme input være et nej, selv om den grønne sluttede sidst? | Ja; ellers afgør få minutter, hvad der gælder |
