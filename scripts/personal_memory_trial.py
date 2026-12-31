@@ -380,9 +380,16 @@ class Trial:
     def grant(self, device, give=True, what="personal-memory"):
         return self.ask("PUT" if give else "DELETE", f"/api/v1/admin/devices/{device}/grants/{what}", headers=self.admin)[0]
 
-    def devices(self):
+    def _paired(self):
         file = Path(self.env["MODELRIG_DATA"])
-        return {d["id"]: d["name"] for d in json.loads(file.read_text(encoding="utf-8")).get("devices") or []} if file.exists() else {}
+        return json.loads(file.read_text(encoding="utf-8")).get("devices") or [] if file.exists() else []
+
+    def devices(self):
+        return {d["id"]: d["name"] for d in self._paired()}
+
+    def access(self):
+        """What each may use, as the backend has written it down: the words of the prompt."""
+        return {d["id"]: [word for word, (_, written) in ACCESS.items() if written in (d.get("grants") or [])] for d in self._paired()}
 
 
 def _git(repo, *args, send=None):
@@ -507,14 +514,19 @@ def check_model(model, ollama=OLLAMA):
         raise Refused(f"Ollama har ikke {model}. Den har: {', '.join(names) or 'ingen'}.")
 
 
+# The two are given and taken each for itself: the word of the prompt, the name in the address, and the name in the file.
+ACCESS = {"samtaler": ("conversations", "conversations"), "hukommelse": ("personal-memory", "personal_memory")}
+
 HELP = """
-  par              ny parringskode (én til hver enhed)
-  enheder          hvem der er parret
-  adgang <navn>    giv enheden adgang til hukommelsen
-  fratag <navn>    tag adgangen tilbage
-  genstart         stop og start backend og worker
-  husket           hvad der kom ud af de seneste beskeder (ikke hvad der stod i dem)
-  stop             stop det hele og ryd op
+  par                         ny parringskode (én til hver enhed)
+  enheder                     hvem der er parret, og hvad de har adgang til
+  adgang samtaler <navn>      giv enheden adgang til samtalerne på riggen
+  adgang hukommelse <navn>    giv enheden adgang til hukommelsen
+  fratag samtaler <navn>      tag den ene adgang tilbage; den anden bliver
+  fratag hukommelse <navn>
+  genstart                    stop og start backend og worker
+  husket                      hvad der kom ud af de seneste beskeder (ikke hvad der stod i dem)
+  stop                        stop det hele og ryd op
 """
 
 
@@ -532,8 +544,14 @@ def at_the_rig(trial, say=print, read=input):
         elif word == "par":
             say(f"  Kode: {trial.pairing_code()}")
         elif word == "enheder":
-            say("\n".join(f"  {name}" for name in trial.devices().values()) or "  Ingen endnu.")
+            may = trial.access()
+            say("\n".join(f"  {name}: {' og '.join(may.get(device) or ['ingen adgang'])}" for device, name in trial.devices().items()) or "  Ingen endnu.")
         elif word in ("adgang", "fratag"):
+            what, _, name = name.strip().partition(" ")
+            if what.casefold() not in ACCESS:
+                say(f"  Skriv, hvad det gælder: {word} samtaler <navn> eller {word} hukommelse <navn>")
+                continue
+            what = what.casefold()
             found = [i for i, n in trial.devices().items() if n.casefold() == name.strip().casefold()]
             if len(found) != 1:
                 say(f"  {len(found)} enheder hedder {name!r}. Skriv: enheder")
@@ -541,7 +559,7 @@ def at_the_rig(trial, say=print, read=input):
             if word == "adgang":  # before it is given: it is the condition for giving it (#2541)
                 say("  Et svar, der bygger på et minde, bliver i samtalen. Alle enheder med adgang til samtaler kan læse"
                     " det, også dem uden adgang til hukommelsen, og også efter at mindet er glemt.")
-            status = trial.grant(found[0], give=word == "adgang")
+            status = trial.grant(found[0], give=word == "adgang", what=ACCESS[what][0])
             say("  Gjort." if status == 200 else f"  Ikke bekræftet ({status}). Prøv igen.")
         elif word == "genstart":
             trial.stop()

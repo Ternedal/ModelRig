@@ -91,6 +91,7 @@ class Stranger:
 
             def do_GET(self):
                 asked.append((self.command, self.path, self.headers.get("X-Admin-Key")))
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))  # left unread, Windows can throw the answer away
                 body = b'{"code":"NOT-OURS","models":[{"name":"m"}]}'
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
@@ -691,16 +692,18 @@ class AtTheRig(unittest.TestCase):
     def test_a_name_must_name_one_device(self):
         it = mock.Mock(lost=None)
         it.devices.return_value = {"1": "Telefon", "2": "pc", "3": "pc"}
-        it.grant.side_effect = [200, 503]
-        typed, said = iter(["adgang telefon", "adgang pc", "adgang ur", "adgang", "fratag Telefon", "hjælp", "stop"]), []
+        it.grant.side_effect = [200, 200, 503]
+        typed, said = iter(["adgang hukommelse telefon", "adgang samtaler Telefon", "adgang samtaler pc", "adgang hukommelse ur", "adgang telefon", "adgang", "fratag Samtaler  Telefon", "hjælp", "stop"]), []
         trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
-        self.assertEqual(it.grant.call_args_list, [mock.call("1", give=True), mock.call("1", give=False)])
+        self.assertEqual(it.grant.call_args_list, [
+            mock.call("1", give=True, what="personal-memory"), mock.call("1", give=True, what="conversations"), mock.call("1", give=False, what="conversations")])
+        self.assertEqual(sum("Skriv, hvad det gælder" in line for line in said), 2)  # which of the two is never guessed
         self.assertIn("  Gjort.", said)
         self.assertIn("også efter at mindet er glemt", "\n".join(said))  # a condition of Anders' choice of 29/12
         self.assertTrue(any("Ikke bekræftet (503)" in line for line in said))
         told = []
         it.grant.side_effect = lambda *_a, **_k: told.append("\n".join(said)) or 200
-        for word, before in (("adgang", True), ("fratag", False)):
+        for word, before in (("adgang hukommelse", True), ("adgang samtaler", True), ("fratag hukommelse", False)):
             said.clear()
             typed = iter([f"{word} telefon", "stop"])
             trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
