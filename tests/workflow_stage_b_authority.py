@@ -3,34 +3,39 @@
 
 The tool decides whether a green Stage B chain run on main may stand in for a
 commit, from GitHub's own run history and from nothing else. This test holds
-it against a made-up GitHub that answers the way the real one does (counted,
-paged listings; one object per path) and against real answers kept as
+it against a real git repository made here (a main line of commits with known
+chain inputs), a made-up GitHub that answers the way the real one does
+(counted, paged listings; one object per path), and real answers kept as
 fixtures:
 
 * what one attempt of one run shows: green, red, pending or nothing;
 * the fingerprint of a commit, read from git or through the API;
-* the history must be whole before anything is concluded from it;
-* which evidence is newest, and when the order is left open;
+* main's line must be whole, and every listing of runs too;
+* whose runs count;
+* which evidence is newest, and when the order is open;
 * nothing may move while it is read;
 * the environment report of each job, whole and bound to that job;
 * every answer that cannot be used is a no, in one form;
 * ``accept``, the only reader a workflow may use, and ``look-back``, which is
   never a verdict.
 
-The cases named P2.1 to P2.5 and N1 are the findings of review 6562614488 on
-the earlier design, in which a cache record said these things of itself. The
-cases named P2-A to P2-D are the findings of review 6573711101 on this one.
+Cases named P2.1 to P2.5 and N1 are the findings of review 6562614488 on the
+earlier design, in which a cache record said these things of itself. P2-A to
+P2-D are the findings of review 6573711101, and P2-A.1, P2-B.1, P2-D.1 and
+P2-D.2 those of review 6574597588.
 
 Run: python3 tests/workflow_stage_b_authority.py
 """
 from __future__ import annotations
 
+import atexit
 import base64
 import contextlib
 import copy
 import io
 import json
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,9 +52,11 @@ import stage_b_chain as chain  # noqa: E402
 
 REPO = "owner/repo"
 ENV = "ubuntu26-py3.12.16"
+OTHER_ENV = "ubuntu24-py3.12.3"
 NOW = datetime(2026, 12, 31, 12, 0, 0, tzinfo=timezone.utc)
 MAIN = tool.SOURCES[0]
 passed = failed = 0
+malformed: list = []
 
 
 def check(ok: bool, label: str) -> None:
@@ -73,14 +80,33 @@ def at(hours_ago: float) -> str:
     return (NOW - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def job(name: str, attempt: int = 1, conclusion: str | None = "success", began: float = 5.0, ended: float = 3.0, steps: dict | None = None, caller: str = MAIN.caller) -> dict:
-    """One job as GitHub lists it, without the ids a run gives it."""
-    wanted = {tool.PREFIX_STEP: "success", tool.CHAIN_STEP: "success"} if name == "stage-b-admission" else {tool.SHARD_STEP: "success"}
-    wanted.update(steps or {})
+def utc(text: str) -> datetime:
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def job(name: str, attempt: int = 1, conclusion: str | None = "success", began: float = 5.0, ended: float = 3.0, steps: dict | None = None, caller: str = MAIN.caller, absent: tuple = ()) -> dict:
+    """One job as GitHub lists it, without the ids a run gives it.
+
+    A step named in ``steps`` has ended the way it says (None or "running": it
+    is listed as running; "waiting": as not begun).
+    The job's other named steps have ended green in a job that has ended, and
+    run now in one that has not. ``absent`` steps are not listed at all, as
+    GitHub does with a step the job never reached.
+    """
+    named = (tool.PREFIX_STEP, tool.CHAIN_STEP) if name == "stage-b-admission" else (tool.SHARD_STEP,)
     done = conclusion is not None
-    return {"name": f"{caller} / {name}", "run_attempt": attempt, "status": "completed" if done else "in_progress", "conclusion": conclusion, "started_at": at(began), "completed_at": at(ended) if done else None,
-            "steps": [{"name": "Set up job", "status": "completed", "conclusion": "success", "completed_at": at(began)}]
-            + [{"name": key, "status": "completed" if done else "in_progress", "conclusion": value if done else None, "completed_at": at(ended) if done else None} for key, value in wanted.items()]}
+    listed = [{"name": "Set up job", "status": "completed", "conclusion": "success", "completed_at": at(began)}]
+    for key in [*named, *[key for key in (steps or {}) if key not in named]]:
+        if key in absent:
+            continue
+        how = (steps or {}).get(key, "success" if done else None)
+        if how in (None, "running", "waiting"):  # it runs now, it is still listed as running, or it has not begun
+            listed.append({"name": key, "status": "pending" if how == "waiting" else "in_progress", "conclusion": None, "completed_at": None})
+        else:
+            listed.append({"name": key, "status": "completed", "conclusion": how, "completed_at": at(ended)})
+    if not done:
+        listed.append({"name": "Post Run actions/checkout", "status": "pending", "conclusion": None, "completed_at": None})
+    return {"name": f"{caller} / {name}", "run_attempt": attempt, "status": "completed" if done else "in_progress", "conclusion": conclusion, "started_at": at(began), "completed_at": at(ended) if done else None, "steps": listed}
 
 
 def nine(attempt: int = 1, began: float = 5.0, ended: float = 3.0, caller: str = MAIN.caller, **changed: dict) -> list[dict]:
@@ -94,62 +120,121 @@ def parsed(jobs: list[dict], run_id: int = 1, sha: str = "a" * 40) -> list[dict]
     return [tool._job(dict(item, id=1000 + index, run_id=run_id, head_sha=sha), run) for index, item in enumerate(jobs)]
 
 
+def shows(jobs: list[dict], attempt: int = 1, finished: bool = True, caller: str = MAIN.caller) -> dict:
+    return tool.classify(parsed(jobs), attempt, caller=caller, finished=finished)
+
+
 def state(jobs: list[dict], attempt: int = 1, finished: bool = True, caller: str = MAIN.caller) -> str:
-    return tool.classify(parsed(jobs), attempt, caller=caller, finished=finished)["state"]
+    return shows(jobs, attempt, finished, caller)["state"]
 
 
-def utc(text: str) -> datetime:
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-
+RED_SHARD = {"stage_b_midchain_2": {"conclusion": "failure", "steps": {tool.SHARD_STEP: "failure"}}}
 
 # ---------------------------------------------------------------------------
 print("== what one attempt shows ==")
 
-green = tool.classify(parsed(nine()), 1, caller=MAIN.caller, finished=True)
+green = shows(nine())
 check(green["state"] == "green" and green["start"] == utc(at(5.0)) and green["end"] == utc(at(3.0)) and sorted(green["job_ids"]) == sorted(chain.REQUIRED_CHAIN_JOBS),
       "nine jobs green in a finished first attempt: green, with when the chain began and ended and the jobs' ids")
 for label, jobs, attempt, want in (
-    ("a shard red", nine(stage_b_midchain_2={"conclusion": "failure"}), 1, "red"),
-    ("a shard timed out", nine(stage_b_downstream_4={"conclusion": "timed_out"}), 1, "red"),
+    ("a shard red", nine(**RED_SHARD), 1, "red"),
+    ("a shard job red though its own step was green (a later step failed)", nine(stage_b_midchain_2={"conclusion": "failure"}), 1, "red"),
+    ("a shard job timed out", nine(stage_b_downstream_4={"conclusion": "timed_out"}), 1, "red"),
     ("the admission chain red behind a green prefix", nine(stage_b_admission={"conclusion": "failure", "steps": {tool.CHAIN_STEP: "failure"}}), 1, "red"),
-    ("the prefix red (product code)", nine(stage_b_admission={"conclusion": "failure", "steps": {tool.PREFIX_STEP: "failure", tool.CHAIN_STEP: "skipped"}}), 1, "none"),
-    ("the admission job red elsewhere", nine(stage_b_admission={"conclusion": "failure", "steps": {tool.CHAIN_STEP: "success", "Verify exact-head Stage-B shared cache": "failure"}}), 1, "none"),
+    ("the prefix red (product code)", nine(stage_b_admission={"conclusion": "failure", "steps": {tool.PREFIX_STEP: "failure"}, "absent": (tool.CHAIN_STEP,)}), 1, "none"),
+    ("the admission job red elsewhere", nine(stage_b_admission={"conclusion": "failure", "steps": {"Verify exact-head Stage-B shared cache": "failure"}}), 1, "none"),
     ("P2.1: prefix and chain taken from this head's cache", nine(stage_b_admission={"steps": {tool.PREFIX_STEP: "skipped", tool.CHAIN_STEP: "skipped"}}), 1, "none"),
     ("only the chain step skipped", nine(stage_b_admission={"steps": {tool.CHAIN_STEP: "skipped"}}), 1, "none"),
-    ("a shard skipped (a reused run)", nine(stage_b_midchain_1={"conclusion": "skipped"}), 1, "none"),
-    ("P2-B: an interrupted attempt (a shard cancelled) with no red in it", nine(stage_b_midchain_1={"conclusion": "cancelled"}), 1, "none"),
-    ("P2-B: an interrupted attempt in which a shard had already gone red", nine(stage_b_midchain_1={"conclusion": "cancelled"}, stage_b_downstream_2={"conclusion": "failure"}), 1, "red"),
+    ("a shard skipped (a reused run)", nine(stage_b_midchain_1={"conclusion": "skipped", "absent": (tool.SHARD_STEP,)}), 1, "none"),
     ("a shard green without its own step", nine(stage_b_downstream_1={"steps": {tool.SHARD_STEP: "skipped"}}), 1, "none"),
     ("green in a second attempt", nine(attempt=2), 2, "none"),
     ("P2.2: attempt 2 in which no chain job ran again", nine(attempt=1), 2, "none"),
-    ("a red shard in a second attempt", nine(attempt=2, stage_b_midchain_2b={"conclusion": "failure"}), 2, "red"),
+    ("a red shard in a second attempt", nine(attempt=2, stage_b_midchain_2b={"conclusion": "failure", "steps": {tool.SHARD_STEP: "failure"}}), 2, "red"),
     ("no chain jobs at all (a draft)", nine()[-1:], 1, "none"),
 ):
     check(state(jobs, attempt) == want, f"{label}: {want}")
-running = nine(stage_b_midchain_3={"conclusion": None})
-check(state(running, finished=False) == "pending", "P2-B: an attempt in which a shard still runs, and none is red, is pending: not evidence either way")
-check(state([], finished=False) == "pending" and state(nine()[-1:], finished=False) == "pending", "P2-B: so is an attempt that has not finished and has no chain job yet (a run that waits)")
-check(state(nine(), finished=False) == "pending", "P2-B: and one whose nine jobs are green while the attempt itself has not ended: a green is taken from a finished attempt only")
-half = tool.classify(parsed(nine(stage_b_midchain_1={"conclusion": "failure", "ended": 4.0}, stage_b_downstream_3={"conclusion": None})), 1, caller=MAIN.caller, finished=False)
-check(half["state"] == "red" and half["end"] is None, "P2-B: a shard red while another still runs is red at once, and has no end yet: it is newer than everything")
-whole = tool.classify(parsed(nine(ended=3.0, stage_b_midchain_1={"conclusion": "failure", "ended": 4.0})), 1, caller=MAIN.caller, finished=True)
+print("   -- the life of a step and of its job (P2-B.1) --")
+for label, jobs, finished, want in (
+    ("a shard's own step has gone red while its job still clears up", nine(stage_b_midchain_3={"conclusion": None, "steps": {tool.SHARD_STEP: "failure"}}), False, ("red", None)),
+    ("a shard's own step has timed out while its job still clears up", nine(stage_b_midchain_3={"conclusion": None, "steps": {tool.SHARD_STEP: "timed_out"}}), False, ("red", None)),
+    ("a shard's step went red and the job was then cancelled", nine(stage_b_midchain_3={"conclusion": "cancelled", "steps": {tool.SHARD_STEP: "failure"}}), True, ("red", utc(at(3.0)))),
+    ("a shard was cancelled while its own step ran (broken off)", nine(stage_b_midchain_3={"conclusion": "cancelled", "steps": {tool.SHARD_STEP: "cancelled"}}), True, ("red", utc(at(3.0)))),
+    ("a shard was cancelled under its own step, and GitHub still lists the step as running", nine(stage_b_midchain_3={"conclusion": "cancelled", "steps": {tool.SHARD_STEP: "running"}}), True, ("red", utc(at(3.0)))),
+    ("a shard job failed under its own step (a lost runner), and the step is still listed as running", nine(stage_b_midchain_3={"conclusion": "failure", "steps": {tool.SHARD_STEP: "running"}}), True, ("red", utc(at(3.0)))),
+    ("a shard was cancelled before its own step began (the step is not listed)", nine(stage_b_midchain_3={"conclusion": "cancelled", "absent": (tool.SHARD_STEP,)}), True, ("none", None)),
+    ("a shard was cancelled before its own step began (the step is listed as waiting)", nine(stage_b_midchain_3={"conclusion": "cancelled", "steps": {tool.SHARD_STEP: "waiting"}}), True, ("none", None)),
+    ("the admission job was cancelled under its chain, and the chain step is still listed as running", nine(stage_b_admission={"conclusion": "cancelled", "steps": {tool.CHAIN_STEP: "running"}}), True, ("red", utc(at(3.0)))),
+    ("a shard was cancelled after its own step had ended green", nine(stage_b_midchain_3={"conclusion": "cancelled"}), True, ("none", None)),
+    ("a shard's step runs now, and no step is red", nine(stage_b_midchain_3={"conclusion": None}), False, ("pending", None)),
+    ("the admission chain has gone red while the job still clears up", nine(stage_b_admission={"conclusion": None, "steps": {tool.PREFIX_STEP: "success", tool.CHAIN_STEP: "failure"}}), False, ("red", None)),
+    ("the admission chain was cancelled while it ran, behind a green prefix", nine(stage_b_admission={"conclusion": "cancelled", "steps": {tool.CHAIN_STEP: "cancelled"}}), True, ("red", utc(at(3.0)))),
+    ("the admission job was cancelled while the prefix ran", nine(stage_b_admission={"conclusion": "cancelled", "steps": {tool.PREFIX_STEP: "cancelled"}, "absent": (tool.CHAIN_STEP,)}), True, ("none", None)),
+    ("an attempt that waits and has no chain job yet", [], False, ("pending", None)),
+    ("nine jobs green while the attempt itself has not ended", nine(), False, ("pending", None)),
+):
+    said = shows(jobs, finished=finished)
+    check((said["state"], said.get("end")) == want, f"P2-B.1: {label}: {want[0]}{' at once, with no end yet' if want == ('red', None) else ''}")
+whole = shows(nine(ended=3.0, stage_b_midchain_1={"conclusion": "failure", "ended": 4.0}))
 check(whole["state"] == "red" and whole["end"] == utc(at(3.0)) and whole["start"] == utc(at(5.0)), "a finished red attempt ends when its last chain job ended, not when the red job did")
-refused(lambda: state(running, finished=True), "P2-B: an attempt said to have ended while one of its chain jobs has not: unusable, not a guess")
-refused(lambda: state(nine() + [job("stage-b-midchain-1")]), "a chain job listed twice in one attempt: unusable (a second copy could hide a red one)")
-refused(lambda: state([dict(item, name=item["name"].replace(MAIN.caller, "test / stage-b-slices")) for item in nine()]), "P2-A: the chain's jobs under another name than this workflow's caller: unusable, never passed over")
-check(state(nine(caller="test / stage-b-slices", stage_b_midchain_1={"conclusion": "failure"}), caller="test / stage-b-slices") == "red", "the same jobs under the caller the source names are read")
-mixed = nine(attempt=2, stage_b_midchain_1={"conclusion": "failure"})
+print("   -- states the rules do not know (P2-D.2) --")
+running = nine(stage_b_midchain_3={"conclusion": None})
+for label, action in (
+    ("an attempt said to have ended while one of its chain jobs has not", lambda: state(running, finished=True)),
+    ("a chain job listed twice in one attempt (a second copy could hide a red one)", lambda: state(nine() + [job("stage-b-midchain-1")])),
+    ("the chain's jobs under another name than this workflow's caller", lambda: state([dict(item, name=item["name"].replace(MAIN.caller, "test / stage-b-slices")) for item in nine()])),
+    ("a shard that says success while its own step is red", lambda: state(nine(stage_b_midchain_1={"steps": {tool.SHARD_STEP: "failure"}}))),
+    ("a shard that says success and lists no step of its own", lambda: state(nine(stage_b_midchain_1={"absent": (tool.SHARD_STEP,)}))),
+    ("an admission job that says success and lists no chain step", lambda: state(nine(stage_b_admission={"absent": (tool.CHAIN_STEP,)}))),
+    ("a shard's own step listed twice", lambda: state([dict(item, steps=item["steps"] + item["steps"][1:2]) if "midchain-1" in item["name"] else item for item in nine()])),
+    ("a chain job that ended as neutral", lambda: state(nine(stage_b_midchain_1={"conclusion": "neutral"}))),
+    ("a chain job that ended as action_required", lambda: state(nine(stage_b_midchain_1={"conclusion": "action_required"}))),
+    ("a chain job that ran and ended before it began", lambda: state(nine(stage_b_midchain_1={"began": 2.0, "ended": 4.0}))),
+    ("a job whose conclusion is a word GitHub does not use", lambda: state(nine(stage_b_midchain_1={"conclusion": "failed"}))),
+    ("a job whose status is a word GitHub does not use", lambda: parsed([dict(job("stage-b-midchain-1", conclusion=None), status="waiting-for-something")])),
+    ("a job outside the chain whose conclusion is a word GitHub does not use", lambda: parsed([dict(nine()[-1], conclusion="failed")])),
+    ("a step outside the chain's own whose conclusion is a word GitHub does not use", lambda: state(nine(stage_b_midchain_1={"steps": {"Build backend": "passed"}}))),
+    ("a step that waits under a word GitHub does not use", lambda: parsed([dict(job("stage-b-midchain-1", conclusion=None), steps=[{"name": "x", "status": "waiting", "conclusion": None, "completed_at": None}])])),
+    ("a step whose conclusion is a word GitHub does not use", lambda: state(nine(stage_b_midchain_1={"steps": {tool.SHARD_STEP: "passed"}}))),
+    ("a step whose status is a word GitHub does not use", lambda: parsed([dict(job("stage-b-midchain-1"), steps=[{"name": "x", "status": "finished", "conclusion": "success", "completed_at": at(1)}])])),
+    ("a step that has ended without a conclusion", lambda: parsed([dict(job("stage-b-midchain-1"), steps=[{"name": "x", "status": "completed", "conclusion": None, "completed_at": at(1)}])])),
+    ("a step that has a conclusion and has not ended", lambda: parsed([dict(job("stage-b-midchain-1"), steps=[{"name": "x", "status": "in_progress", "conclusion": "success", "completed_at": None}])])),
+    ("a shard that says success while its own step is still listed as running", lambda: state(nine(stage_b_midchain_1={"steps": {tool.SHARD_STEP: "running"}}))),
+    ("a job without its list of steps", lambda: parsed([{key: value for key, value in job("stage-b-midchain-1").items() if key != "steps"}])),
+    ("a job whose steps are null", lambda: parsed([dict(job("stage-b-midchain-1"), steps=None)])),
+    ("a job that has ended without a conclusion", lambda: parsed([dict(job("stage-b-midchain-1"), conclusion=None)])),
+    ("a job that runs and has a conclusion", lambda: parsed([dict(job("stage-b-midchain-1", conclusion=None), conclusion="success")])),
+):
+    refused(action, f"P2-D.2: {label}: unusable, never read as nothing having happened")
+check(state(nine(caller="test / stage-b-slices", **RED_SHARD), caller="test / stage-b-slices") == "red", "the same jobs under the caller the source names are read")
+mixed = nine(attempt=2, stage_b_midchain_1={"conclusion": "failure", "steps": {tool.SHARD_STEP: "failure"}})
 mixed = [dict(item, run_attempt=1) if "midchain-1" not in item["name"] else item for item in mixed]
 check(state(mixed, 2) == "red" and state(mixed, 1) == "none", "a run started again for one shard that went red: red in attempt 2; attempt 1 lacks that shard")
 REAL = json.loads((ROOT / "tests" / "fixtures" / "stage_b_authority_run_52745374491.json").read_text(encoding="utf-8"))
-real_run = tool._run(REAL["run"], MAIN)
+real_run = tool._run(REAL["run"])
 real_jobs = [tool._job(item, real_run) for item in REAL["jobs"]["jobs"]]
 real = tool.classify(real_jobs, 1, caller=MAIN.caller, finished=True)
-check(real["state"] == "green" and tool._stamp(real["start"]) == "2026-12-30T11:59:47Z" and tool._stamp(real["end"]) == "2026-12-30T14:13:05Z" and len(real["job_ids"]) == 9,
-      "GitHub's own answer for main run 52745374491 (30/12, the first minted verdict) passes the boundary and is green")
+check(real_run["source"] is MAIN and real["state"] == "green" and tool._stamp(real["start"]) == "2026-12-30T11:59:47Z" and tool._stamp(real["end"]) == "2026-12-30T14:13:05Z" and len(real["job_ids"]) == 9,
+      "GitHub's own answer for main run 52745374491 (30/12) passes the boundary and is green")
 check(tool.classify(real_jobs, 2, caller=MAIN.caller, finished=True)["state"] == "none", "and nothing in an attempt that run never had")
 before, begun, ended_ = tool._as_of(real_jobs, 1, utc("2026-12-30T13:00:00Z"))
 check(begun and not ended_ and tool.classify(before, 1, caller=MAIN.caller, finished=False)["state"] == "pending", "looked at as it stood an hour into the run, the same answer is a pending attempt")
+# Two older runs of main, from before the admission job's steps had today's names. Their shards are read as they are.
+red_run = tool._run(REAL["red_shard"]["run"])
+old_jobs = [tool._job(item, red_run) for item in REAL["red_shard"]["jobs"]["jobs"]]
+real_red = tool.classify([item for item in old_jobs if not item["name"].endswith("stage-b-admission")], 1, caller=MAIN.caller, finished=True)
+check(red_run["conclusion"] == "failure" and (real_red["state"], real_red["why"], tool._stamp(real_red["end"])) == ("red", "stage-b-downstream-3 red or broken off", "2026-11-18T16:45:59Z"),
+      "GitHub's own answer for the shards of main run 44305462572 (18/11), one of which went red: red, by that shard")
+refused(lambda: tool.classify(old_jobs, 1, caller=MAIN.caller, finished=True), "P2-D.2: with its admission job, which says success and lists no step of today's names, the same run is refused: a chain with other steps is not read as this chain")
+gone = tool._run(REAL["cancelled"]["run"])
+real_gone = tool.classify([item for item in (tool._job(item, gone) for item in REAL["cancelled"]["jobs"]["jobs"]) if not item["name"].endswith("stage-b-admission")], 1, caller=MAIN.caller, finished=True)
+check(gone["conclusion"] == "cancelled" and real_gone["state"] == "red" and real_gone["why"].count("stage-b-") == 6, "P2-B.1: GitHub's own answer for the shards of main run 43186954411 (12/11), cancelled while six of them ran: the chain was broken off, and that is red")
+frozen = tool._job(REAL["frozen_step"]["job"], REAL["frozen_step"]["run"])
+check(frozen["conclusion"] == "cancelled" and [step["status"] for step in frozen["steps"]].count("in_progress") == 1 and tool._step(frozen, "Full repository Python suite on exact head") == "running"
+      and tool._broken(frozen, "Full repository Python suite on exact head") and not tool._broken(frozen, "Upload exact-head failed Python log"),
+      "P2-B.1: GitHub's own answer for a job that was cancelled while a step ran (run 52540083473, 29/12): the job has ended, the step is still listed as running, and that reads as broken off; a step that never began does not")
+flying = tool._job(REAL["in_flight"]["job"], REAL["in_flight"]["run"])
+check(tool.classify([flying], 1, caller=MAIN.caller, finished=False)["state"] == "pending" and [step["status"] for step in flying["steps"]].count("pending") == 3,
+      "GitHub's own answer for a shard whose step runs now (a step in progress, three pending): it passes the boundary and is pending")
 
 # ---------------------------------------------------------------------------
 print("== the fingerprint of a commit ==")
@@ -159,7 +244,10 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout
 
 
-def commit(repo: Path, message: str) -> str:
+def commit(repo: Path, message: str, **files: str) -> str:
+    for path, text in files.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(text)
     git(repo, "add", "-A")
     git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message)
     return git(repo, "rev-parse", "HEAD").strip()
@@ -189,82 +277,157 @@ def tree_api(repo: Path, sha: str, spoil: str = "") -> dict:
     return answers
 
 
-TREES: dict[str | None, dict] = {}
-FP: dict[str, str] = {}
-with tempfile.TemporaryDirectory() as temp:
-    repo = Path(temp)
-    git(repo, "init", "-q")
-    for path, text in ((chain.INPUTS_FILE, "\n".join(("chain/**", *chain.REQUIRED_SELF_INPUTS)) + "\n"), ("chain/a.txt", "a\n"), ("chain/deep/b.txt", "b\n"), ("other.txt", "o\n"),
-                       # Names whose order differs between a tree walked directory by directory and one sorted as plain text.
-                       ("chain/a-b", "1\n"), ("chain/a/c", "2\n"), ("chain/a.b", "3\n"), ("chain/a0", "4\n"), ("chain/æ", "5\n"),
-                       *((name, f"# {name}\n") for name in chain.REQUIRED_SELF_INPUTS[1:])):
-        (repo / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo / path).write_text(text)
-    one = commit(repo, "one")
-    answers = tree_api(repo, one)
-    local = chain.compute(repo, one)["chain_fingerprint"]
-    check(tool.fingerprint_of_commit(answers.__getitem__, REPO, one) == local, "the API's tree gives the fingerprint git gives")
-    check(tool.fingerprint_of_commit(tree_api(repo, one, "shuffled").__getitem__, REPO, one) == local, "in whatever order GitHub lists the tree: the entries are sorted before they are hashed (review note on 6573711101)")
-    never = lambda path: (_ for _ in ()).throw(tool.AuthorityError(f"asked GitHub for {path}"))  # noqa: E731
-    here = tool.Inputs(never, REPO, repo)
-    check(here.of(one) == local and (here.local, here.remote) == (1, 0), "a commit that is in this clone is fingerprinted from its git objects, with no call to GitHub")
-    (repo / "other.txt").write_text("changed\n")
-    two = commit(repo, "outside the inputs")
-    check(tool.fingerprint_of_commit(tree_api(repo, two).__getitem__, REPO, two) == local, "a commit that changes a file outside the list: the same fingerprint")
-    (repo / "chain/deep/b.txt").write_text("changed\n")
-    three = commit(repo, "inside the inputs")
-    other = tool.fingerprint_of_commit(tree_api(repo, three).__getitem__, REPO, three)
-    check(other == chain.compute(repo, three)["chain_fingerprint"] and other != local and here.of(three) == other, "a commit that changes an input: another fingerprint, and again git's, by both ways")
-    git(repo, "replace", one, three)
-    swapped = subprocess.run(["git", "ls-tree", "-r", one], cwd=repo, capture_output=True, text=True, check=True, env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": temp}).stdout
-    check(swapped == git(repo, "ls-tree", "-r", three) and tool.Inputs(never, REPO, repo).of(one) == local,
-          "a replace ref in the clone makes git show another tree under the commit's id; the tool switches replace refs off and still reads the commit's own")
-    git(repo, "replace", "-d", one)
-    absent = "e" * 40
-    elsewhere = tool.Inputs({key.replace(one, absent): value for key, value in answers.items()}.__getitem__, REPO, repo)
-    check(elsewhere.of(absent) == local and (elsewhere.local, elsewhere.remote) == (0, 1), "a commit that is not in this clone is read through the API instead")
-    for spoil in ("truncated", "unsaid", "encoding", "other bytes", "twice"):
-        refused(lambda spoil=spoil: tool.fingerprint_of_commit(tree_api(repo, one, spoil).__getitem__, REPO, one), f"P2-D: a tree or list that came {spoil} is refused, not fingerprinted")
-    refused(lambda: tool.fingerprint_of_commit(answers.__getitem__, REPO, "HEAD"), "a name that is not a commit id is refused")
-    git(repo, "rm", "-q", chain.INPUTS_FILE)
-    four = commit(repo, "no list")
-    check(tool.fingerprint_of_commit(tree_api(repo, four).__getitem__, REPO, four) is None and here.of(four) is None, "a commit without an input list has no fingerprint: its inputs are not these")
-    (repo / chain.INPUTS_FILE).write_text("no/such/file.txt\n")
-    five = commit(repo, "a list that matches nothing")
-    check(tool.fingerprint_of_commit(tree_api(repo, five).__getitem__, REPO, five) is None and here.of(five) is None, "nor has a commit whose list cannot be used")
-    FP.update(F=local, G=other)
-    for kind, sha in (("F", one), ("G", three), (None, four)):
-        answers = tree_api(repo, sha)
-        TREES[kind] = {"tree": answers.pop(f"repos/{REPO}/git/trees/{sha}?recursive=1"), **answers}
+WORK = Path(tempfile.mkdtemp(prefix="stage-b-authority-"))
+atexit.register(shutil.rmtree, WORK, True)
+CLONE = WORK / "clone"
+CLONE.mkdir()
+git(CLONE, "init", "-q")
+LIST = "\n".join(("chain/**", *chain.REQUIRED_SELF_INPUTS)) + "\n"
+C: dict[str, str] = {}
+# Main's line: a commit from before the list existed, three with the inputs called F, one with other inputs (G), and two with F again.
+C["nolist"] = commit(CLONE, "before the list", **{"chain/a.txt": "a\n", "chain/deep/b.txt": "b\n", "other.txt": "0\n",
+                                                # Names whose order differs between a tree walked directory by directory and one sorted as plain text.
+                                                "chain/a-b": "1\n", "chain/a/c": "2\n", "chain/a.b": "3\n", "chain/a0": "4\n", "chain/æ": "5\n",
+                                                **{name: f"# {name}\n" for name in chain.REQUIRED_SELF_INPUTS[1:]}})
+C["f1"] = commit(CLONE, "the list", **{chain.INPUTS_FILE: LIST})
+C["f2"] = commit(CLONE, "outside the inputs", **{"other.txt": "2\n"})
+C["f3"] = commit(CLONE, "outside the inputs again", **{"other.txt": "3\n"})
+C["g4"] = commit(CLONE, "inside the inputs", **{"chain/deep/b.txt": "changed\n"})
+git(CLONE, "checkout", "-q", "-b", "side", C["f3"])
+C["side"] = commit(CLONE, "a branch that is merged into main", **{"side.txt": "s\n"})
+git(CLONE, "checkout", "-q", "-")
+git(CLONE, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-commit", "side")
+C["f5"] = commit(CLONE, "and back, by a merge", **{"chain/deep/b.txt": "b\n"})
+C["f6"] = commit(CLONE, "main's tip", **{"other.txt": "6\n"})
+git(CLONE, "update-ref", tool.MAIN_REF, C["f6"])
+# Beside main: a pull request's head with F, one with inputs nobody has run (H), and a release branch with F.
+git(CLONE, "checkout", "-q", "-b", "pr")
+C["pr"] = commit(CLONE, "a pull request", **{"other.txt": "pr\n"})
+C["ph"] = commit(CLONE, "a pull request that changes an input", **{"chain/deep/b.txt": "h\n"})
+git(CLONE, "checkout", "-q", "-b", "rel", C["f3"])
+C["rel"] = commit(CLONE, "a release branch", **{"other.txt": "rel\n"})
+git(CLONE, "checkout", "-q", "pr")
+FP = {kind: chain.compute(CLONE, C[name])["chain_fingerprint"] for kind, name in (("F", "f1"), ("G", "g4"), ("H", "ph"))}
+check(len(set(FP.values())) == 3 and all(chain.compute(CLONE, C[name])["chain_fingerprint"] == FP["F"] for name in ("f2", "f3", "f5", "f6", "pr", "rel", "side")) and len(git(CLONE, "rev-list", "--parents", "-n", "1", C["f5"]).split()) == 3,
+      "the test's own repository: three sets of inputs, F on five of main's commits (one of them a merge) and on three commits beside main")
+
+one, three, four = C["f1"], C["g4"], C["nolist"]
+answers = tree_api(CLONE, one)
+local = FP["F"]
+check(tool.fingerprint_of_commit(answers.__getitem__, REPO, one) == local, "the API's tree gives the fingerprint git gives")
+check(tool.fingerprint_of_commit(tree_api(CLONE, one, "shuffled").__getitem__, REPO, one) == local, "in whatever order GitHub lists the tree: the entries are sorted before they are hashed")
+never = lambda path: (_ for _ in ()).throw(tool.AuthorityError(f"asked GitHub for {path}"))  # noqa: E731
+here = tool.Inputs(never, REPO, CLONE)
+check(here.of(one) == local and (here.local, here.remote) == (1, 0), "a commit that is in this clone is fingerprinted from its git objects, with no call to GitHub")
+git(CLONE, "replace", one, three)
+swapped = subprocess.run(["git", "ls-tree", "-r", one], cwd=CLONE, capture_output=True, text=True, check=True, env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(WORK)}).stdout
+check(swapped == git(CLONE, "ls-tree", "-r", three) and tool.Inputs(never, REPO, CLONE).of(one) == local,
+      "a replace ref in the clone makes git show another tree under the commit's id; the tool switches replace refs off and still reads the commit's own")
+git(CLONE, "replace", "-d", one)
+check(tool.fingerprint_of_commit(tree_api(CLONE, C["f2"]).__getitem__, REPO, C["f2"]) == local, "a commit that changes a file outside the list: the same fingerprint")
+check(tool.fingerprint_of_commit(tree_api(CLONE, three).__getitem__, REPO, three) == FP["G"] != local and here.of(three) == FP["G"], "a commit that changes an input: another fingerprint, and again git's, by both ways")
+absent = "e" * 40
+elsewhere = tool.Inputs({key.replace(one, absent): value for key, value in answers.items()}.__getitem__, REPO, CLONE)
+check(elsewhere.of(absent) == local and (elsewhere.local, elsewhere.remote) == (0, 1), "a commit that is not in this clone is read through the API instead")
+for spoil in ("truncated", "unsaid", "encoding", "other bytes", "twice"):
+    refused(lambda spoil=spoil: tool.fingerprint_of_commit(tree_api(CLONE, one, spoil).__getitem__, REPO, one), f"P2-D: a tree or list that came {spoil} is refused, not fingerprinted")
+refused(lambda: tool.fingerprint_of_commit(answers.__getitem__, REPO, "HEAD"), "a name that is not a commit id is refused")
+
+
+def list_lost(path: str) -> object:
+    if "/git/blobs/" in path:
+        raise ValueError("the list did not come")
+    return answers[path]
+
+
+refused(lambda: tool.fingerprint_of_commit(list_lost, REPO, one), "P2-D: a list that could not be fetched is an error, whatever kind of error, and never a commit without a list", ValueError)
+for label, change in (("a tree that is not a list", lambda body: dict(body, tree="x")), ("a file without a path", lambda body: dict(body, tree=[{key: value for key, value in item.items() if key != "path"} if item["type"] == "blob" else item for item in body["tree"]])),
+                      ("an entry of a kind git does not have", lambda body: dict(body, tree=[dict(body["tree"][0], type="tag")] + body["tree"][1:])), ("an entry whose object id is not one", lambda body: dict(body, tree=[dict(item, sha="x") for item in body["tree"]]))):
+    spoiled = {key: change(value) if "/git/trees/" in key else value for key, value in tree_api(CLONE, one).items()}
+    refused(lambda spoiled=spoiled: tool.fingerprint_of_commit(spoiled.__getitem__, REPO, one), f"P2-D.2: {label} is refused")
+
+check(tool.fingerprint_of_commit(tree_api(CLONE, four).__getitem__, REPO, four) is None and here.of(four) is None, "a commit without an input list has no fingerprint: its inputs are not these")
+git(CLONE, "checkout", "-q", "-b", "odd", C["f6"])
+five = commit(CLONE, "a list that matches nothing", **{chain.INPUTS_FILE: "no/such/file.txt\n"})
+git(CLONE, "checkout", "-q", "pr")
+check(tool.fingerprint_of_commit(tree_api(CLONE, five).__getitem__, REPO, five) is None and here.of(five) is None, "nor has a commit whose list cannot be used")
+FAR = WORK / "far"
+FAR.mkdir()
+git(FAR, "init", "-q")
+far_sha = commit(FAR, "another repository's commit, with a list this clone does not hold", **{chain.INPUTS_FILE: LIST + "# elsewhere\n", "chain/a.txt": "a\n", **{name: f"# {name}\n" for name in chain.REQUIRED_SELF_INPUTS[1:]}})
+TREES = {"e" * 40: {key.replace(one, "e" * 40): value for key, value in answers.items()}, "d" * 40: {key.replace(three, "d" * 40): value for key, value in tree_api(CLONE, three).items()},
+         "c" * 40: {key.replace(far_sha, "c" * 40): value for key, value in tree_api(FAR, far_sha).items()}}
+
+# ---------------------------------------------------------------------------
+print("== main's line in the clone (P2-A.1) ==")
+
+line = tool.Mainline(CLONE, tool.MAIN_REF)
+check(line.commits == [C[name] for name in ("f6", "f5", "g4", "f3", "f2", "f1", "nolist")] and line.tip == C["f6"] and C["side"] not in line.on_line,
+      "main's first-parent line is read from the clone, newest first, back to the first commit: the commits main has pointed at, not the commits a merge brought in")
+check(line.with_inputs(FP["F"], line.list_oid(C["pr"]), tool.Inputs(never, REPO, CLONE)) == [C[name] for name in ("f6", "f5", "f3", "f2", "f1")],
+      "the commits on it with the asked inputs: five, on both sides of the commit that had others; found with git alone, however old they are")
+check(line.with_inputs(FP["H"], line.list_oid(C["ph"]), tool.Inputs(never, REPO, CLONE)) == [] and line.list_oid(C["nolist"]) is None, "inputs that main never had are on none of its commits; a commit from before the list has no list")
+shallow = WORK / "shallow"
+subprocess.run(["git", "clone", "-q", "--depth", "3", "--no-local", "--branch", "pr", f"file://{CLONE}", str(shallow)], check=True, capture_output=True)
+git(shallow, "update-ref", tool.MAIN_REF, C["f6"])
+refused(lambda: tool.Mainline(shallow, tool.MAIN_REF), "P2-A.1: a clone that holds only the last commits of main cannot show which commits had these inputs: incomplete", tool.Incomplete)
+grafted = WORK / "grafted"
+subprocess.run(["git", "clone", "-q", "--no-local", "--branch", "pr", f"file://{CLONE}", str(grafted)], check=True, capture_output=True)
+git(grafted, "update-ref", tool.MAIN_REF, C["f6"])
+check(tool.Mainline(grafted, tool.MAIN_REF).commits == line.commits, "a whole clone of the same repository gives the same line")
+(grafted / ".git" / "info").mkdir(exist_ok=True)
+(grafted / ".git" / "info" / "grafts").write_text(f"{C['f5']}\n")
+refused(lambda: tool.Mainline(grafted, tool.MAIN_REF), "a clone in which a grafts file cuts main's history: incomplete", tool.Incomplete)
+refused(lambda: tool.Mainline(CLONE, "refs/remotes/origin/nowhere"), "a clone without the ref for main: incomplete", tool.Incomplete)
+
+# From here on the repositories do not change, and git answers the same question the same way. The decisions
+# below ask it the same few questions a thousand times, so its answers are kept.
+kept: dict[tuple, object] = {}
+
+
+def keeping(ask):
+    def asked(root: Path, *args: str):
+        key = (ask.__name__, str(root), args)
+        if key not in kept:
+            kept[key] = ask(root, *args)
+        return kept[key]
+    return asked
+
+
+chain.rf._git, chain._git_bytes = keeping(chain.rf._git), keeping(chain._git_bytes)
 
 # ---------------------------------------------------------------------------
 
 
 class GitHub:
-    """A made-up GitHub: runs of each workflow, their jobs, the jobs' check runs and notices, and where commits are.
+    """A made-up GitHub: runs of each workflow, their jobs, the jobs' check runs and notices, and where main is.
 
     It answers the paths the tool asks the way the real API does: a listing is
-    filtered by ``created`` and ``branch``, counted, and cut into pages.
+    filtered by ``head_sha``, ``created`` and ``branch``, counted, and cut into
+    pages.
     """
 
     def __init__(self) -> None:
-        self.runs: dict[str, list[dict]] = {source.workflow: [] for source in tool.SOURCES}
+        self.runs: list[dict] = []
         self.jobs: dict[tuple[int, int], list[dict]] = {}
         self.checks: dict[int, dict] = {}
         self.notes: dict[int, list[dict]] = {}
         self.compare: dict[str, dict] = {}
-        self.inputs: dict[str, str | None] = {}
+        self.main = C["f6"]
         self.calls: list[str] = []
         self.hooks: list[list] = []
         self.spoil: list[tuple[str, object]] = []
         self.corrupt: tuple[int, object] | None = None
 
-    def run(self, run_id: int, created: float, attempts: list[list[dict]], *, fingerprint: str | None = "F", event: str = "push", branch: str = "main", repo: str = REPO, workflow: str = MAIN.workflow,
-            status: str = "completed", conclusion: str = "success", environment: object = ENV, behind_main: bool = True, sha: str | None = None, other_notes: list | None = None) -> "GitHub":
-        sha = sha or f"{run_id:040x}"
-        self.inputs[sha] = fingerprint
-        self.runs[workflow].append({"id": run_id, "head_sha": sha, "event": event, "head_branch": branch, "head_repository": {"full_name": repo}, "path": f".github/workflows/{workflow}", "run_attempt": max(len(attempts), 1),
-                                    "status": status, "conclusion": conclusion if status == "completed" else None, "created_at": at(created)})
+    def run(self, run_id: int, created: float, attempts: list[list[dict]], *, on: str = "f6", sha: str | None = None, event: str = "push", branch: str = "main", repo: str = REPO, workflow: str = MAIN.workflow,
+            status: str = "completed", conclusion: str | None = None, environment: object = ENV, behind_main: bool | None = None, other_notes: list | None = None) -> "GitHub":
+        sha = sha or C[on]
+        if conclusion is None and status == "completed":
+            last = [item for item in (attempts[-1] if attempts else []) if item["run_attempt"] == max(len(attempts), 1)]
+            conclusion = "failure" if any(item["conclusion"] in ("failure", "timed_out") for item in last) else "cancelled" if any(item["conclusion"] == "cancelled" for item in last) else "success"
+        self.runs.append({"id": run_id, "head_sha": sha, "event": event, "head_branch": branch, "head_repository": {"full_name": repo}, "path": f".github/workflows/{workflow}", "run_attempt": max(len(attempts), 1),
+                          "status": status, "conclusion": conclusion if status == "completed" else None, "created_at": at(created)})
+        behind_main = sha in (C[name] for name in ("f6", "f5", "g4", "f3", "f2", "f1", "nolist")) if behind_main is None else behind_main
         self.compare[sha] = {"status": "ahead" if behind_main else "diverged", "base_commit": {"sha": sha}, "merge_base_commit": {"sha": sha if behind_main else "0" * 40}}
         for number, jobs in enumerate(attempts or [[]], start=1):
             listed = []
@@ -291,9 +454,12 @@ class GitHub:
         per, page = int(asked.get("per_page", 30)), int(asked.get("page", 1))
         cut = slice((page - 1) * per, page * per)
         parts = base.split("/")
-        if base.startswith("actions/workflows/"):
-            since = unquote(asked["created"]).removeprefix(">=")
-            runs = sorted((run for run in self.runs[parts[2]] if run["created_at"] >= since and asked.get("branch") in (None, run["head_branch"])), key=lambda run: run["created_at"], reverse=True)
+        if base == "git/ref/heads/main":
+            return {"ref": "refs/heads/main", "object": {"sha": self.main, "type": "commit"}}
+        if base == "actions/runs" or base.startswith("actions/workflows/"):
+            since = unquote(asked.get("created", ">=")).removeprefix(">=")
+            runs = sorted((run for run in self.runs if run["created_at"] >= since and asked.get("branch") in (None, run["head_branch"]) and asked.get("head_sha") in (None, run["head_sha"])
+                           and (base == "actions/runs" or run["path"].endswith("/" + parts[2]))), key=lambda run: (run["created_at"], run["id"]), reverse=True)
             return {"total_count": len(runs), "workflow_runs": copy.deepcopy(runs[cut])}
         if base.startswith("actions/runs/"):
             jobs = self.jobs[(int(parts[2]), int(parts[4]))]
@@ -302,9 +468,7 @@ class GitHub:
             return copy.deepcopy(self.notes[int(parts[1])][cut] if base.endswith("/annotations") else self.checks[int(parts[1])])
         if base.startswith("compare/"):
             return copy.deepcopy(self.compare[parts[1].split("...")[0]])
-        if base.startswith("git/trees/"):
-            return copy.deepcopy(TREES[self.inputs[parts[2]]]["tree"])
-        if base.startswith("git/blobs/"):
+        if base.startswith("git/trees/") or base.startswith("git/blobs/"):
             return next(copy.deepcopy(answers[path]) for answers in TREES.values() if path in answers)
         raise tool.AuthorityError(f"404: {path}")
 
@@ -325,8 +489,13 @@ class GitHub:
                 answer = change(answer)
         return answer
 
-    def decide(self, environment: object = ENV, fingerprint: str = "F", **more: object) -> dict:
-        return tool.decide(self.api, REPO, FP[fingerprint], environment, now=more.pop("now", NOW), **more)
+    def decide(self, environment: object = ENV, ask: str = "pr", **more: object) -> dict:
+        said = tool.decide(self.api, REPO, C[ask], environment, now=more.pop("now", NOW), root=more.pop("root", CLONE), **more)
+        try:
+            tool.check_verdict(said)
+        except Exception as exc:  # noqa: BLE001
+            malformed.append((str(exc), said))
+        return said
 
 
 def rule(hub: GitHub, **more: object) -> tuple:
@@ -338,172 +507,276 @@ def one_green() -> GitHub:
     return GitHub().run(7, 6, [nine(began=5, ended=3)])
 
 
-RED_SHARD = {"stage_b_midchain_2": {"conclusion": "failure"}}
+def red_at(began: float, ended: float, run_id: int = 8, on: str = "f5") -> GitHub:
+    return GitHub().run(run_id, began + 0.5, [nine(began=began, ended=ended, **RED_SHARD)], on=on)
+
+
+def also_red(hub: GitHub, began: float, ended: float, run_id: int = 8, on: str = "f5", **more: object) -> GitHub:
+    return hub.run(run_id, began + 0.5, [nine(began=began, ended=ended, **RED_SHARD)], on=on, **more)
+
+
+RUNS_OF = "actions/runs?head_sha="
 
 # ---------------------------------------------------------------------------
-print("== the history must be whole (P2-A) ==")
+print("== every run of every commit with these inputs (P2-A, P2-A.1) ==")
 
-check(rule(one_green()) == (True, None, 7), "one green run on main for these inputs, in this environment: it may stand in")
+check(rule(one_green()) == (True, None, 7), "one green run on main for these inputs, in this environment: it may stand in for a pull request with the same inputs")
 hub = one_green()
 said = hub.decide()
-since = (NOW - timedelta(days=chain.DEFAULT_MAX_AGE_DAYS + 31)).strftime("%Y-%m-%dT%H:%M:%SZ")
-listings = [call for call in hub.calls if "/actions/workflows/" in call]
-check(len(listings) == 2 * len(tool.SOURCES) and all(f"created=%3E%3D{since}" in call for call in listings) and said["history"]["since"] == since and said["history"]["days"] == 45,
-      "every source is listed from the age a green may have plus the 30 days a run can be started again plus one: 45 days back")
-check([call.split("/runs?")[0].rsplit("/", 1)[-1] + ("@main" if "&branch=main" in call else "@every ref") for call in listings[:4]]
-      == ["exact-head-qualification.yml@main", "ci.yml@main", "agent3-full-diagnostics.yml@main", "build-and-release.yml@every ref"], "the four workflows that call the chain; release builds on every ref (a tag is not main)")
-crowd = GitHub()
-for number in range(1, 251):
-    crowd.run(number, 1000 - number, [nine(began=999.5 - number, ended=999.2 - number, **(RED_SHARD if number == 2 else {}))], fingerprint="F" if number in (1, 2) else "G")
-said = crowd.decide(max_age_days=30)
-check(said["rule"] == "red" and said["source"]["run_id"] == 2 and said["history"]["listed"][MAIN.workflow] == 250 and sum("page=3" in call and MAIN.workflow in call for call in crowd.calls) == 1,
-      "250 runs come in three pages and all are read: the only red for these inputs is on the last page, and it decides")
-for label, change, want in (
-    ("GitHub counts 1000 runs or more (a filtered listing holds at most 1000)", lambda body: dict(body, total_count=1000), "incomplete"),
-    ("the count is higher than what came", lambda body: dict(body, total_count=body["total_count"] + 1), "incomplete"),
-    ("the count is lower than what came", lambda body: dict(body, total_count=body["total_count"] - 1), "incomplete"),
-    ("the count is missing", lambda body: {key: value for key, value in body.items() if key != "total_count"}, "unreadable"),
-    ("a run is listed twice", lambda body: dict(body, workflow_runs=body["workflow_runs"] * 2, total_count=2), "incomplete"),
+by_commit = [call for call in hub.calls if RUNS_OF in call]
+check(said["history"] == {"main": C["f6"], "first_parent_commits": 7, "same_input_commits": 5, "runs": 1, "attempts_read": 1, "passed_over": 0, "commits_fingerprinted": 6, "api_calls": len(hub.calls), "max_age_days": 14}
+      and [call.split("head_sha=")[1][:40] for call in by_commit[:5]] == [C[name] for name in ("f6", "f5", "f3", "f2", "f1")] and len(by_commit) == 10,
+      "the answer says what was read: main's seven commits, the six with this input list fingerprinted from git, the five with these inputs, each one's runs listed by its commit (and once more at the end)")
+other_way = [call.split("/actions/workflows/")[1].split("&per_page")[0] for call in hub.calls if "/actions/workflows/" in call]
+check(other_way[:4] == [f"{source.workflow}/runs?created=%3E%3D{at(24 * 15)}" + ("&branch=main" if source.branch else "") for source in tool.SOURCES] and len(other_way) == 8,
+      "beside them, each source's runs of the last 15 days listed the other way: by branch main for three of them, on every ref for release builds (a release build names its tag)")
+check(rule(one_green(), ask="ph") == (False, "none", None) and one_green().decide(ask="ph")["history"]["same_input_commits"] == 0, "a pull request whose inputs main never had: no commit to look at, and nothing to stand in")
+check(rule(GitHub()) == (False, "none", None) and rule(GitHub().run(7, 6, [nine()], on="g4")) == (False, "none", None), "no run, or only a run for a commit with other inputs: nothing to stand in")
+for label, hub in (
+    ("a run made 200 days ago that is started again today and goes red", GitHub().run(9, 30, [nine(began=29, ended=27)]).run(7, 24 * 200, [nine(began=24 * 200 - 1, ended=24 * 200 - 3), nine(attempt=2, began=2, ended=0.5, **RED_SHARD)], on="f1")),
+    ("a run that waited 150 days for a runner, ran today and went red", GitHub().run(9, 30, [nine(began=29, ended=27)]).run(7, 24 * 150, [nine(began=2, ended=0.5, **RED_SHARD)], on="f2")),
 ):
-    hub = one_green()
-    hub.spoil.append((f"/actions/workflows/{MAIN.workflow}/", change))
     said = hub.decide()
-    check(said["reuse"] is False and said["rule"] == want and said["newest"] == "unknown" and said["source"] is None, f"{label}: {want}, and nothing is concluded from the part that came")
+    check((said["reuse"], said["rule"], said["source"]["run_id"]) == (False, "red", 7), f"P2-A.1: {label} ends the reuse: a commit's runs are listed whatever their age, so no span of time has to be assumed")
+check(rule(GitHub().run(9, 30, [nine(began=29, ended=27)]).run(7, 24 * 150, [nine(began=2, ended=0.5, **RED_SHARD)], on="g4")) == (True, None, 9), "the same on a commit with other inputs says nothing about these")
+waited = GitHub().run(7, 6, [nine(began=5, ended=3)]).run(8, 24 * 24, [], status="queued", on="f3")
+check(rule(waited) == (False, "pending", 7) and waited.decide()["pending"] == [{"run_id": 8, "run_attempt": 1, "workflow": MAIN.workflow}],
+      "P2-A.1: a run for the same inputs that has waited 24 days without a job (as main run 47899496892 has since 7/12) is seen, however old, and is an open attempt")
+check(rule(GitHub().run(7, 6, [nine(began=5, ended=3)]).run(8, 24 * 24, [], status="queued", on="g4")) == (True, None, 7), "the same on a commit with other inputs is not read at all")
+crowd = GitHub().run(1, 990, [nine(began=989, ended=988)], on="f1")
+for number in range(2, 251):
+    crowd.run(number, 990 - number, [], workflow="codeql.yml" if number % 2 else "ci.yml", on="f1")
+crowd.run(300, 995, [nine(began=987, ended=986, **RED_SHARD)], on="f1")
+said = crowd.decide(max_age_days=30)
+check(said["rule"] == "red" and said["source"]["run_id"] == 300 and said["history"]["runs"] == 127 and said["history"]["passed_over"] == 125 and sum(RUNS_OF + C["f1"] in call and "page=3" in call for call in crowd.calls) == 1,
+      "251 runs of one commit come in three pages and all are read: the only red is the last entry of the last page, and it decides")
 for size, want in ((999, "none"), (1000, "incomplete")):
     full = GitHub()
     for number in range(1, size + 1):
-        full.run(number, 1 + number / 1000, [], fingerprint="G", sha="d" * 40)
+        full.run(number, 1 + number / 1000, [], workflow="ci.yml")
     said = full.decide()
-    check(said["rule"] == want and (size == 1000 or said["history"]["listed"][MAIN.workflow] == 999), f"{size} runs in one listing: {'ten pages, all read' if size == 999 else 'at the cap, where a count may be a cut count: incomplete, though every page would have come'}")
-moving = GitHub()
-for number in range(1, 151):
-    moving.run(number, 500 - number, [nine(began=499.5 - number, ended=499.2 - number)], fingerprint="F" if number == 1 else "G")
-moving.when(f"/actions/workflows/{MAIN.workflow}/runs", 2, lambda hub: hub.run(900, 0.1, [], status="queued", fingerprint="G"))
+    check(said["rule"] == want and (size == 1000 or said["history"]["passed_over"] == 999), f"{size} runs of one commit: {'ten pages, all read' if size == 999 else 'at the cap, where a count may be a cut count: incomplete, though every page would have come'}")
+for label, part, change, want in (
+    ("GitHub counts 1000 runs or more for a commit", RUNS_OF + C["f6"], lambda body: dict(body, total_count=1000), "incomplete"),
+    ("the count is higher than what came", RUNS_OF + C["f6"], lambda body: dict(body, total_count=body["total_count"] + 1), "incomplete"),
+    ("the count is lower than what came", RUNS_OF + C["f6"], lambda body: dict(body, total_count=body["total_count"] - 1), "incomplete"),
+    ("the count is missing", RUNS_OF + C["f6"], lambda body: {key: value for key, value in body.items() if key != "total_count"}, "unreadable"),
+    ("a run is listed twice", RUNS_OF + C["f6"], lambda body: dict(body, workflow_runs=body["workflow_runs"] * 2, total_count=2), "incomplete"),
+    ("a run of another commit comes in a commit's listing", RUNS_OF + C["f6"], lambda body: dict(body, workflow_runs=[dict(item, head_sha=C["f5"]) for item in body["workflow_runs"]]), "unreadable"),
+    ("main's own listing names a run the commit's listing lacks", RUNS_OF + C["f6"], lambda body: dict(body, workflow_runs=[], total_count=0), "incomplete"),
+    ("the recent listing of release builds counts more than came", "/actions/workflows/build-and-release.yml/runs", lambda body: dict(body, total_count=3), "incomplete"),
+    ("a run of another workflow comes in main's own listing", f"/actions/workflows/{MAIN.workflow}/runs", lambda body: dict(body, workflow_runs=[dict(item, path=".github/workflows/ci.yml") for item in body["workflow_runs"]]), "unreadable"),
+):
+    hub = one_green()
+    hub.spoil.append((part, change))
+    said = hub.decide()
+    check(said["reuse"] is False and said["rule"] == want and said["newest"] == "unknown" and said["source"] is None, f"{label}: {want}, and nothing is concluded from the part that came")
+hub = one_green()
+hub.spoil.append((RUNS_OF + C["f6"], lambda body: dict(body, workflow_runs=[dict(item, head_sha=C["f5"]) for item in body["workflow_runs"]])))
+refused(lambda: tool.read_runs(hub.api, REPO, line, [C["f6"]], recent=NOW - timedelta(days=15)), "P2-A.1: the listing of one commit's runs is not allowed to hold a run of another commit, whatever is checked later")
+release_twice = one_green().run(8, 30, [nine(began=29, ended=28, caller=tool.SOURCES[3].caller)], workflow="build-and-release.yml", branch="v9", on="g4")
+release_twice.spoil.append(("/actions/workflows/build-and-release.yml/runs", lambda body: dict(body, workflow_runs=body["workflow_runs"] * 2, total_count=body["total_count"] * 2)))
+check(release_twice.decide()["rule"] == "incomplete", "a release build listed twice among the recent ones, with a count to match: incomplete")
+odd_state = one_green().run(8, 2, [], status="done", workflow="ci.yml", on="f5")
+check(odd_state.decide()["rule"] == "unreadable" and "not a value this tool knows" in odd_state.decide()["error"], "P2-D.2: a run whose status is not one GitHub documents is not read as a run that waits: unreadable")
+missing = one_green().run(8, 2, [nine(began=1.9, ended=1.5, caller=tool.SOURCES[3].caller, **RED_SHARD)], workflow="build-and-release.yml", branch="v2.0.24", on="f5")
+missing.spoil.append((RUNS_OF + C["f5"], lambda body: dict(body, workflow_runs=[], total_count=0)))
+check(missing.decide()["rule"] == "incomplete", "P2-A.1: a recent red release build that the listing of release builds names and its own commit's listing lacks: the two ways do not agree, and that is incomplete, not a yes")
+moving = GitHub().run(1, 500, [nine(began=499, ended=498)], on="f1")
+for number in range(2, 151):
+    moving.run(number, 500 - number, [], workflow="codeql.yml", on="f1")
+moving.when(RUNS_OF + C["f1"], 2, lambda hub: hub.run(900, 0.1, [], status="queued", workflow="codeql.yml", on="f1"))
 check(moving.decide(max_age_days=30)["rule"] == "incomplete", "a run is made between two pages (the count changes, a run comes twice): incomplete")
-short = GitHub()
-for number in range(1, 151):
-    short.run(number, 500 - number, [nine(began=499.5 - number, ended=499.2 - number)], fingerprint="F" if number == 1 else "G")
+short = GitHub().run(1, 500, [nine(began=499, ended=498)], on="f1")
+for number in range(2, 151):
+    short.run(number, 500 - number, [], workflow="codeql.yml", on="f1")
 short.spoil.append(("page=2", lambda body: dict(body, workflow_runs=[]) if "workflow_runs" in body else body))
 check(short.decide(max_age_days=30)["rule"] == "incomplete", "the second page comes empty though the count says more: incomplete")
 many = one_green()
-many.jobs[(7, 1)] = many.jobs[(7, 1)] + [dict(many.jobs[(7, 1)][-1], id=70000 + index, name=f"other-{index}") for index in range(150)]
-many.jobs[(7, 1)].append(dict(job("stage-b-downstream-4", conclusion="failure"), id=79999, run_id=7, head_sha=f"{7:040x}"))
-many.jobs[(7, 1)] = [item for item in many.jobs[(7, 1)] if item["id"] == 79999 or not item["name"].endswith("downstream-4")]
+many.jobs[(7, 1)] = [item for item in many.jobs[(7, 1)] if not item["name"].endswith("downstream-4")] + [dict(many.jobs[(7, 1)][-1], id=70000 + index, name=f"other-{index}") for index in range(150)]
+many.jobs[(7, 1)].append(dict(job("stage-b-downstream-4", conclusion="failure", steps={tool.SHARD_STEP: "failure"}), id=79999, run_id=7, head_sha=C["f6"]))
+many.runs[0]["conclusion"] = "failure"
 check(rule(many) == (False, "red", 7) and sum("/attempts/1/jobs" in call and "page=2" in call for call in many.calls) == 1, "the jobs of an attempt are read page by page too: a red shard on the second page is seen")
 fewer = one_green()
 fewer.spoil.append(("/attempts/1/jobs", lambda body: dict(body, jobs=body["jobs"][:-1])))
 check(fewer.decide()["rule"] == "incomplete", "jobs that do not add up to their count: incomplete")
-again = GitHub().run(9, 30, [nine(began=29, ended=27)]).run(7, 24 * 44, [nine(began=24 * 44 - 1, ended=24 * 44 - 3), nine(attempt=2, began=2, ended=0.5, stage_b_downstream_1={"conclusion": "failure"})])
-check(rule(again) == (False, "red", 7) and again.decide()["source"]["run_attempt"] == 2, "a run made 44 days ago that is started again today and goes red ends the reuse: the whole horizon is read, however old the run")
-beyond = GitHub().run(9, 30, [nine(began=29, ended=27)]).run(7, 24 * 46, [nine(began=24 * 46 - 1, ended=24 * 46 - 3), nine(attempt=2, began=2, ended=0.5, stage_b_downstream_1={"conclusion": "failure"})])
-check(rule(beyond) == (True, None, 9), "the stated bound: a run made 46 days ago is outside the horizon. GitHub starts no run again after 30 days, so it cannot hold anything newer than a green of at most 14")
 edge = lambda seconds: GitHub().run(7, 24 * 14 + 3, [nine(began=24 * 14 + 2, ended=24 * 14 + seconds / 3600)])  # noqa: E731
 check(rule(edge(0)) == (True, None, 7) and rule(edge(1)) == (False, "age", 7), "a green that ended exactly 14 days ago stands; one second older does not. Its age is the chain's end, not the moment of asking")
 longer = edge(1)
 said = longer.decide(max_age_days=30)
-check(said["reuse"] is True and said["history"]["days"] == 61 and all("created=%3E%3D" + (NOW - timedelta(days=61)).strftime("%Y-%m-%dT%H:%M:%SZ") in call for call in longer.calls if "/actions/workflows/" in call),
-      "with a longer age limit the horizon grows with it: 30 days of age are listed 61 days back")
+check(said["reuse"] is True and said["history"]["max_age_days"] == 30 and any(f"created=%3E%3D{at(24 * 31)}" in call for call in longer.calls), "the owner may set the age limit, from 1 to 30 days")
 for days in (0, 31, 90, True, "14", None):
-    said = one_green().decide(max_age_days=days)
-    check(said["reuse"] is False and said["rule"] == "unreadable", f"an age limit of {days!r} is refused: the limit is 1 to 30 days, so that the horizon stays inside what a listing can hold")
+    hub = one_green()
+    said = hub.decide(max_age_days=days)
+    check(said["reuse"] is False and said["rule"] == "unreadable" and not hub.calls, f"an age limit of {days!r} is refused before anything is read")
 old_cap = tool.MAX_API_CALLS
 tool.MAX_API_CALLS = 20
-check(one_green().decide()["rule"] == "unreadable", "a decision that would need more calls than its budget is a no, not a half-read history")
+check(one_green().decide()["rule"] == "unreadable", "P2-A.1: a decision that would need more calls than its budget is a no, not a half-read history")
 tool.MAX_API_CALLS = old_cap
+print("   -- the clone and GitHub must be at the same main --")
+behind = one_green()
+behind.main = "9" * 40
+said = behind.decide()
+check(said["rule"] == "incomplete" and "GitHub's is " + "9" * 40 in said["error"] and not any(RUNS_OF in call for call in behind.calls), "P2-A.1: GitHub's main is another commit than the clone's: the line read from the clone is not main's, and nothing more is asked")
+for label, root in (("a clone cut short", shallow), ("a clone with a grafts file", grafted)):
+    said = one_green().decide(root=root)
+    check((said["reuse"], said["rule"]) == (False, "incomplete") and said["chain_fingerprint"] == FP["F"], f"P2-A.1: {label} gives no decision: incomplete")
+said = one_green().decide(root=None)
+check((said["reuse"], said["rule"]) == (False, "unreadable"), "and without a clone there is no decision at all")
+# A clone that holds main's commits and not every tree of them (a partial clone that cannot fetch what it lacks).
+partial = WORK / "partial"
+shutil.copytree(CLONE, partial)
+git(partial, "checkout", "-q", "--detach", C["f6"])
+ahead = commit(partial, "main moves on, outside the inputs, in a folder of its own", **{"misc/n.txt": "n\n"})
+git(partial, "update-ref", tool.MAIN_REF, ahead)
+git(partial, "checkout", "-q", "pr")
+TREES["partial"] = tree_api(partial, ahead)
+hub = one_green()
+hub.main = ahead
+check(rule(hub, root=partial) == (True, None, 7), "the test's own second clone, whole: main is one commit further, with the same inputs, and the green run on the commit before it stands")
+lost = git(partial, "rev-parse", f"{ahead}:misc").strip()
+(partial / ".git" / "objects" / lost[:2] / lost[2:]).unlink()
+for key in [key for key in kept if key[1] == str(partial)]:
+    del kept[key]
+hub = one_green()
+hub.main = ahead
+said = hub.decide(root=partial)
+check((said["reuse"], said["rule"]) == (False, "incomplete") and not any("/git/trees/" in call or "/git/blobs/" in call for call in hub.calls),
+      "P2-A.1: a clone that lacks a tree of one of main's commits gives no decision: main's inputs are read from this clone's git objects or not at all, and GitHub is never asked for them")
+top = git(partial, "rev-parse", f"{ahead}^{{tree}}").strip()
+(partial / ".git" / "objects" / top[:2] / top[2:]).unlink()
+for key in [key for key in kept if key[1] == str(partial)]:
+    del kept[key]
+hub = one_green()
+hub.main = ahead
+check(hub.decide(root=partial)["rule"] == "incomplete" and not any("/git/trees/" in call for call in hub.calls), "nor does a clone that lacks the commit's own tree: incomplete")
+for label, changed in (("a pull request's run", {"event": "pull_request", "branch": "side"}), ("a run that says main, made too long ago for main's own recent listing", {"created": 24 * 40})):
+    hub = one_green().run(8, changed.pop("created", 2), [nine(began=1.9, ended=1.5, **RED_SHARD)], on="side", **changed)
+    check(rule(hub) == (True, None, 7) and not any(RUNS_OF + C["side"] in call for call in hub.calls), f"a commit that a merge brought into main is not one main pointed at: {label} for it is not read")
+strays = one_green().run(8, 2, [nine(began=1.9, ended=1.5)], on="rel")
+side_says_main = one_green().run(8, 2, [nine(began=1.9, ended=1.5, **RED_SHARD)], on="side")
+check(side_says_main.decide()["rule"] == "incomplete", "P2-A.1: the same for a recent run that says main for a commit a merge brought in")
+check(strays.decide()["rule"] == "incomplete" and "not on main's first-parent line" in strays.decide()["error"],
+      "P2-A.1: a recent run that says main, for a commit that is not on main's line in the clone: what the tool assumes about main does not hold here, and that is incomplete")
 
 # ---------------------------------------------------------------------------
 print("== whose runs count (P2-A: the authoritative workflows) ==")
 
-check(rule(GitHub()) == (False, "none", None) and rule(one_green(), fingerprint="G") == (False, "none", None), "no run, or only runs for other inputs: nothing to stand in")
-check(rule(GitHub().run(7, 6, [nine()], fingerprint=None)) == (False, "none", None), "a run for a commit without an input list is not for these inputs")
-for label, changed in (("a pull request from a fork's branch called main", {"event": "pull_request", "repo": "fork/repo"}), ("a run of another repository", {"repo": "fork/repo"})):
+for label, changed in (("a pull request from a fork whose branch is called main", {"event": "pull_request", "repo": "fork/repo"}), ("a run of another repository", {"repo": "fork/repo"})):
     hub = GitHub().run(7, 6, [nine()], **changed)
-    check(rule(hub) == (False, "none", None) and not any("/jobs" in call or "/git/" in call for call in hub.calls), f"N1: {label} is not read as evidence, green or red")
-for label, changed in (("on a schedule", {"event": "schedule"}), ("from a merge group", {"event": "merge_group"}), ("for a pull request in this repository", {"event": "pull_request"})):
+    check(rule(hub) == (False, "none", None) and not any("/jobs" in call for call in hub.calls), f"N1: {label} is not read as evidence, green or red")
+for label, changed in (("on a schedule", {"event": "schedule"}), ("from a merge group", {"event": "merge_group"}), ("for a pull request", {"event": "pull_request", "branch": "topic"}), ("by dispatch on another branch", {"event": "workflow_dispatch", "branch": "topic"})):
     check(rule(GitHub().run(7, 6, [nine()], **changed)) == (False, "none", None), f"N1: a green run of the qualification workflow {label} does not stand in: only a push to main or a dispatch on main does")
-    check(rule(one_green().run(8, 2, [nine(began=1.5, ended=1, **RED_SHARD)], **changed)) == (False, "red", 8), f"but a red one {label} counts: red is taken wherever this repository measured it")
+    check(rule(also_red(one_green(), 1.5, 1, **changed)) == (False, "red", 8), f"but a red one {label}, for a commit of main with these inputs, counts: red is taken wherever this repository measured it")
+check(rule(GitHub().run(7, 6, [nine()], event="workflow_dispatch")) == (True, None, 7), "a green run by dispatch on main stands in")
 for source in tool.SOURCES[1:]:
-    ref = "main" if source.branch else "v2.0.24"
-    check(rule(GitHub().run(7, 6, [nine(caller=source.caller)], workflow=source.workflow, branch=ref, event="workflow_dispatch" if source.branch else "push")) == (False, "none", None),
-          f"a green chain in {source.workflow} does not stand in: only the qualification workflow's does")
-    check(rule(one_green().run(8, 2, [nine(began=1.5, ended=1, caller=source.caller, **RED_SHARD)], workflow=source.workflow, branch=ref, event="workflow_dispatch" if source.branch else "push")) == (False, "red", 8),
-          f"a red chain in {source.workflow} on {ref} for the same inputs ends the reuse")
-check(rule(one_green().run(8, 2, [nine(began=1.5, ended=1, **RED_SHARD)], fingerprint="G")) == (True, None, 7), "a red run for other inputs says nothing about these")
-check(rule(GitHub().run(7, 6, [nine()], behind_main=False)) == (False, "ref", 7), "N1: a run that says main, for a commit that is not on main: no")
+    ref, event = ("main", "workflow_dispatch") if source.branch else ("v2.0.24", "push")
+    theirs = lambda **more: nine(caller=source.caller, **more)  # noqa: E731
+    hub = GitHub().run(7, 6, [theirs()], workflow=source.workflow, branch=ref, event=event)
+    check(rule(hub) == (False, "none", None) and hub.decide()["history"]["passed_over"] == 1 and not any("/jobs" in call for call in hub.calls),
+          f"a green chain in {source.workflow} does not stand in, and a run of it that says success is passed over: it is not red either")
+    check(rule(one_green().run(8, 2, [theirs(began=1.5, ended=1, **RED_SHARD)], workflow=source.workflow, branch=ref, event=event, on="f5")) == (False, "red", 8), f"a red chain in {source.workflow} on {ref} for the same inputs ends the reuse")
+again_green = one_green().run(8, 2, [nine(began=1.9, ended=1.5, caller=tool.SOURCES[1].caller, **RED_SHARD), nine(attempt=2, began=1.4, ended=1.2, caller=tool.SOURCES[1].caller)], workflow="ci.yml", event="workflow_dispatch", on="f5")
+check(again_green.runs[-1]["conclusion"] == "success" and rule(again_green) == (False, "red", 8), "a run of ci.yml that says success in its second attempt is read all the same: its first attempt was red, and a run is passed over only in its first")
+release = tool.SOURCES[3]
+theirs = lambda **more: nine(caller=release.caller, **more)  # noqa: E731
+for label, where in (("a release branch's commit with the same inputs", {"on": "rel", "branch": "release/2.0"}), ("a commit this clone does not hold", {"sha": "e" * 40, "branch": "v9"})):
+    hub = one_green().run(8, 2, [theirs(began=1.5, ended=1, **RED_SHARD)], workflow=release.workflow, **where)
+    check(rule(hub) == (True, None, 7) and not any("/git/trees/" in call or "/actions/runs/8/" in call for call in hub.calls),
+          f"P2-A: a red release build of {label}, which main never pointed at, is not read: evidence is what was measured for main's own commits, in any workflow and under any ref")
+check(rule(also_red(one_green(), 1.5, 1, on="g4")) == (True, None, 7), "nor does a red run on main for a commit with other inputs")
+check(rule(GitHub().run(7, 6, [nine()], behind_main=False)) == (False, "ref", 7), "N1: a run for a commit that GitHub's own comparison does not put on main: no, whatever the clone says")
 for label, change, want in (
     ("main and the commit have parted, whatever the merge base", lambda body: dict(body, status="diverged"), "ref"),
-    ("main is behind the commit (a pull request built on main's tip)", lambda body: dict(body, status="behind"), "ref"),
+    ("main is behind the commit", lambda body: dict(body, status="behind"), "ref"),
     ("the comparison says ahead, and its merge base is another commit", lambda body: dict(body, merge_base_commit={"sha": "c" * 40}), "ref"),
     ("the comparison is of another commit", lambda body: dict(body, base_commit={"sha": "c" * 40}), "unreadable"),
+    ("the comparison's status is a word GitHub does not use", lambda body: dict(body, status="near"), "unreadable"),
 ):
     hub = one_green()
     hub.spoil.append(("/compare/", change))
     check(hub.decide()["reuse"] is False and hub.decide()["rule"] == want, f"N1: {label}: {want}")
-astray = one_green()
-astray.spoil.append((f"/actions/workflows/{MAIN.workflow}/", lambda body: dict(body, workflow_runs=[dict(item, head_branch="topic") for item in body["workflow_runs"]])))
-check(rule(astray) == (False, "none", None), "N1: a run that comes in main's listing and names another branch does not stand in: the filter that was asked for is not taken on trust")
 cached = nine(began=2, ended=1, stage_b_admission={"steps": {tool.PREFIX_STEP: "skipped", tool.CHAIN_STEP: "skipped"}})
-check(rule(GitHub().run(7, 6, [cached])) == (False, "none", None) and rule(GitHub().run(6, 9, [nine(began=8, ended=7)]).run(7, 5, [cached])) == (True, None, 6),
+check(rule(GitHub().run(7, 6, [cached])) == (False, "none", None) and rule(GitHub().run(6, 9, [nine(began=8, ended=7)], on="f5").run(7, 5, [cached])) == (True, None, 6),
       "P2.1: a run whose admission came from a cache is no evidence; an older run in which the chain ran still is")
+liar = one_green()
+liar.jobs[(7, 1)] = [dict(item, conclusion="failure") if item["name"].endswith("midchain-2") else item for item in liar.jobs[(7, 1)]]
+check(liar.decide()["rule"] == "unreadable" and "says success" in liar.decide()["error"], "P2-D.2: a run that says success while a chain job of it is red: the two do not agree, and what is passed over on a run's word could not be trusted")
 
 # ---------------------------------------------------------------------------
 print("== which evidence is newest, and when the order is open (P2-B) ==")
 
-red_at = lambda began, ended, run_id=8, **more: (run_id, began + 0.5, [nine(began=began, ended=ended, **RED_SHARD)])  # noqa: E731
-check(rule(GitHub().run(7, 9, [nine(began=8, ended=7)]).run(*red_at(3, 1))) == (False, "red", 8), "a red run that ended after the green one ends the reuse, with nothing written anywhere")
-check(rule(GitHub().run(7, 12, [nine(began=11, ended=10)]).run(*red_at(8, 6)).run(9, 4, [nine(began=3, ended=1)])) == (True, None, 9), "and a green run that began after the red one had ended begins it again")
-check(rule(GitHub().run(*red_at(9, 7)).run(7, 6, [nine(began=5, ended=3)])) == (True, None, 7), "a red that ended two hours before the green began is clearly older: the green stands")
-check(rule(GitHub().run(*red_at(7, 4)).run(7, 6, [nine(began=5, ended=3)])) == (False, "unsettled", 7),
+check(rule(also_red(GitHub().run(7, 9, [nine(began=8, ended=7)]), 3, 1)) == (False, "red", 8), "a red run that ended after the green one ends the reuse, with nothing written anywhere")
+check(rule(also_red(GitHub().run(7, 12, [nine(began=11, ended=10)], on="f3"), 8, 6).run(9, 4, [nine(began=3, ended=1)])) == (True, None, 9), "and a green run that began after the red one had ended begins it again")
+check(rule(red_at(9, 7).run(7, 6, [nine(began=5, ended=3)])) == (True, None, 7), "a red that ended two hours before the green began is clearly older: the green stands")
+check(rule(red_at(7, 4).run(7, 6, [nine(began=5, ended=3)])) == (False, "unsettled", 7),
       "P2-B: a red run that was still going when the green one began, and ended before it: the two overlap, their order is open, and open is a no")
-check(rule(GitHub().run(8, 2, [nine(began=1.9, ended=1.5)]).run(7, 7, [nine(began=6, ended=0.5, stage_b_downstream_2={"conclusion": "failure"})])) == (False, "red", 7),
+check(rule(GitHub().run(8, 2, [nine(began=1.9, ended=1.5)]).run(7, 7, [nine(began=6, ended=0.5, stage_b_downstream_2={"conclusion": "failure", "steps": {tool.SHARD_STEP: "failure"}})], on="f5")) == (False, "red", 7),
       "P2.4: a red run that was created earlier but ended later decides over a green one; there is no record whose arrival could reorder them")
-close = lambda seconds: GitHub().run(*red_at(9, 5 + seconds / 3600)).run(7, 6, [nine(began=5, ended=3)])  # noqa: E731
+close = lambda seconds: red_at(9, 5 + seconds / 3600).run(7, 6, [nine(began=5, ended=3)])  # noqa: E731
 check(rule(close(120)) == (False, "unsettled", 7) and rule(close(121)) == (True, None, 7), "P2-B: a red that ended less than two minutes before the green began is not told apart from it by the clock; 121 seconds is")
-check(rule(GitHub().run(*red_at(6, 3)).run(7, 6, [nine(began=5, ended=3)])) == (False, "unsettled", 7), "P2-B: a red and a green that ended in the same second: no tie is broken in the green's favour")
-check(rule(GitHub().run(7, 6, [nine(began=5, ended=3)]).run(6, 7, [nine(began=6, ended=3)])) == (False, "unsettled", 7) and rule(GitHub().run(7, 6, [nine(began=5, ended=3)]).run(6, 7, [nine(began=6, ended=3.001)])) == (True, None, 7),
+check(rule(red_at(6, 3).run(7, 6, [nine(began=5, ended=3)])) == (False, "unsettled", 7), "P2-B: a red and a green that ended in the same second: no tie is broken in the green's favour")
+check(rule(GitHub().run(7, 6, [nine(began=5, ended=3)]).run(6, 7, [nine(began=6, ended=3)], on="f5"))[:2] == (False, "unsettled") and rule(GitHub().run(7, 6, [nine(began=5, ended=3)]).run(6, 7, [nine(began=6, ended=3.001)], on="f5")) == (True, None, 7),
       "P2-B: two green runs that ended in the same second are not told apart either; a few seconds apart, the later is the newest")
 check(rule(GitHub().run(7, 6, [nine(began=5, ended=3), nine(attempt=1, began=5, ended=3) + [dict(nine()[-1], name="stage-b-chain-shadow", run_attempt=2, completed_at=at(0.2))]])) == (True, None, 7),
       "P2.2: starting one other job of a green run again changes nothing: the evidence is still attempt 1, with its own time")
 check(rule(GitHub().run(7, 6, [nine(began=5, ended=3), nine(attempt=2, began=2, ended=1)])) == (True, None, 7) and GitHub().run(7, 6, [nine(began=5, ended=3), nine(attempt=2, began=2, ended=1)]).decide()["source"]["end"] == at(3),
       "P2.2: a whole green second attempt adds no evidence and makes the first no younger")
-check(rule(GitHub().run(7, 6, [nine(began=5, ended=3), nine(attempt=2, began=2, ended=1, stage_b_midchain_3={"conclusion": "failure"})])) == (False, "red", 7), "a red second attempt of the same run ends the reuse")
-check(rule(GitHub().run(7, 6, [nine(began=5, ended=3, stage_b_midchain_3={"conclusion": "failure"}), nine(attempt=2, began=2, ended=1)])) == (False, "red", 7), "and a green second attempt does not undo a red first one")
-open_red = GitHub().run(7, 6, [nine(began=5, ended=3)]).run(8, 9, [nine(began=8, ended=7, stage_b_midchain_1={"conclusion": "failure"}, stage_b_downstream_3={"conclusion": None})], status="in_progress")
+check(rule(GitHub().run(7, 6, [nine(began=5, ended=3), nine(attempt=2, began=2, ended=1, **RED_SHARD)])) == (False, "red", 7), "a red second attempt of the same run ends the reuse")
+check(rule(GitHub().run(7, 6, [nine(began=5, ended=3, **RED_SHARD), nine(attempt=2, began=2, ended=1)])) == (False, "red", 7), "and a green second attempt does not undo a red first one")
+half_red = {"stage_b_midchain_1": {"conclusion": "failure", "steps": {tool.SHARD_STEP: "failure"}}, "stage_b_downstream_3": {"conclusion": None}}
+open_red = GitHub().run(7, 6, [nine(began=5, ended=3)]).run(8, 9, [nine(began=8, ended=7, **half_red)], status="in_progress", on="f5")
 said = open_red.decide()
 check((said["reuse"], said["rule"], said["source"]["run_id"], said["source"]["end"]) == (False, "red", 8, None), "P2-B: a run that began before the green one, has a red shard and has not finished is red and newer than the green: nobody waits for its end")
-both = GitHub().run(*red_at(12, 10, run_id=5)).run(7, 6, [nine(began=5, ended=3)]).run(8, 9, [nine(began=8, ended=7, stage_b_midchain_1={"conclusion": "failure"}, stage_b_downstream_3={"conclusion": None})], status="in_progress")
+both = also_red(GitHub().run(7, 6, [nine(began=5, ended=3)]), 12, 10, run_id=5, on="f3").run(8, 9, [nine(began=8, ended=7, **half_red)], status="in_progress", on="f5")
 check(rule(both) == (False, "red", 8), "with an old finished red and an unfinished one, the unfinished one is the newest")
-waiting = GitHub().run(7, 6, [nine(began=5, ended=3)]).run(8, 1, [nine(began=0.9, ended=0.5, stage_b_midchain_3={"conclusion": None}, stage_b_downstream_4={"conclusion": None})], status="in_progress")
-said = waiting.decide()
-check(said["reuse"] is True and said["pending"] == [{"run_id": 8, "run_attempt": 1, "workflow": MAIN.workflow}],
-      "P2-B: a run on main for the same inputs that is still going, with no red in it, is not evidence: the finished green stands, and the answer names the open run")
-stuck = GitHub().run(7, 6, [nine(began=5, ended=3)]).run(8, 24 * 24, [], status="queued")
-check(stuck.decide()["reuse"] is True and stuck.decide()["pending"] == [{"run_id": 8, "run_attempt": 1, "workflow": MAIN.workflow}],
-      "a run that has waited without a job for 24 days (as main run 47899496892 has since 7/12) is open, not evidence, and does not switch the reuse off")
-waiting.when("/actions/runs/8/attempts/1/jobs", 2, lambda hub: hub.jobs.__setitem__((8, 1), [dict(item, conclusion="failure", status="completed", completed_at=at(0.01)) if item["name"].endswith("midchain-3") else item for item in hub.jobs[(8, 1)]]))
-said = waiting.decide()
-check((said["reuse"], said["rule"], said["newest"], said["source"]["run_id"]) == (False, "red", "red", 8) and sum("/actions/runs/8/attempts/1/jobs" in call for call in waiting.calls[-40:]) >= 2,
-      "P2-B: an open run is looked at once more at the end of the read: a shard that went red meanwhile makes the answer red")
-for label, action in (
-    ("a new run appears on main", lambda hub: hub.run(9, 0.01, [], status="queued", fingerprint="G")),
-    ("the green run is started again", lambda hub: hub.runs[MAIN.workflow][0].update(run_attempt=2, status="queued", conclusion=None)),
-    ("a run of another workflow finishes", lambda hub: hub.runs["ci.yml"][0].update(status="completed", conclusion="failure")),
-    ("the green run has been started again and has ended again", lambda hub: hub.runs[MAIN.workflow][0].update(run_attempt=2)),
-):
-    hub = one_green().run(5, 3, [], workflow="ci.yml", status="in_progress", fingerprint="G")
-    hub.when(f"/actions/workflows/{MAIN.workflow}/runs", 2, action)
-    said = hub.decide()
-    check(said["reuse"] is False and said["rule"] == "unsettled" and "changed while it was read" in said["source"]["why"], f"P2-B: {label} while the history is read: the second listing differs from the first, and that is a no")
+step_red = GitHub().run(7, 6, [nine(began=5, ended=3)]).run(8, 1, [nine(began=0.9, ended=0.5, stage_b_midchain_3={"conclusion": None, "steps": {tool.SHARD_STEP: "failure"}})], status="in_progress", on="f5")
+check(rule(step_red) == (False, "red", 8), "P2-B.1: a shard whose own step has gone red while its job has not ended: red at once, in a run that is still going")
+broken = GitHub().run(7, 6, [nine(began=5, ended=3)]).run(8, 2, [nine(began=1.9, ended=1.5, stage_b_midchain_3={"conclusion": "cancelled", "steps": {tool.SHARD_STEP: "cancelled"}})], on="f5")
+check(rule(broken) == (False, "red", 8), "P2-B.1: a run on main that was cancelled while a shard ran, after the green one: the chain was broken off, and the older green does not stand over it")
 future = GitHub().run(7, 6, [nine(began=5, ended=-0.2)])
 check(future.decide()["rule"] == "unreadable" and GitHub().run(7, 6, [nine(began=5, ended=-0.05)]).decide()["reuse"] is True, "a chain that ended later than now (beyond five minutes of clock skew) is not a time order anyone can use")
 refused(lambda: tool.weigh([{"state": "green", "run_id": 1, "start": NOW + timedelta(hours=1), "end": NOW + timedelta(hours=2)}], now=NOW, max_age_days=14), "weigh refuses evidence from the future by itself")
+print("   -- attempts that have not finished (Q19) --")
+going = {"stage_b_midchain_3": {"conclusion": None}, "stage_b_downstream_4": {"conclusion": None}}
+waiting = lambda: GitHub().run(7, 6, [nine(began=5, ended=3)]).run(8, 1, [nine(began=0.9, ended=0.5, **going)], status="in_progress", on="f5")  # noqa: E731
+said = waiting().decide()
+check((said["reuse"], said["rule"], said["newest"], said["source"]["run_id"]) == (False, "pending", "green", 7) and said["pending"] == [{"run_id": 8, "run_attempt": 1, "workflow": MAIN.workflow}] and "run 8 attempt 1" in said["source"]["why"],
+      "Q19, as built: a run on main for the same inputs that is still going is a no; the answer names the green that would stand and the run that is open")
+check(tool.OPEN_ATTEMPTS_BLOCK is True, "that is the setting until the owner says otherwise")
+tool.OPEN_ATTEMPTS_BLOCK = False
+try:
+    hub = waiting()
+    said = hub.decide()
+    check(said["reuse"] is True and said["pending"] == [{"run_id": 8, "run_attempt": 1, "workflow": MAIN.workflow}] and sum("/actions/runs/8/attempts/1/jobs" in call for call in hub.calls) == 2,
+          "Q19, the other setting: the finished green stands, the answer names the open run, and the open run is looked at once more at the end")
+    hub = waiting().when("/actions/runs/8/attempts/1/jobs", 2, lambda hub: hub.jobs.__setitem__((8, 1), [dict(item, steps=[dict(step, status="completed", conclusion="failure", completed_at=at(0.01)) if step["name"] == tool.SHARD_STEP else step for step in item["steps"]])
+                                                                                                         if item["name"].endswith("midchain-3") else item for item in hub.jobs[(8, 1)]]))
+    said = hub.decide()
+    check((said["reuse"], said["rule"], said["newest"], said["source"]["run_id"]) == (False, "red", "red", 8), "P2-B.1: with that setting, a shard's step that goes red between the first look and the second makes the answer red")
+    check(waited.decide()["reuse"] is True, "and a run that has waited 24 days without a job does not switch the reuse off")
+    hub = one_green().run(8, 1, [], status="in_progress", workflow="ci.yml", on="f5").when(RUNS_OF + C["f5"], 2, lambda hub: hub.runs[-1].update(status="completed", conclusion="failure"))
+    said = hub.decide()
+    check((said["reuse"], said["rule"]) == (False, "unsettled"), "P2-B: with that setting, an open run that ends while the history is read (the same attempt, another state) is a change, and a no")
+finally:
+    tool.OPEN_ATTEMPTS_BLOCK = True
+print("   -- nothing may move while it is read --")
+for label, part, action in (
+    ("a new run appears for a commit with these inputs", RUNS_OF + C["f5"], lambda hub: hub.run(9, 0.01, [], status="queued", workflow="ci.yml", on="f5")),
+    ("the green run is started again", RUNS_OF + C["f6"], lambda hub: hub.runs[0].update(run_attempt=2, status="queued", conclusion=None)),
+    ("the green run has been started again and has ended again", RUNS_OF + C["f6"], lambda hub: hub.runs[0].update(run_attempt=2)),
+    ("a release build of main's tip appears", RUNS_OF + C["f6"], lambda hub: hub.run(9, 0.01, [], status="queued", workflow="build-and-release.yml", branch="v9")),
+    ("main moves", "git/ref/heads/main", lambda hub: setattr(hub, "main", "9" * 40)),
+):
+    hub = one_green().when(part, 2, action)
+    said = hub.decide()
+    check(said["reuse"] is False and said["rule"] == "unsettled" and "changed while it was read" in said["source"]["why"], f"P2-B: {label} while the history is read: the second reading differs from the first, and that is a no")
 
 # ---------------------------------------------------------------------------
 print("== the environment report: whole, and bound to its job (P2-C) ==")
 
-check(rule(GitHub().run(7, 6, [nine()], environment="ubuntu24-py3.12.3")) == (False, "environment", 7) and rule(one_green(), environment="ubuntu24-py3.12.3") == (False, "environment", 7),
-      "P2.3: the chain ran in another environment than the runner that asks: no")
-for odd in ("ubuntu24-py3.12.3", "ubuntu27-py3.13.0"):
+check(rule(GitHub().run(7, 6, [nine()], environment=OTHER_ENV)) == (False, "environment", 7) and rule(one_green(), environment=OTHER_ENV) == (False, "environment", 7), "P2.3: the chain ran in another environment than the runner that asks: no")
+for odd in (OTHER_ENV, "ubuntu27-py3.13.0"):
     check(rule(GitHub().run(7, 6, [nine()], environment={"stage-b-downstream-3": odd})) == (False, "environment", 7), f"P2.3: one shard in another environment ({odd}): no")
 noise = [{"title": "stage-b-chain-shadow", "annotation_level": "notice", "message": ENV}, {"title": "", "annotation_level": "warning", "message": "Restore cache failed: Dependencies file is not found"}]
 check(rule(GitHub().run(7, 6, [nine()], other_notes=noise)) == (True, None, 7), "other annotations on a job (as the real admission job has) are not its environment report and do not disturb it")
@@ -514,7 +787,7 @@ check(rule(GitHub().run(7, 6, [nine()], environment={"stage-b-midchain-1": None}
       "P2.3: a job that reported no environment: no; the asking runner's own is never taken instead")
 odd = GitHub().run(7, 6, [nine()], environment="not a key!").decide()
 check((odd["rule"], odd["source"]["environment"], odd["source"]["why"]) == ("environment", None, "stage-b-admission reported no single environment"), "a report that is not a plain key is no report, and its text does not travel into the answer")
-check(rule(GitHub().run(6, 12, [nine(began=11, ended=10)]).run(7, 6, [nine()], environment="ubuntu24-py3.12.3")) == (False, "environment", 7), "the newest green decides also here: an older run in the right environment does not stand in")
+check(rule(GitHub().run(6, 12, [nine(began=11, ended=10)], on="f5").run(7, 6, [nine()], environment=OTHER_ENV)) == (False, "environment", 7), "the newest green decides also here: an older run in the right environment does not stand in")
 for bad in (None, "", "not a key!", 7, ["x"]):
     hub = one_green()
     said = hub.decide(environment=bad)
@@ -533,6 +806,7 @@ for label, part, change, want in (
     ("the check run is another app's", f"check-runs/{first_job}", lambda body: dict(body, app={"id": 1}) if isinstance(body, dict) else body, "unreadable"),
     ("the check run has not ended", f"check-runs/{first_job}", lambda body: dict(body, status="in_progress") if isinstance(body, dict) else body, "unreadable"),
     ("a notice has no text", f"check-runs/{first_job}/annotations", lambda notes: [dict(note, message=None) for note in notes], "unreadable"),
+    ("a notice's level is a word GitHub does not use", f"check-runs/{first_job}/annotations", lambda notes: [dict(note, annotation_level="info") for note in notes], "unreadable"),
 ):
     hub = one_green()
     hub.spoil.append((part, change))
@@ -545,34 +819,33 @@ check(notes == [{"title": "stage-b-chain-shadow", "level": "notice", "message": 
 admission_api = {f"repos/{REPO}/check-runs/{REAL['check_run']['id']}": REAL["check_run"], f"repos/{REPO}/check-runs/{REAL['check_run']['id']}/annotations?per_page=100&page=1": REAL["annotations"]}.__getitem__
 real_green = {**real, "run_id": real_run["id"], "git_sha": real_run["head_sha"], "caller": MAIN.caller}
 refused(lambda: tool.environment_of(admission_api, REPO, {**real_green, "git_sha": "b" * 40}), "the real admission job's check run does not pass as the job of another commit")
-try:
-    ran_in, why = tool.environment_of(admission_api, REPO, real_green)
-except KeyError:
-    ran_in, why = "the next job was asked for", ""
-check((ran_in, why) == (None, "stage-b-admission reported no single environment"), "the real admission job of 30/12 (one warning, no report: the jobs do not report yet) gives no environment, and so no reuse")
+check(tool.environment_of(admission_api, REPO, real_green) == (None, "stage-b-admission reported no single environment"), "the real admission job of 30/12 (one warning, no report: the jobs do not report yet) gives no environment, and so no reuse")
+check(tool.github_main({f"repos/{REPO}/git/ref/heads/main": REAL["ref"]}.__getitem__, REPO) == REAL["ref"]["object"]["sha"], "GitHub's own answer for main's ref passes the boundary")
 
 # ---------------------------------------------------------------------------
 print("== every answer that cannot be used is a no, in one form (P2-D) ==")
 
 clean = one_green()
 yes = clean.decide()
-KEYS = sorted(yes)
-check(yes["reuse"] is True and KEYS == sorted(["schema", "chain_fingerprint", "environment", "reuse", "rule", "newest", "source", "pending", "history", "read_at", "error"]) and yes["error"] is None, "a yes and a no have the same eleven fields")
+KEYS = sorted(tool.FIELDS)
+check(yes["reuse"] is True and sorted(yes) == KEYS and len(KEYS) == 11 and yes["error"] is None, "a yes and a no have the same eleven fields")
 kinds = {}
 for call in clean.calls:
-    kind = "listing" if "/actions/workflows/" in call else "jobs" if "/jobs" in call else "tree" if "/git/trees/" in call else "blob" if "/git/blobs/" in call else "compare" if "/compare/" in call else "notices" if "/annotations" in call else "check run"
+    kind = ("main's ref" if "/git/ref/" in call else "runs of a commit" if RUNS_OF in call else "runs of a workflow" if "/actions/workflows/" in call else "jobs" if "/jobs" in call else "tree" if "/git/trees/" in call
+            else "blob" if "/git/blobs/" in call else "compare" if "/compare/" in call else "notices" if "/annotations" in call else "check run")
     kinds[kind] = kinds.get(kind, 0) + 1
-check(kinds == {"listing": 8, "tree": 1, "blob": 1, "jobs": 1, "compare": 1, "check run": 9, "notices": 9}, "the clean decision reads seven kinds of answer in thirty calls")
-junk = (None, [], {}, "text", 7, True, 1.5, [None], {"total_count": "1"}, {"total_count": 1}, {"workflow_runs": [], "jobs": [], "tree": []}, [[]])
+check(kinds == {"main's ref": 2, "runs of a commit": 10, "runs of a workflow": 8, "jobs": 1, "compare": 1, "check run": 9, "notices": 9},
+      f"the clean decision reads every kind of answer the tool knows, in {len(clean.calls)} calls")
+junk = (None, [], {}, "text", 7, True, 1.5, [None], {"total_count": "1"}, {"total_count": 1}, {"workflow_runs": [], "jobs": [], "tree": []}, [[]], {"ref": "refs/heads/main"}, {"object": {"sha": C["f6"]}})
 bad = [(number, value) for number in range(1, len(clean.calls) + 1) for value in junk]
 wrong = []
 for number, value in bad:
     hub = one_green()
     hub.corrupt = (number, value)
     said = hub.decide()
-    if said["reuse"] is not False or said["rule"] not in ("unreadable", "incomplete") or sorted(said) != KEYS or not said["error"] or said["newest"] != "unknown" or said["source"] is not None:
+    if said["reuse"] is not False or said["rule"] not in ("unreadable", "incomplete") or sorted(said) != KEYS or not said["error"] or said["newest"] != "unknown" or said["source"] is not None or said["history"] is not None or said["pending"] != []:
         wrong.append((clean.calls[number - 1], value, said["rule"]))
-check(not wrong, f"each of the {len(clean.calls)} answers replaced in turn by {len(junk)} things that are not that answer: {len(bad)} decisions, every one a no with the same fields {wrong[:2] or ''}")
+check(not wrong, f"each of the {len(clean.calls)} answers replaced in turn by {len(junk)} things that are not that answer: {len(bad)} decisions, every one a no in the same form {wrong[:2] or ''}")
 errors = (KeyError("x"), TypeError("x"), ValueError("x"), RuntimeError("x"), OSError("x"), json.JSONDecodeError("x", "y", 0), RecursionError("x"), tool.AuthorityError("x"), subprocess.TimeoutExpired("gh", 1))
 wrong = []
 for number in range(1, len(clean.calls) + 1):
@@ -601,15 +874,15 @@ def without(path_part: str, where, key: str, value: object = KeyError) -> dict:
 
 
 fields = (
-    ("a run", "/actions/workflows/", lambda body: body["workflow_runs"], ("id", "run_attempt", "status", "event", "head_sha", "created_at", "path"), {"id": "7", "run_attempt": 0, "status": 5, "conclusion": 7, "event": None, "head_branch": 3, "head_sha": "abc", "created_at": "yesterday", "path": ".github/workflows/other.yml", "head_repository": "owner/repo"}),
-    ("a job", "/attempts/1/jobs", lambda body: body["jobs"], ("id", "run_id", "head_sha", "name", "run_attempt", "status"), {"id": True, "run_id": 8, "head_sha": "b" * 40, "name": "", "run_attempt": "1", "status": None, "conclusion": 1, "started_at": "soon", "completed_at": "2026-12-31 09:00", "steps": "none"}),
-    ("a step", "/attempts/1/jobs", lambda body: [step for item in body["jobs"] for step in item["steps"]], ("name",), {"name": None, "conclusion": 0, "completed_at": 5}),
+    ("a run in a commit's listing", RUNS_OF, lambda body: body["workflow_runs"], ("id", "run_attempt", "status", "event", "head_sha", "created_at", "path"),
+     {"id": "7", "run_attempt": 0, "status": 5, "conclusion": 7, "event": None, "head_branch": 3, "head_sha": "abc", "created_at": "yesterday", "path": 5, "head_repository": "owner/repo"}),
+    ("a run in a workflow's listing", "/actions/workflows/", lambda body: body["workflow_runs"], ("id", "run_attempt", "status", "event", "head_sha", "created_at", "path"), {"status": "finished", "conclusion": "passed", "path": ".github/workflows/other.yml"}),
+    ("main's ref", "/git/ref/", lambda body: body, ("ref", "object"), {"ref": "refs/heads/other", "object": {"sha": C["f6"], "type": "tag"}}),
+    ("a job", "/attempts/1/jobs", lambda body: body["jobs"], ("id", "run_id", "head_sha", "name", "run_attempt", "status", "steps"), {"id": True, "run_id": 8, "head_sha": "b" * 40, "name": "", "run_attempt": "1", "status": None, "conclusion": 1, "started_at": "soon", "completed_at": "2026-12-31 09:00", "steps": "none"}),
+    ("a step", "/attempts/1/jobs", lambda body: [step for item in body["jobs"] for step in item["steps"]], ("name", "status"), {"name": None, "conclusion": 0, "completed_at": 5, "status": "done"}),
     ("the comparison", "/compare/", lambda body: body, ("status", "base_commit", "merge_base_commit"), {"status": "somewhere", "base_commit": "x", "merge_base_commit": None}),
     ("a check run", "check-runs/7100", lambda body: body if isinstance(body, dict) else {}, ("id", "head_sha", "name", "status", "details_url", "app", "output"), {"details_url": 5, "app": "x", "output": {"annotations_count": "1"}}),
     ("a notice", "check-runs/7100/annotations", lambda body: body, ("annotation_level", "message"), {"annotation_level": 3, "title": 5, "message": 5}),
-    ("a tree", "/git/trees/", lambda body: body, ("tree", "truncated"), {"tree": "x", "truncated": None}),
-    ("a tree entry", "/git/trees/", lambda body: body["tree"], ("path", "mode", "sha", "type"), {"path": 5, "mode": None, "sha": "x", "type": "tag"}),
-    ("the input list", "/git/blobs/", lambda body: body, ("encoding", "content"), {"encoding": "utf-8", "content": 5}),
 )
 count = 0
 wrong = []
@@ -624,17 +897,33 @@ for what, part, where, mandatory, kinds_ in fields:
         said = without(part, where, key, value)
         if said["reuse"] is not False or said["rule"] != "unreadable":
             wrong.append((what, key, value, said["rule"]))
-check(not wrong, f"{count} single fields of the nine kinds of record missing or of another kind: each is unreadable {wrong[:3] or ''}")
-check(without("/attempts/1/jobs", lambda body: body["jobs"][3], "completed_at", None)["rule"] == "unreadable", "a shard said to be completed without an end is not a job state the tool will guess about")
-check(without("/attempts/1/jobs", lambda body: body["jobs"][3], "run_attempt", 2)["rule"] == "unreadable", "nor is a job of attempt 2 in the listing of attempt 1")
+check(not wrong, f"P2-D.2: {count} single fields of the eight kinds of record missing or of another kind: each is unreadable {wrong[:3] or ''}")
+for label, where, key, value in (
+    ("a shard said to be completed without an end", lambda body: body["jobs"][3], "completed_at", None),
+    ("a job of attempt 2 in the listing of attempt 1", lambda body: body["jobs"][3], "run_attempt", 2),
+    ("a shard that says success while its own step is red", lambda body: next(step for step in body["jobs"][3]["steps"] if step["name"] == tool.SHARD_STEP), "conclusion", "failure"),
+    ("a shard whose conclusion is not one GitHub documents", lambda body: body["jobs"][3], "conclusion", "passed"),
+    ("a shard that ended as stale", lambda body: body["jobs"][3], "conclusion", "stale"),
+):
+    check(without("/attempts/1/jobs", where, key, value)["rule"] == "unreadable", f"P2-D.2: {label}: unreadable, not a run without evidence")
+for label, key, value in (("a run that has ended without a conclusion", "conclusion", None), ("a run whose status is not one GitHub documents", "status", "done")):
+    check(without(RUNS_OF, lambda body: body["workflow_runs"], key, value)["rule"] == "unreadable", f"P2-D.2: {label}: unreadable")
 twice = one_green()
 twice.spoil.append(("/attempts/1/jobs", lambda body: dict(body, jobs=body["jobs"] + body["jobs"][:1], total_count=body["total_count"] + 1)))
 check(twice.decide()["rule"] == "incomplete", "one job listed twice, with a count to match: the listing is not whole")
-half_said = without("/actions/workflows/", lambda body: body["workflow_runs"], "head_repository", None)
-check(half_said["reuse"] is False and half_said["rule"] == "none", "a run whose repository GitHub no longer names (a deleted fork) is nobody's evidence")
+half_said = without(RUNS_OF, lambda body: body["workflow_runs"], "head_repository", None)
+check(half_said["reuse"] is False and half_said["rule"] in ("none", "incomplete"), "a run whose repository GitHub no longer names (a deleted fork) is nobody's evidence")
 
 # ---------------------------------------------------------------------------
-print("== accept: the only reader of a verdict ==")
+print("== the form of a verdict, held by its maker and by its reader (P2-D.1) ==")
+
+
+def well_formed(said: object) -> bool:
+    try:
+        tool.check_verdict(said)
+        return True
+    except tool.AuthorityError:
+        return False
 
 
 def accepts(said: object, **more: object) -> bool:
@@ -642,48 +931,109 @@ def accepts(said: object, **more: object) -> bool:
     return tool.accept(text, fingerprint=more.pop("fingerprint", FP["F"]), environment=more.pop("environment", ENV), now=more.pop("now", NOW), **more)[0]
 
 
+no = one_green().decide(environment=OTHER_ENV)
+samples = {"a yes": yes, "a no for the environment": no, "a no for a red run": also_red(one_green(), 1.5, 1).decide(), "a no for an open run": waiting().decide(), "a no for nothing": GitHub().decide(), "a no for age": edge(1).decide(),
+           "a no for an open order": red_at(7, 4).run(7, 6, [nine(began=5, ended=3)]).decide(), "a no for the ref": GitHub().run(7, 6, [nine()], behind_main=False).decide(), "an incomplete history": behind.decide(), "an unreadable answer": GitHub().decide(environment=None)}
+check([said["rule"] for said in samples.values()] == [None, "environment", "red", "pending", "none", "age", "unsettled", "ref", "incomplete", "unreadable"] and all(well_formed(said) for said in samples.values()) and not malformed,
+      f"the maker holds every answer it gives to the form: ten kinds of answer here, and none of the {passed} decisions made so far left it {malformed[:1] or ''}")
+count, wrong = 0, []
+for label, said in samples.items():
+    for field in tool.FIELDS:
+        count += 1
+        if well_formed({key: value for key, value in said.items() if key != field}):
+            wrong.append((label, field, "missing"))
+        for value in ([], {}, "x", 7, 1.5, True, None, "kaliv-stage-b-chain-authority/v2", "2026-12-31 12:00"):
+            if value == said[field] or (value is None and said[field] is None):
+                continue
+            count += 1
+            changed = dict(said, **{field: value})
+            if well_formed(changed) and accepts(changed):
+                wrong.append((label, field, value, "accepted"))
+            if well_formed(changed) and not (field in ("environment", "chain_fingerprint", "error", "read_at") and said["rule"] in ("unreadable", "incomplete") and isinstance(value, (str, type(None)))) \
+                    and not (field == "environment" and isinstance(value, str) and value == "x") and not (field == "pending" and value == [] and said["rule"] != "pending" and said["pending"] == []):
+                wrong.append((label, field, value, "well formed"))
+    count += 1
+    if well_formed(dict(said, extra=1)):
+        wrong.append((label, "an extra field"))
+check(not wrong, f"P2-D.1: in each of the ten answers, each of the eleven fields missing, an extra field, and each field of another kind ({count} changed answers): none is a verdict any more {wrong[:3] or ''}")
+count, wrong = 0, []
+for part, fields_ in (("source", tool.SOURCE_FIELDS), ("history", tool.HISTORY_FIELDS)):
+    for field in fields_:
+        count += 2
+        if well_formed(dict(yes, **{part: {key: value for key, value in yes[part].items() if key != field}})) or well_formed(dict(yes, **{part: dict(yes[part], extra=1)})):
+            wrong.append((part, field, "missing or extra"))
+        for value in ([], {}, "x", -1, 1.5, True, None):
+            if value == yes[part][field]:
+                continue
+            count += 1
+            changed = dict(yes, **{part: dict(yes[part], **{field: value})})
+            if accepts(changed) and not (field == "why" and value == "x"):
+                wrong.append((part, field, value))
+check(not wrong, f"P2-D.1: in a yes, each field of the source and of the history missing, extra or of another kind ({count} changed answers): none is accepted {wrong[:3] or ''}")
+for label, changed in (
+    ("reuse without a yes", dict(no, reuse=True)), ("a yes that names a rule", dict(yes, rule="age")), ("a yes that says no", dict(yes, reuse=False)), ("a yes whose newest evidence is red", dict(yes, newest="red")),
+    ("a rule this schema does not have", dict(no, rule="maybe")), ("a yes with an error", dict(yes, error="x")), ("a no for the environment that names the same environment", dict(no, source=dict(no["source"], environment=OTHER_ENV))),
+    ("a yes whose source ran in another environment", dict(yes, source=dict(yes["source"], environment=OTHER_ENV))), ("a yes whose source is a second attempt", dict(yes, source=dict(yes["source"], run_attempt=2))),
+    ("a yes whose source is of another workflow", dict(yes, source=dict(yes["source"], workflow="ci.yml"))), ("a yes whose source came from a pull request", dict(yes, source=dict(yes["source"], event="pull_request"))),
+    ("a yes whose source has no end", dict(yes, source=dict(yes["source"], end=None))), ("a yes whose source ended before it began", dict(yes, source=dict(yes["source"], start=at(1), end=at(2)))),
+    ("a yes whose source ended after the answer was made", dict(yes, source=dict(yes["source"], end=at(-1)))), ("a yes for a green older than its own age limit", dict(yes, source=dict(yes["source"], start=at(24 * 20), end=at(24 * 19)))),
+    ("a yes read from no commit", dict(yes, history=dict(yes["history"], same_input_commits=0))), ("a yes read from no run", dict(yes, history=dict(yes["history"], runs=0))), ("a yes for which no attempt was read", dict(yes, history=dict(yes["history"], attempts_read=0))),
+    ("a yes with more commits of these inputs than main has commits", dict(yes, history=dict(yes["history"], same_input_commits=99))), ("a yes with an age limit of 90 days", dict(yes, history=dict(yes["history"], max_age_days=90))),
+    ("a yes that names an open attempt, while open attempts are a no", dict(yes, pending=[{"run_id": 8, "run_attempt": 1, "workflow": MAIN.workflow}])), ("an open attempt with an extra field", dict(samples["a no for an open run"], pending=[{"run_id": 8, "run_attempt": 1, "workflow": MAIN.workflow, "x": 1}])),
+    ("an open attempt of a workflow that is no source", dict(samples["a no for an open run"], pending=[{"run_id": 8, "run_attempt": 1, "workflow": "codeql.yml"}])), ("a no for an open attempt that names none", dict(samples["a no for an open run"], pending=[])),
+    ("an unreadable answer that still names a source", dict(samples["an unreadable answer"], source=yes["source"])), ("an unreadable answer that still carries a history", dict(samples["an unreadable answer"], history=yes["history"])),
+    ("an unreadable answer without a reason", dict(samples["an unreadable answer"], error="")), ("a no for nothing that names a source", dict(samples["a no for nothing"], source=yes["source"])),
+    ("the look of the earlier schema", dict(yes, schema="kaliv-stage-b-chain-authority/v2")),
+):
+    check(not well_formed(changed) and not accepts(changed), f"P2-D.1: {label} is not a verdict")
+red_no = samples["a no for a red run"]
+for label, changed in (
+    ("reuse as the number 1", dict(yes, reuse=1)), ("reuse as the number 0 in a no", dict(no, reuse=0)), ("a red source whose event is not text", dict(red_no, source=dict(red_no["source"], event=7))),
+    ("a red source without a run", dict(red_no, source=dict(red_no["source"], run_id=None))), ("a source whose environment is not a plain key", dict(no, source=dict(no["source"], environment="not a key!"))),
+    ("a red source with an extra field", dict(red_no, source=dict(red_no["source"], extra=1))), ("a red source whose start is not a time", dict(red_no, source=dict(red_no["source"], start="early"))),
+):
+    check(not well_formed(changed), f"P2-D.1: {label} is not a verdict")
+print("   -- accept: the only reader --")
 check(accepts(yes) is True, "a whole, fresh yes for these inputs and this environment is accepted")
-no = one_green().decide(environment="ubuntu24-py3.12.3")
-changes = (
-    ("a no", no), ("an unreadable answer", GitHub().decide(environment=None)), ("nothing", None), ("an empty text", ""), ("half a verdict", json.dumps(yes)[:200]), ("a list", [yes]), ("a text that says true", "true"),
-    ("a yes without reuse", {key: value for key, value in yes.items() if key != "reuse"}), ("reuse as the word true", dict(yes, reuse="true")), ("reuse as 1", dict(yes, reuse=1)),
-    ("a yes that names a rule", dict(yes, rule="age")), ("a yes whose newest evidence is not green", dict(yes, newest="red")), ("a yes with an error", dict(yes, error="x")),
-    ("the earlier schema", dict(yes, schema="kaliv-stage-b-chain-authority/v1")), ("a yes without its source", dict(yes, source=None)), ("a yes without its history", {key: value for key, value in yes.items() if key != "history"}),
-    ("a source in a second attempt", dict(yes, source=dict(yes["source"], run_attempt=2))), ("a source of another workflow", dict(yes, source=dict(yes["source"], workflow="ci.yml"))),
-    ("a source from a pull request", dict(yes, source=dict(yes["source"], event="pull_request"))), ("a source in another environment", dict(yes, source=dict(yes["source"], environment="ubuntu24-py3.12.3"))),
-    ("a source without a commit", dict(yes, source=dict(yes["source"], git_sha=None))), ("a source without an end", dict(yes, source=dict(yes["source"], end=None))), ("a yes without its time", dict(yes, read_at=None)),
-)
-for label, said in changes:
+for label, said in (("a no", no), ("an unreadable answer", samples["an unreadable answer"]), ("nothing", None), ("an empty text", ""), ("half a verdict", json.dumps(yes)[:200]), ("a list", [yes]), ("a text that says true", "true"),
+                    ("reuse as the word true", dict(yes, reuse="true")), ("reuse as 1", dict(yes, reuse=1)), ("a yes without its time", dict(yes, read_at=None))):
     check(accepts(said) is False, f"P2-D: {label} is not accepted")
-check(accepts(yes, fingerprint=FP["G"]) is False and accepts(yes, environment="ubuntu24-py3.12.3") is False, "a yes for other inputs, or for another environment, is not accepted for these")
-check(accepts(dict(yes, environment="ubuntu24-py3.12.3")) is False and accepts(dict(yes, chain_fingerprint=FP["G"])) is False, "nor is a yes that names another environment or other inputs than its own source does")
-check(tool.accept(json.dumps({key: value for key, value in yes.items() if key != "history"}), fingerprint=FP["F"], environment=ENV, now=NOW) == (False, "a verdict without its source or its history")
-      and tool.accept(json.dumps(no), fingerprint=FP["F"], environment="ubuntu24-py3.12.3", now=NOW) == (False, "the verdict says no (environment)") and tool.accept("{", fingerprint=FP["F"], environment=ENV, now=NOW)[1].startswith("not a usable verdict"),
-      "accept says why it refused")
+check(accepts(yes, fingerprint=FP["G"]) is False and accepts(yes, environment=OTHER_ENV) is False and accepts(yes, fingerprint=None) is False and accepts(yes, environment=None) is False,
+      "a yes for other inputs, or for another environment, is not accepted for these; nor is one asked about without saying which")
+check(accepts(dict(yes, environment=OTHER_ENV)) is False and accepts(dict(yes, chain_fingerprint=FP["G"])) is False, "nor is a yes that names another environment or other inputs than its own source does")
+check(tool.accept(json.dumps(no), fingerprint=FP["F"], environment=OTHER_ENV, now=NOW) == (False, "the verdict says no (environment)") and tool.accept("{", fingerprint=FP["F"], environment=ENV, now=NOW)[1].startswith("not a usable verdict")
+      and tool.accept(json.dumps({key: value for key, value in yes.items() if key != "history"}), fingerprint=FP["F"], environment=ENV, now=NOW)[1].startswith("not a usable verdict: the verdict does not have exactly the fields"), "accept says why it refused")
 check(accepts(yes, now=NOW + timedelta(minutes=10)) is True and accepts(yes, now=NOW + timedelta(minutes=10, seconds=1)) is False and accepts(yes, now=NOW - timedelta(minutes=6)) is False,
       "P2-B: a yes is good for ten minutes from the moment its read began; older, or from the future, it must be asked again")
-check(accepts(yes, now=NOW + timedelta(minutes=30), window=timedelta(minutes=45)) is True, "the window is the caller's to set, and it is always there")
+check(accepts(yes, now=NOW + timedelta(minutes=4), window=timedelta(minutes=5)) is True and accepts(yes, now=NOW + timedelta(minutes=6), window=timedelta(minutes=5)) is False, "P2-D.1: a caller may ask for a shorter window")
+for wide in (timedelta(minutes=10, seconds=1), timedelta(minutes=45), timedelta(days=1), timedelta(0), timedelta(minutes=-5)):
+    check(accepts(yes, window=wide) is False and tool.accept(json.dumps(yes), fingerprint=FP["F"], environment=ENV, now=NOW, window=wide)[1] == "a window longer than a yes is good for",
+          f"P2-D.1: a window of {wide} is refused: nobody can ask for more than the ten minutes, or for no time at all")
 
 # ---------------------------------------------------------------------------
 print("== look-back is never a verdict (P2-C) ==")
 
 hub = GitHub().run(7, 6, [nine(began=5, ended=3)], environment=None)
-back = tool.look_back(hub.api, REPO, FP["F"], as_of=NOW)
-check(back["would_stand"] is True and back["schema"] == tool.LOOK_BACK_SCHEMA != tool.SCHEMA and back["authoritative"] is False and "reuse" not in back and "environment" not in back,
+back = tool.look_back(hub.api, REPO, C["pr"], as_of=NOW, root=CLONE)
+check(back["would_stand"] is True and back["schema"] == tool.LOOK_BACK_SCHEMA != tool.SCHEMA and back["authoritative"] is False and "reuse" not in back and "environment" not in back and back["chain_fingerprint"] == FP["F"],
       "looking back says what would have stood, in another schema, marked as not authoritative, and without the field a verdict is read by")
-check(not any("check-runs" in call for call in hub.calls) and sum("/actions/workflows/" in call for call in hub.calls) == len(tool.SOURCES), "it asks for no environment report and reads the history once")
-check(accepts(back) is False and accepts(dict(back, reuse=True)) is False and accepts(dict(back, reuse=True, rule=None, newest="green", error=None, environment=ENV, read_at=at(0))) is False,
-      "accept refuses it, also when someone adds the fields of a yes to it")
-check(tool.look_back(hub.api, REPO, FP["F"], as_of=NOW - timedelta(hours=4))["rule"] == "none" and tool.look_back(hub.api, REPO, FP["F"], as_of=NOW - timedelta(hours=4))["pending"] == [{"run_id": 7, "run_attempt": 1, "workflow": MAIN.workflow}],
+check(not any("check-runs" in call or "/compare/" in call for call in hub.calls) and sum(RUNS_OF in call for call in hub.calls) == 5, "it asks for no environment report and reads the history once")
+check(not well_formed(back) and accepts(back) is False and accepts(dict(back, reuse=True)) is False and accepts({**yes, "schema": back["schema"]}) is False, "it is not a verdict, and accept refuses it, also when someone gives it the fields of a yes")
+early = tool.look_back(hub.api, REPO, C["pr"], as_of=NOW - timedelta(hours=4), root=CLONE)
+check((early["would_stand"], early["rule"], early["open_attempts"]) == (False, "none", 1) and early["pending"] == [{"run_id": 7, "run_attempt": 1, "workflow": MAIN.workflow}],
       "looking back to a moment at which the chain had begun and not ended: no evidence yet, and the run is open")
-check(tool.look_back(hub.api, REPO, FP["F"], as_of=NOW - timedelta(hours=7))["pending"] == [] and tool.look_back(hub.api, REPO, FP["F"], as_of=NOW - timedelta(hours=2))["would_stand"] is True,
+check(tool.look_back(hub.api, REPO, C["pr"], as_of=NOW - timedelta(hours=7), root=CLONE)["pending"] == [] and tool.look_back(hub.api, REPO, C["pr"], as_of=NOW - timedelta(hours=2), root=CLONE)["would_stand"] is True,
       "before the run was made it is not there at all; after the chain ended it would have stood")
-late_red = GitHub().run(7, 9, [nine(began=8, ended=7)]).run(8, 4, [nine(began=3, ended=1, **RED_SHARD)])
-check(tool.look_back(late_red.api, REPO, FP["F"], as_of=NOW - timedelta(hours=2))["would_stand"] is True and tool.look_back(late_red.api, REPO, FP["F"], as_of=NOW)["rule"] == "red",
-      "a shard that went red later is not red yet at the earlier moment")
-broken = GitHub()
-broken.corrupt = (1, KeyError("x"))
-check(tool.look_back(broken.api, REPO, FP["F"], as_of=NOW)["rule"] == "unreadable" and "reuse" not in tool.look_back(broken.api, REPO, FP["F"], as_of=NOW), "and it too says unreadable instead of failing")
+late_red = also_red(GitHub().run(7, 9, [nine(began=8, ended=7)]), 3, 1)
+then = tool.look_back(late_red.api, REPO, C["pr"], as_of=NOW - timedelta(hours=2), root=CLONE)
+check((then["would_stand"], then["rule"], then["open_attempts"]) == (False, "pending", 1) and tool.look_back(late_red.api, REPO, C["pr"], as_of=NOW, root=CLONE)["rule"] == "red",
+      "a shard that went red later is not red yet at the earlier moment: its run is open then, which is a no as the rule for open attempts stands")
+tool.OPEN_ATTEMPTS_BLOCK = False
+check(tool.look_back(late_red.api, REPO, C["pr"], as_of=NOW - timedelta(hours=2), root=CLONE)["would_stand"] is True, "and with the other setting for open attempts it would have stood")
+tool.OPEN_ATTEMPTS_BLOCK = True
+broken_hub = GitHub()
+broken_hub.corrupt = (1, KeyError("x"))
+check(tool.look_back(broken_hub.api, REPO, C["pr"], as_of=NOW, root=CLONE)["rule"] == "unreadable" and tool.look_back(one_green().api, REPO, C["pr"], as_of=NOW, root=shallow)["rule"] == "incomplete", "and it too says unreadable or incomplete instead of failing")
 
 # ---------------------------------------------------------------------------
 print("== the tool against this checkout ==")
@@ -696,10 +1046,10 @@ def lines_of(workflow: str) -> list[str]:
 def callers_of(workflow: str, called: str) -> list[str]:
     """The jobs of one workflow file that call another, by their own names."""
     found, current = [], None
-    for line in lines_of(workflow):
-        if line.startswith("  ") and not line.startswith("   ") and line.endswith(":"):
-            current = line.strip()[:-1]
-        if line == f"    uses: ./.github/workflows/{called}":
+    for text in lines_of(workflow):
+        if text.startswith("  ") and not text.startswith("   ") and text.endswith(":"):
+            current = text.strip()[:-1]
+        if text == f"    uses: ./.github/workflows/{called}":
             found.append(current)
     return found
 
@@ -707,6 +1057,7 @@ def callers_of(workflow: str, called: str) -> list[str]:
 slices = lines_of("_stage_b_slices.yml")
 for name in (tool.PREFIX_STEP, tool.CHAIN_STEP, tool.SHARD_STEP):
     check(slices.count(f"      - name: {name}") == 1, f"the step the tool reads by name is in the called workflow once: {name}")
+check(not [text for text in slices if text.strip().startswith("continue-on-error")], "no job or step of the chain may fail without failing its run: that is what lets a run that says success be passed over")
 inner = callers_of("_tests.yml", "_stage_b_slices.yml")
 found = {}
 for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
@@ -717,17 +1068,17 @@ for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
         found[path.name] = names
 check(inner == ["stage-b-slices"] and found == {source.workflow: [source.caller] for source in tool.SOURCES},
       f"P2-A: the workflows that call the chain, directly or through _tests.yml, are exactly the tool's four sources, each under the job name the tool reads: {sorted(found)}")
-check([source.workflow for source in tool.SOURCES if source.green] == ["exact-head-qualification.yml"] and tool.SOURCES[0].branch == "main" and [source.branch for source in tool.SOURCES[1:]] == ["main", "main", None],
-      "one of them may stand in; the others are read for red only, release builds on every ref")
+check([source.workflow for source in tool.SOURCES if source.green] == ["exact-head-qualification.yml"] and [source.branch for source in tool.SOURCES] == ["main", "main", "main", None],
+      "one of them may stand in; the others are read for red only; three name main in their runs on main, a release build names its tag")
 triggers = lines_of(MAIN.workflow)
 check(triggers.count("  push:") == 1 and triggers[triggers.index("  push:") + 1] == "    branches: [main]" and triggers.count("  workflow_dispatch:") == 1 and tool.GREEN_EVENTS == ("push", "workflow_dispatch"),
       "the qualification workflow runs on a push to main and on dispatch: the two events a green may come from")
-sys.path.insert(0, str(ROOT / "scripts"))
 import repository_authority  # noqa: E402
 check(tool.ACTIONS_APP_ID == repository_authority.REQUIRED_STATUS_CHECK_APP_ID, "the app a job's check run must belong to is the one the required checks are bound to")
-check("scripts/stage_b_authority.py" in chain.REQUIRED_SELF_INPUTS, "the tool is one of the chain's own inputs: a change to it is a change of inputs")
+check("scripts/stage_b_authority.py" in chain.REQUIRED_SELF_INPUTS and ".github/workflows/_stage_b_slices.yml" in chain.REQUIRED_SELF_INPUTS,
+      "the tool and the called workflow are among the chain's own inputs: commits with the same inputs have the same steps, and a change to the tool is a change of inputs")
 check(chain.parse_inputs((ROOT / chain.INPUTS_FILE).read_text(encoding="utf-8")).count("scripts/stage_b_authority.py") == 1, "and the tracked list names it")
-check((tool.RERUN_DAYS, tool.MARGIN_DAYS, tool.MAX_AGE_DAYS, tool.LIST_CAP, tool.PAGE) == (30, 1, (1, 30), 1000, 100) and tool.ORDER_MARGIN == timedelta(minutes=2) and tool.LANDING_WINDOW == timedelta(minutes=10),
+check((tool.MAX_AGE_DAYS, tool.LIST_CAP, tool.PAGE, tool.MAX_API_CALLS) == ((1, 30), 1000, 100, 400) and tool.ORDER_MARGIN == timedelta(minutes=2) and tool.LANDING_WINDOW == timedelta(minutes=10) and tool.MAIN_REF == "refs/remotes/origin/main",
       "the numbers the ADR states are the numbers the tool uses")
 
 
@@ -746,38 +1097,42 @@ def run(arguments: list[str], stdin: str = "", **more: object) -> tuple[int, str
 
 
 none = GitHub()
-check(run(["decide", "--environment", "not a key!", "--repo", REPO], api=none.api)[0] == 2 and run(["decide", "--environment", ENV, "--repo", "norepo"], api=none.api)[0] == 2 and run(["decide", "--repo", REPO], api=none.api)[0] == 2
-      and run(["decide", "--environment", ENV, "--repo", REPO, "--max-age-days", "0"], api=none.api)[0] == 2 and run(["decide", "--environment", ENV, "--repo", REPO, "--max-age-days", "31"], api=none.api)[0] == 2 and not none.calls,
+check(run(["decide", "--environment", "not a key!", "--repo", REPO], api=none.api, root=CLONE)[0] == 2 and run(["decide", "--environment", ENV, "--repo", "norepo"], api=none.api, root=CLONE)[0] == 2 and run(["decide", "--repo", REPO], api=none.api, root=CLONE)[0] == 2
+      and run(["decide", "--environment", ENV, "--repo", REPO, "--max-age-days", "0"], api=none.api, root=CLONE)[0] == 2 and run(["decide", "--environment", ENV, "--repo", REPO, "--max-age-days", "31"], api=none.api, root=CLONE)[0] == 2 and not none.calls,
       "decide called wrongly: exit 2, and nothing is read")
-head = git(ROOT, "rev-parse", "HEAD").strip()
-here = GitHub().run(7, 6, [nine(began=5, ended=3)], sha=head)
-code, text, _ = run(["decide", "--environment", ENV, "--repo", REPO], api=here.api, now=NOW)
+here_hub = one_green()
+code, text, _ = run(["decide", "--environment", ENV, "--repo", REPO, C["pr"]], api=here_hub.api, root=CLONE, now=NOW)
 answer = json.loads(text)
-check(code == 0 and answer["reuse"] is True and answer["source"]["run_id"] == 7 and answer["chain_fingerprint"] == chain.compute(ROOT, "HEAD")["chain_fingerprint"] and sorted(answer) == KEYS
-      and (answer["history"]["fingerprints_from_git"], answer["history"]["fingerprints_from_api"]) == (1, 0),
-      "decide fingerprints this checkout's HEAD, reads the run's commit from this clone's git objects, and prints the answer as JSON with exit 0")
+check(code == 0 and answer == yes and well_formed(answer) and answer["history"]["api_calls"] == len(here_hub.calls),
+      "decide fingerprints the commit it is asked about (a pull request's head), finds main's commits with the same inputs in the clone, and prints the answer as JSON with exit 0")
+code, text2, _ = run(["decide", "--environment", ENV, "--repo", REPO], api=one_green().api, root=CLONE, now=NOW)
+check(code == 0 and json.loads(text2)["rule"] == "none" and json.loads(text2)["chain_fingerprint"] == FP["H"], "asked about nothing in particular it takes the clone's HEAD: here a commit whose inputs main never had")
 code, word, why = run(["accept", "--fingerprint", answer["chain_fingerprint"], "--environment", ENV], stdin=text, now=NOW + timedelta(minutes=5))
 check((code, word) == (0, "true\n") and why == "a whole, fresh yes\n", "accept reads that answer from standard input and prints true")
 for label, arguments, stdin, moment in (("an answer that is eleven minutes old", ["--fingerprint", answer["chain_fingerprint"], "--environment", ENV], text, NOW + timedelta(minutes=11)),
+                                        ("an answer that is six minutes old, asked with a window of five", ["--fingerprint", answer["chain_fingerprint"], "--environment", ENV, "--window-minutes", "5"], text, NOW + timedelta(minutes=6)),
                                         ("the answer cut short", ["--fingerprint", answer["chain_fingerprint"], "--environment", ENV], text[:300], NOW), ("no answer at all", ["--fingerprint", answer["chain_fingerprint"], "--environment", ENV], "", NOW),
                                         ("the answer for other inputs", ["--fingerprint", "0" * 64, "--environment", ENV], text, NOW), ("a file that is not there", ["--fingerprint", answer["chain_fingerprint"], "--environment", ENV, "/no/such/verdict.json"], "", NOW)):
     code, word, why = run(["accept", *arguments], stdin=stdin, now=moment)
     check((code, word) == (0, "false\n") and why.strip(), f"P2-D: accept given {label} prints false, with exit 0 and the reason")
-check(run(["accept", "--fingerprint", "abc", "--environment", ENV])[0] == 2 and run(["accept", "--fingerprint", "0" * 64, "--environment", ENV, "--window-minutes", "0"])[0] == 2 and run(["accept", "--environment", ENV])[0] == 2, "accept called wrongly: exit 2")
+check(run(["accept", "--fingerprint", "abc", "--environment", ENV])[0] == 2 and run(["accept", "--fingerprint", "0" * 64, "--environment", ENV, "--window-minutes", "0"])[0] == 2 and run(["accept", "--environment", ENV])[0] == 2
+      and run(["accept", "--fingerprint", "0" * 64, "--environment", ENV, "--window-minutes", "11"], stdin=text)[0] == 2, "accept called wrongly, or with a window of more than ten minutes: exit 2")
 down = lambda path: (_ for _ in ()).throw(tool.AuthorityError("no network"))  # noqa: E731
-code, text, _ = run(["decide", "--environment", ENV, "--repo", REPO], api=down, now=NOW)
-check(code == 0 and json.loads(text)["reuse"] is False and json.loads(text)["rule"] == "unreadable" and sorted(json.loads(text)) == KEYS, "when GitHub cannot be reached decide still exits 0 and says no, in the same form")
-code, text, _ = run(["decide", "--environment", ENV, "--repo", REPO, "no-such-commit"], api=here.api, now=NOW)
-check(code == 0 and json.loads(text)["rule"] == "unreadable" and json.loads(text)["chain_fingerprint"] is None and sorted(json.loads(text)) == KEYS and not accepts(json.loads(text)),
+code, text, _ = run(["decide", "--environment", ENV, "--repo", REPO, C["pr"]], api=down, root=CLONE, now=NOW)
+check(code == 0 and json.loads(text)["reuse"] is False and json.loads(text)["rule"] == "unreadable" and well_formed(json.loads(text)), "when GitHub cannot be reached decide still exits 0 and says no, in the same form")
+code, text, _ = run(["decide", "--environment", ENV, "--repo", REPO, "no-such-commit"], api=here_hub.api, root=CLONE, now=NOW)
+check(code == 0 and json.loads(text)["rule"] == "unreadable" and json.loads(text)["chain_fingerprint"] is None and well_formed(json.loads(text)) and not accepts(json.loads(text)),
       "P2-D: when this commit's own fingerprint cannot be made, the answer is still that form, and it is a no")
-code, text, _ = run(["look-back", "--as-of", at(1), "--repo", REPO], api=here.api)
+code, text, _ = run(["decide", "--environment", ENV, "--repo", REPO, "--main-ref", "refs/remotes/origin/nowhere", C["pr"]], api=here_hub.api, root=CLONE, now=NOW)
+check(code == 0 and json.loads(text)["rule"] == "incomplete" and json.loads(text)["chain_fingerprint"] == FP["F"], "a clone without main gives an incomplete answer that still names the inputs it was asked about")
+code, text, _ = run(["look-back", "--as-of", at(1), "--repo", REPO, C["pr"]], api=here_hub.api, root=CLONE)
 check(code == 0 and json.loads(text)["schema"] == tool.LOOK_BACK_SCHEMA and json.loads(text)["would_stand"] is True and "reuse" not in json.loads(text), "look-back prints its own kind of answer")
-check(run(["look-back", "--as-of", "yesterday", "--repo", REPO], api=here.api)[0] == 2, "look-back without a usable moment: exit 2")
-api_tree = {f"repos/{REPO}/git/trees/{'1' * 40}?recursive=1": TREES["F"]["tree"], f"repos/{REPO}/git/trees/{'2' * 40}?recursive=1": TREES[None]["tree"], **{key: value for key, value in TREES["F"].items() if key != "tree"}}
-check(run(["fingerprint-of", "1" * 40, "--repo", REPO], api=api_tree.__getitem__)[:2] == (0, FP["F"] + "\n"), "fingerprint-of prints the fingerprint the API's tree gives, with exit 0")
-check(run(["fingerprint-of", "2" * 40, "--repo", REPO], api=api_tree.__getitem__)[:2] == (1, "none\n"), "for a commit without an input list it prints the one word none, with exit 1")
-code, text, why = run(["fingerprint-of", "1" * 40, "--repo", REPO], api=down)
+check(run(["look-back", "--as-of", "yesterday", "--repo", REPO], api=here_hub.api, root=CLONE)[0] == 2, "look-back without a usable moment: exit 2")
+check(run(["fingerprint-of", "e" * 40, "--repo", REPO], api=TREES["e" * 40].__getitem__)[:2] == (0, FP["F"] + "\n"), "fingerprint-of prints the fingerprint the API's tree gives, with exit 0")
+check(run(["fingerprint-of", four, "--repo", REPO], api=tree_api(CLONE, four).__getitem__)[:2] == (1, "none\n"), "for a commit without an input list it prints the one word none, with exit 1")
+code, text, why = run(["fingerprint-of", "e" * 40, "--repo", REPO], api=down)
 check((code, text, why) == (1, "", "no network\n"), "and when GitHub does not answer it prints nothing but the reason, with exit 1")
+check(not malformed, f"every answer decide gave in this test passed its own form {malformed[:1] or ''}")
 
 print(f"{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

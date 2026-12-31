@@ -8,6 +8,869 @@
    "title": ""
   }
  ],
+ "cancelled": {
+  "jobs": {
+   "jobs": [
+    {
+     "completed_at": "2026-11-12T09:04:53Z",
+     "conclusion": "success",
+     "head_sha": "025c9f355ecd226d7e6f40903203d174c763e3a4",
+     "id": 131076381391,
+     "name": "exact-head-core",
+     "run_attempt": 1,
+     "run_id": 43186954411,
+     "started_at": "2026-11-12T08:56:49Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-12T08:56:51Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:56:54Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:56:54Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:57:01Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:57:01Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:57:01Z",
+       "conclusion": "success",
+       "name": "Version sites match VERSION",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:57:05Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:57:07Z",
+       "conclusion": "success",
+       "name": "Install exact DevControl packaging toolchain",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:57:19Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:57:22Z",
+       "conclusion": "success",
+       "name": "Backend vet",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:57:28Z",
+       "conclusion": "success",
+       "name": "Backend tests",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:57:29Z",
+       "conclusion": "success",
+       "name": "Python lint gate",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:57:39Z",
+       "conclusion": "success",
+       "name": "PowerShell syntax gate",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:03:24Z",
+       "conclusion": "success",
+       "name": "Full repository Python suite on exact head",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:03:24Z",
+       "conclusion": "skipped",
+       "name": "Upload exact-head failed Python log",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:04:50Z",
+       "conclusion": "success",
+       "name": "DevControl DC-L01 through DC-L13 tests on exact head",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:04:50Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:04:51Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:04:51Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:04:51Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-12T09:38:30Z",
+     "conclusion": "success",
+     "head_sha": "025c9f355ecd226d7e6f40903203d174c763e3a4",
+     "id": 131076381873,
+     "name": "stage-b-slices / stage-b-admission",
+     "run_attempt": 1,
+     "run_id": 43186954411,
+     "started_at": "2026-11-12T08:56:09Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-12T08:56:11Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:56:13Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:56:13Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:56:13Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:56:14Z",
+       "conclusion": "success",
+       "name": "Restore exact-head Stage-B shared cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:56:21Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:56:25Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T08:56:33Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:38:24Z",
+       "conclusion": "success",
+       "name": "Run Stage-B admission and publish canonical cache root",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:38:24Z",
+       "conclusion": "success",
+       "name": "Seal exact-head Stage-B shared cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:38:24Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B shared cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:38:25Z",
+       "conclusion": "success",
+       "name": "Upload exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:38:26Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:38:26Z",
+       "conclusion": "success",
+       "name": "Post Restore exact-head Stage-B shared cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:38:26Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:38:27Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:38:27Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-12T08:55:31Z",
+     "conclusion": "skipped",
+     "head_sha": "025c9f355ecd226d7e6f40903203d174c763e3a4",
+     "id": 131076383189,
+     "name": "legacy-merge-tree-equivalence",
+     "run_attempt": 1,
+     "run_id": 43186954411,
+     "started_at": "2026-11-12T08:55:31Z",
+     "status": "completed",
+     "steps": []
+    },
+    {
+     "completed_at": "2026-11-12T10:39:51Z",
+     "conclusion": "cancelled",
+     "head_sha": "025c9f355ecd226d7e6f40903203d174c763e3a4",
+     "id": 131097597444,
+     "name": "stage-b-slices / stage-b-midchain-3",
+     "run_attempt": 1,
+     "run_id": 43186954411,
+     "started_at": "2026-11-12T09:54:27Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-12T09:54:30Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:54:33Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:54:33Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:54:33Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:54:34Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:54:34Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:54:42Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:54:47Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:54:56Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "cancelled",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-12T10:39:50Z",
+     "conclusion": "cancelled",
+     "head_sha": "025c9f355ecd226d7e6f40903203d174c763e3a4",
+     "id": 131097597451,
+     "name": "stage-b-slices / stage-b-downstream-3",
+     "run_attempt": 1,
+     "run_id": 43186954411,
+     "started_at": "2026-11-12T09:52:43Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-12T09:52:45Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:52:47Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:52:47Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:52:47Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:52:48Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:52:48Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:52:55Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:53:00Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:53:07Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "cancelled",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-12T10:39:50Z",
+     "conclusion": "cancelled",
+     "head_sha": "025c9f355ecd226d7e6f40903203d174c763e3a4",
+     "id": 131097597490,
+     "name": "stage-b-slices / stage-b-midchain-1",
+     "run_attempt": 1,
+     "run_id": 43186954411,
+     "started_at": "2026-11-12T10:05:32Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-12T10:05:33Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:05:36Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:05:36Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:05:36Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:05:37Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:05:37Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:05:44Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:05:48Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:05:57Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "cancelled",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-12T10:39:49Z",
+     "conclusion": "cancelled",
+     "head_sha": "025c9f355ecd226d7e6f40903203d174c763e3a4",
+     "id": 131097597532,
+     "name": "stage-b-slices / stage-b-midchain-2",
+     "run_attempt": 1,
+     "run_id": 43186954411,
+     "started_at": "2026-11-12T09:58:27Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-12T09:58:29Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:58:31Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:58:31Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:58:32Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:58:32Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:58:32Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:58:40Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:58:44Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T09:58:56Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "cancelled",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-12T10:39:49Z",
+     "conclusion": "cancelled",
+     "head_sha": "025c9f355ecd226d7e6f40903203d174c763e3a4",
+     "id": 131097597717,
+     "name": "stage-b-slices / stage-b-downstream-2",
+     "run_attempt": 1,
+     "run_id": 43186954411,
+     "started_at": "2026-11-12T10:01:37Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-12T10:01:38Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:01:40Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:01:41Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:01:41Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:01:41Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:01:41Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:01:48Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:01:52Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:02:05Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "cancelled",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-12T10:39:50Z",
+     "conclusion": "cancelled",
+     "head_sha": "025c9f355ecd226d7e6f40903203d174c763e3a4",
+     "id": 131097597845,
+     "name": "stage-b-slices / stage-b-downstream-1",
+     "run_attempt": 1,
+     "run_id": 43186954411,
+     "started_at": "2026-11-12T10:15:34Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-12T10:15:37Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:15:40Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:15:40Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:15:40Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:15:41Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:15:41Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:15:48Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:15:53Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:16:01Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "cancelled",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-12T10:39:47Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    }
+   ],
+   "total_count": 9
+  },
+  "run": {
+   "conclusion": "cancelled",
+   "created_at": "2026-11-12T08:55:31Z",
+   "event": "push",
+   "head_branch": "main",
+   "head_repository": {
+    "full_name": "Ternedal/ModelRig"
+   },
+   "head_sha": "025c9f355ecd226d7e6f40903203d174c763e3a4",
+   "id": 43186954411,
+   "path": ".github/workflows/exact-head-qualification.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  }
+ },
  "check_run": {
   "app": {
    "id": 15368,
@@ -31,6 +894,242 @@
    "sha": "c7f8f8f7346c449e86dad963f5ecb4d86ebc17f7"
   },
   "status": "ahead"
+ },
+ "frozen_step": {
+  "job": {
+   "completed_at": "2026-12-29T15:16:02Z",
+   "conclusion": "cancelled",
+   "head_sha": "dcaaacc5f81d112e29e47f83ebc90996ba80efd7",
+   "id": 162555334660,
+   "name": "exact-head-core",
+   "run_attempt": 1,
+   "run_id": 52540083473,
+   "started_at": "2026-12-29T14:21:01Z",
+   "status": "completed",
+   "steps": [
+    {
+     "completed_at": "2026-12-29T14:21:03Z",
+     "conclusion": "success",
+     "name": "Set up job",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:05Z",
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:05Z",
+     "conclusion": "success",
+     "name": "Assert exact checkout authority",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:13Z",
+     "conclusion": "success",
+     "name": "Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:13Z",
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:13Z",
+     "conclusion": "success",
+     "name": "Version sites match VERSION",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:16Z",
+     "conclusion": "success",
+     "name": "Install worker deps",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:18Z",
+     "conclusion": "success",
+     "name": "Install exact DevControl packaging toolchain",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:26Z",
+     "conclusion": "success",
+     "name": "Build backend",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:28Z",
+     "conclusion": "success",
+     "name": "Backend vet",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:42Z",
+     "conclusion": "success",
+     "name": "Backend tests",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:43Z",
+     "conclusion": "success",
+     "name": "Python lint gate",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-29T14:21:47Z",
+     "conclusion": "success",
+     "name": "PowerShell syntax gate",
+     "status": "completed"
+    },
+    {
+     "completed_at": null,
+     "conclusion": null,
+     "name": "Full repository Python suite on exact head",
+     "status": "in_progress"
+    },
+    {
+     "completed_at": null,
+     "conclusion": null,
+     "name": "Upload exact-head failed Python log",
+     "status": "pending"
+    },
+    {
+     "completed_at": null,
+     "conclusion": null,
+     "name": "DevControl DC-L01 through DC-L13 tests on exact head",
+     "status": "pending"
+    },
+    {
+     "completed_at": null,
+     "conclusion": null,
+     "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+     "status": "pending"
+    },
+    {
+     "completed_at": null,
+     "conclusion": null,
+     "name": "Post Run actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5",
+     "status": "pending"
+    },
+    {
+     "completed_at": null,
+     "conclusion": null,
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "pending"
+    }
+   ]
+  },
+  "run": {
+   "head_sha": "dcaaacc5f81d112e29e47f83ebc90996ba80efd7",
+   "id": 52540083473
+  }
+ },
+ "in_flight": {
+  "job": {
+   "completed_at": null,
+   "conclusion": null,
+   "head_sha": "6021a46a0bf702c79396c765d07186ca0b8d74e3",
+   "id": 164003955214,
+   "name": "stage-b-slices / stage-b-midchain-2b",
+   "run_attempt": 1,
+   "run_id": 52962858539,
+   "started_at": "2026-12-31T13:08:00Z",
+   "status": "in_progress",
+   "steps": [
+    {
+     "completed_at": "2026-12-31T13:08:02Z",
+     "conclusion": "success",
+     "name": "Set up job",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-31T13:08:05Z",
+     "conclusion": "success",
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-31T13:08:05Z",
+     "conclusion": "success",
+     "name": "Assert exact checkout authority",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-31T13:08:05Z",
+     "conclusion": "success",
+     "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-31T13:08:06Z",
+     "conclusion": "success",
+     "name": "Download exact-head Stage-B cache",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-31T13:08:06Z",
+     "conclusion": "success",
+     "name": "Verify exact-head Stage-B cache",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-31T13:08:12Z",
+     "conclusion": "success",
+     "name": "Run actions/setup-go",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-31T13:08:15Z",
+     "conclusion": "success",
+     "name": "Install worker deps",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-31T13:08:25Z",
+     "conclusion": "success",
+     "name": "Build backend",
+     "status": "completed"
+    },
+    {
+     "completed_at": "2026-12-31T13:08:26Z",
+     "conclusion": "success",
+     "name": "Materialize the chain inputs",
+     "status": "completed"
+    },
+    {
+     "completed_at": null,
+     "conclusion": null,
+     "name": "Run bounded Stage-B shard",
+     "status": "in_progress"
+    },
+    {
+     "completed_at": null,
+     "conclusion": null,
+     "name": "Post Run actions/setup-go",
+     "status": "pending"
+    },
+    {
+     "completed_at": null,
+     "conclusion": null,
+     "name": "Post Run actions/setup-python",
+     "status": "pending"
+    },
+    {
+     "completed_at": null,
+     "conclusion": null,
+     "name": "Post Run actions/checkout",
+     "status": "pending"
+    }
+   ]
+  },
+  "run": {
+   "head_sha": "6021a46a0bf702c79396c765d07186ca0b8d74e3",
+   "id": 52962858539
+  }
  },
  "jobs": {
   "jobs": [
@@ -1267,6 +2366,973 @@
   ],
   "total_count": 14
  },
+ "red_shard": {
+  "jobs": {
+   "jobs": [
+    {
+     "completed_at": "2026-11-18T12:44:10Z",
+     "conclusion": "success",
+     "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+     "id": 134805748541,
+     "name": "exact-head-core",
+     "run_attempt": 1,
+     "run_id": 44305462572,
+     "started_at": "2026-11-18T12:36:02Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-18T12:36:05Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:07Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:07Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:16Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:16Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:16Z",
+       "conclusion": "success",
+       "name": "Version sites match VERSION",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:23Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:24Z",
+       "conclusion": "success",
+       "name": "Install exact DevControl packaging toolchain",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:34Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:36Z",
+       "conclusion": "success",
+       "name": "Backend vet",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:41Z",
+       "conclusion": "success",
+       "name": "Backend tests",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:42Z",
+       "conclusion": "success",
+       "name": "Python lint gate",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:48Z",
+       "conclusion": "success",
+       "name": "PowerShell syntax gate",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:43:05Z",
+       "conclusion": "success",
+       "name": "Full repository Python suite on exact head",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:43:05Z",
+       "conclusion": "skipped",
+       "name": "Upload exact-head failed Python log",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:44:06Z",
+       "conclusion": "success",
+       "name": "DevControl DC-L01 through DC-L13 tests on exact head",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:44:06Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:44:07Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:44:07Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:44:07Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-18T13:59:52Z",
+     "conclusion": "success",
+     "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+     "id": 134805749259,
+     "name": "stage-b-slices / stage-b-admission",
+     "run_attempt": 1,
+     "run_id": 44305462572,
+     "started_at": "2026-11-18T12:36:03Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-18T12:36:05Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:10Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:10Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:10Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:10Z",
+       "conclusion": "success",
+       "name": "Restore exact-head Stage-B shared cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:17Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:22Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T12:36:34Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:44Z",
+       "conclusion": "success",
+       "name": "Run Stage-B admission and publish canonical cache root",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:44Z",
+       "conclusion": "success",
+       "name": "Seal exact-head Stage-B shared cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:44Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B shared cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:47Z",
+       "conclusion": "success",
+       "name": "Upload exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:47Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:48Z",
+       "conclusion": "success",
+       "name": "Post Restore exact-head Stage-B shared cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:48Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:49Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:49Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-18T12:35:59Z",
+     "conclusion": "skipped",
+     "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+     "id": 134805750358,
+     "name": "legacy-merge-tree-equivalence",
+     "run_attempt": 1,
+     "run_id": 44305462572,
+     "started_at": "2026-11-18T12:36:00Z",
+     "status": "completed",
+     "steps": []
+    },
+    {
+     "completed_at": "2026-11-18T15:10:50Z",
+     "conclusion": "success",
+     "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+     "id": 134854232953,
+     "name": "stage-b-slices / stage-b-midchain-2b",
+     "run_attempt": 1,
+     "run_id": 44305462572,
+     "started_at": "2026-11-18T13:59:55Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-18T13:59:57Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:59Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:59Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T13:59:59Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:00Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:00Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:07Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:12Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:24Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:10:47Z",
+       "conclusion": "success",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:10:47Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:10:47Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:10:47Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:10:47Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-18T15:53:40Z",
+     "conclusion": "success",
+     "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+     "id": 134854232961,
+     "name": "stage-b-slices / stage-b-midchain-2",
+     "run_attempt": 1,
+     "run_id": 44305462572,
+     "started_at": "2026-11-18T13:59:56Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-18T13:59:58Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:05Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:05Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:05Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:06Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:07Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:15Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:22Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:35Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:53:36Z",
+       "conclusion": "success",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:53:36Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:53:36Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:53:36Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:53:36Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-18T15:23:02Z",
+     "conclusion": "success",
+     "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+     "id": 134854233023,
+     "name": "stage-b-slices / stage-b-downstream-2",
+     "run_attempt": 1,
+     "run_id": 44305462572,
+     "started_at": "2026-11-18T13:59:55Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-18T13:59:58Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:03Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:03Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:04Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:04Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:05Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:11Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:16Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:24Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:23:00Z",
+       "conclusion": "success",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:23:00Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:23:00Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:23:00Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:23:00Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-18T14:55:03Z",
+     "conclusion": "success",
+     "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+     "id": 134854233056,
+     "name": "stage-b-slices / stage-b-midchain-1",
+     "run_attempt": 1,
+     "run_id": 44305462572,
+     "started_at": "2026-11-18T13:59:55Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-18T13:59:58Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:06Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:06Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:06Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:07Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:07Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:18Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:25Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:34Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:54:58Z",
+       "conclusion": "success",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:54:58Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:54:58Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:54:58Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:54:58Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-18T16:45:59Z",
+     "conclusion": "failure",
+     "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+     "id": 134854233091,
+     "name": "stage-b-slices / stage-b-downstream-3",
+     "run_attempt": 1,
+     "run_id": 44305462572,
+     "started_at": "2026-11-18T13:59:56Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-18T13:59:58Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:04Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:04Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:04Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:06Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:06Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:13Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:18Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:31Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T16:45:56Z",
+       "conclusion": "failure",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T16:45:56Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T16:45:56Z",
+       "conclusion": "skipped",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T16:45:56Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T16:45:56Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-18T14:45:09Z",
+     "conclusion": "success",
+     "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+     "id": 134854233096,
+     "name": "stage-b-slices / stage-b-midchain-3",
+     "run_attempt": 1,
+     "run_id": 44305462572,
+     "started_at": "2026-11-18T13:59:55Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-18T13:59:57Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:00Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:00Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:00Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:01Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:01Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:07Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:11Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:20Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:45:05Z",
+       "conclusion": "success",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:45:05Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:45:05Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:45:06Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:45:06Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    },
+    {
+     "completed_at": "2026-11-18T15:27:30Z",
+     "conclusion": "success",
+     "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+     "id": 134854233312,
+     "name": "stage-b-slices / stage-b-downstream-1",
+     "run_attempt": 1,
+     "run_id": 44305462572,
+     "started_at": "2026-11-18T14:00:01Z",
+     "status": "completed",
+     "steps": [
+      {
+       "completed_at": "2026-11-18T14:00:03Z",
+       "conclusion": "success",
+       "name": "Set up job",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:06Z",
+       "conclusion": "success",
+       "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:06Z",
+       "conclusion": "success",
+       "name": "Assert exact checkout authority",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:06Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:06Z",
+       "conclusion": "success",
+       "name": "Download exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:07Z",
+       "conclusion": "success",
+       "name": "Verify exact-head Stage-B cache",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:13Z",
+       "conclusion": "success",
+       "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:18Z",
+       "conclusion": "success",
+       "name": "Install worker deps",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T14:00:25Z",
+       "conclusion": "success",
+       "name": "Build backend",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:27:27Z",
+       "conclusion": "success",
+       "name": "Run bounded Stage-B shard",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:27:27Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:27:27Z",
+       "conclusion": "success",
+       "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:27:27Z",
+       "conclusion": "success",
+       "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+       "status": "completed"
+      },
+      {
+       "completed_at": "2026-11-18T15:27:27Z",
+       "conclusion": "success",
+       "name": "Complete job",
+       "status": "completed"
+      }
+     ]
+    }
+   ],
+   "total_count": 10
+  },
+  "run": {
+   "conclusion": "failure",
+   "created_at": "2026-11-18T12:35:59Z",
+   "event": "push",
+   "head_branch": "main",
+   "head_repository": {
+    "full_name": "Ternedal/ModelRig"
+   },
+   "head_sha": "e89e2fe92ee8ee55a15c2bcc75b68d8c660687ef",
+   "id": 44305462572,
+   "path": ".github/workflows/exact-head-qualification.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  }
+ },
+ "ref": {
+  "object": {
+   "sha": "d28ac93b66c051c6021c324c745e19fb139a95f4",
+   "type": "commit"
+  },
+  "ref": "refs/heads/main"
+ },
  "run": {
   "conclusion": "success",
   "created_at": "2026-12-30T11:59:40Z",
@@ -1308,5 +3374,5 @@
   },
   "run_id": 52753632492
  },
- "source": "GitHub's own answers for main run 52745374491 (30/12/2026, c7f8f8f7), read 31/12/2026 and cut down to the fields scripts/stage_b_authority.py reads. The shadow notice is job 163367114785 of run 52753632492."
+ "source": "GitHub's own answers, read 31/12/2026 and cut down to the fields scripts/stage_b_authority.py reads. Main run 52745374491 (30/12, c7f8f8f7) with its admission job's check run and annotations and its commit's comparison with main; the shadow notice of job 163367114785 in run 52753632492; main run 44305462572 (18/11), in which one shard went red; main run 43186954411 (12/11), which its owner cancelled while six shards ran; and one shard job as it stood while its own step ran (run 52962858539, 31/12 14:08); and the job of run 52540083473 (29/12) that was cancelled while a step ran and still lists that step as running."
 }
