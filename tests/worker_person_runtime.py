@@ -150,8 +150,36 @@ class PersonRuntimeTests(unittest.TestCase):
             "no word on who is chosen": changed(lambda d: d.pop("selected_person_id")),
             "chosen person gone": changed(lambda d: d.update(persons=[])),
             "active revision gone": changed(lambda d: d["persons"][0].update(person_revisions=[])),
+            "chosen by a number": changed(lambda d: d.update(selected_person_id=1)),
+            "the same person twice": changed(lambda d: d.update(persons=d["persons"] * 2)),
+            "active revision a number": changed(lambda d: d["persons"][0].update(active_person_revision=1)),
+            "active revision blank": changed(lambda d: d["persons"][0].update(active_person_revision="")),
+            "active revision not approved": changed(
+                lambda d: d["persons"][0]["person_revisions"][0].update(approved=False)),
+            "instructions null": changed(
+                lambda d: d["persons"][0]["personality_revisions"][0].update(system_instructions=None)),
             "personality gone": changed(lambda d: d["persons"][0].update(personality_revisions=[])),
         }
+        # Every name the registry writes, taken away one at a time, wherever it stands.
+        def without_one(value, path=()):
+            items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+            for key, inner in items:
+                if isinstance(value, dict):
+                    yield (*path, key)
+                yield from without_one(inner, (*path, key))
+
+        def take(doc, path) -> None:
+            for key in path[:-1]:
+                doc = doc[key]
+            del doc[path[-1]]
+
+        paths = list(without_one(whole))
+        self.assertIn(("persons", 0, "active_person_revision"), paths)
+        self.assertIn(("persons",), paths)
+        # A part of the review that is missing cannot be told from one never asked for.
+        for path in paths:
+            if "review" not in path[:-1]:
+                broken["without " + ".".join(map(str, path))] = changed(lambda d, p=path: take(d, p))
         stamp = os.stat(self.store)
         for name, text in broken.items():
             with self.subTest(name):
@@ -160,13 +188,30 @@ class PersonRuntimeTests(unittest.TestCase):
                 answer = self._asked_by_the_backend(503)
                 self.assertEqual(answer, {"detail": "the person registry could not be read"})
                 # The worker's own turns go on as before, with the client's text.
-                person_runtime._cache.update(path=None, mtime=None, registry=None)
-                self.assertEqual(person_runtime.resolve_system_prompt("client"), ("client", None))
+                if name in ("cut", "chosen person gone", "active revision gone",
+                            "without persons.0.active_person_revision"):
+                    person_runtime._cache.update(path=None, mtime=None, registry=None)
+                    self.assertEqual(person_runtime.resolve_system_prompt("client"), ("client", None))
         self.store.unlink()
         self.store.mkdir()
         self._asked_by_the_backend(503)
         self.store.rmdir()
         self.assertEqual(self._asked_by_the_backend(), {"system": None, "person": None})
+
+    def test_nothing_activated_is_told_from_not_known(self) -> None:
+        # Review 6578497715 of #2801: the field gone looked like the field saying null.
+        reg = PersonRegistry(self.store)
+        reg.select(reg.create_person("Kaliv").person_id)
+        doc = json.loads(self.store.read_text(encoding="utf-8"))
+        self.assertIsNone(doc["persons"][0]["active_person_revision"])
+        self.assertEqual(self._asked_by_the_backend(), {"system": None, "person": None})
+        # A name from a later version beside the known ones is no damage.
+        doc["persons"][0]["later"] = 1
+        self.store.write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(self._asked_by_the_backend(), {"system": None, "person": None})
+        del doc["persons"][0]["active_person_revision"]
+        self.store.write_text(json.dumps(doc), encoding="utf-8")
+        self._asked_by_the_backend(503)
 
     def test_a_registry_that_may_not_be_looked_at_is_not_a_missing_one(self) -> None:
         self._activate_kaliv()

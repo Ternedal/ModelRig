@@ -115,13 +115,22 @@ def _next_id(prefix: str, existing: list[Any]) -> str:
     return f"{prefix}-r{len(existing) + 1:04d}"
 
 
+def _says_all_of(said: Any, meant: Any) -> bool:
+    """Whether said holds everything in meant, name by name and item by item."""
+    if isinstance(meant, dict):
+        return isinstance(said, dict) and all(k in said and _says_all_of(said[k], v) for k, v in meant.items())
+    if isinstance(meant, list):
+        return isinstance(said, list) and len(said) == len(meant) and all(map(_says_all_of, said, meant))
+    return type(said) is type(meant) and said == meant
+
+
 class PersonRegistry:
     def __init__(self, path: str | os.PathLike[str]):
         self._path = Path(path)
         self._lock = threading.RLock()
         self._persons: dict[str, Person] = {}
         self._selected: str | None = None
-        self._selection_lost = False
+        self._as_read: Any = None  # what the file said, until something is saved
         self._load()
 
     # ---- persistence -------------------------------------------------------
@@ -146,19 +155,23 @@ class PersonRegistry:
             self._persons[person.person_id] = person
         self._selected = doc.get("selected_person_id")
         if self._selected not in self._persons:
-            self._selection_lost = self._selected is not None or "selected_person_id" not in doc
             self._selected = None
+        self._as_read = doc
 
-    def _save(self) -> None:
-        doc = {
+    def _doc(self) -> dict[str, Any]:
+        return {
             "schema": SCHEMA,
             "selected_person_id": self._selected,
             "persons": [asdict(p) for p in self._persons.values()],
         }
+
+    def _save(self) -> None:
+        doc = self._doc()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(self._path.suffix + ".tmp")
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self._path)
+        self._as_read = None
 
     # ---- persons -----------------------------------------------------------
 
@@ -289,7 +302,6 @@ class PersonRegistry:
         with self._lock:
             person = self.get(person_id)
             self._selected = person.person_id
-            self._selection_lost = False
             self._save()
             return person
 
@@ -297,21 +309,32 @@ class PersonRegistry:
     def selected_person_id(self) -> str | None:
         return self._selected
 
-    def require_whole_selection(self) -> None:
-        """Raise when the file names a choice that it does not hold.
+    def require_whole(self) -> None:
+        """Raise unless the file said, in full, what this registry now holds.
 
-        active_bindings() answers None then, as when nobody is chosen: right for a
-        turn that must go on, wrong for one that has to say which of the two it is.
+        Reading is lenient: a field that is missing becomes its default, and a choice
+        the file does not hold becomes no choice. That is right for a turn that must go
+        on, and wrong for a caller that has to tell nobody chosen from not known. So:
+        everything _save would write must have been in the file, with the same value. A
+        name this version does not know, beside them, is no harm.
         """
         with self._lock:
-            if self._selection_lost:
-                raise Invalid("the selected person is not in the registry")
+            if self._as_read is not None and not _says_all_of(self._as_read, self._doc()):
+                raise Invalid("the registry file is not whole")
             if self._selected is None:
                 return
             person = self._persons[self._selected]
             active = person.active_person_revision
-            if active is not None and person.revision(active) is None:
-                raise Invalid("the active person revision is not in the registry")
+            if active is None:
+                return
+            rev = person.revision(active)
+            if rev is None or rev.approved is not True:
+                raise Invalid("the active person revision is not an approved one in the registry")
+            for personality in person.personality_revisions:
+                if personality.id == rev.personality:
+                    texts = (personality.system_instructions, personality.default_language)
+                    if not all(isinstance(t, str) and t.strip() for t in texts):
+                        raise Invalid("the active personality has no text")
 
     def active_bindings(self) -> dict[str, Any] | None:
         """Resolved body/voice/personality for the selected person, or None.

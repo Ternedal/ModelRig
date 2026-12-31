@@ -97,7 +97,7 @@ def read_chosen_person() -> tuple[str, dict[str, Any]] | None:
     except FileNotFoundError:
         return None
     registry = PersonRegistry(path)
-    registry.require_whole_selection()
+    registry.require_whole()
     bindings = registry.active_bindings()
     return None if bindings is None else _as_told(bindings)
 
