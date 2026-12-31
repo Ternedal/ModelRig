@@ -50,6 +50,9 @@ def check(cond, msg):
 CLOUD = "https://ollama.com"
 SECRET = "blå elefant 7731"
 CURRENT = "hvad er klokken"
+# Written out, not computed by what is tested (U4; review 6571689978 on #2792).
+WHERE_IT_RUNS = ("KØRSELSIDENTITET: Denne modelkørsel foregår via en cloud-model. "
+                 "Den foregår ikke på brugerens egen maskine; påstå ikke at den gør.")
 HISTORY = [
     {"role": "user", "content": f"Mit lokale kodeord er {SECRET}"},
     {"role": "assistant", "content": f"Jeg husker {SECRET}."},
@@ -134,7 +137,7 @@ def run():
             _ = resp.content
             if sent:
                 msgs = sent[0]["body"]["messages"]
-                check(any(m["role"] == "system" and m["content"] == "LEGACY PERSONA" for m in msgs),
+                check(any(m["role"] == "system" and m["content"] == WHERE_IT_RUNS + "\n\nLEGACY PERSONA" for m in msgs),
                       "cloud: a leading legacy persona is kept as an instruction")
                 check(non_system(sent[0]["body"]) == [{"role": "user", "content": CURRENT}],
                       "cloud: still only the current user message besides instructions")

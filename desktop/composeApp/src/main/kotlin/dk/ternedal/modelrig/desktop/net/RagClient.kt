@@ -15,6 +15,7 @@ private data class RagChatRequest(
     val top_k: Int = 4,
     val model: String? = null,
     val source: String? = null,
+    val system: String? = null,
 )
 
 @Serializable
@@ -222,6 +223,8 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
         // U1-S3d: the rig records this document turn (#2628, design doc section 13). Null:
         // unrecorded, exactly as before.
         record: RecordedTurn? = null,
+        /** The instructions a typed turn to the rig carries (U4-P2a); the person chosen there comes first. */
+        system: String? = null,
         onDelta: (String) -> Unit,
     ) {
         var emitted = false
@@ -229,7 +232,7 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
         try {
         val payload = json.encodeToString(
             RagChatRequest.serializer(),
-            RagChatRequest(query = query, model = model, source = sourceFilter),
+            RagChatRequest(query = query, model = model, source = sourceFilter, system = system?.trim()?.takeIf { it.isNotEmpty() }),
         )
         val builder = HttpRequest.newBuilder()
             .uri(endpoint("/api/v1/rag/chat", "rag chat"))

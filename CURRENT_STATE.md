@@ -392,6 +392,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_asr_cold_warm_probe.py`
 - `tests/worker_audit.py`
 - `tests/worker_backup.py`
+- `tests/worker_backup_conversations.py`
 - `tests/worker_backup_in_use.py`
 - `tests/worker_body_assets.py`
 - `tests/worker_body_session.py`
@@ -405,6 +406,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_browser_use_runtime_guard.py`
 - `tests/worker_build_identity.py`
 - `tests/worker_capability_schema_v2.py`
+- `tests/worker_cloud_identity.py`
 - `tests/worker_comfy_image_to_video.py`
 - `tests/worker_comfy_resident_launcher.py`
 - `tests/worker_comfy_supervisor.py`
@@ -611,6 +613,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_rag_corpus_contract.py`
 - `tests/worker_rag_embed_batch.py`
 - `tests/worker_rag_pdf_lifecycle.py`
+- `tests/worker_rag_persona.py`
 - `tests/worker_rag_source_toggle.py`
 - `tests/worker_read_connector_data_sharing_identity.py`
 - `tests/worker_read_connector_eval.py`
@@ -674,6 +677,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_voice_baseline.py`
 - `tests/worker_voice_cloud_history_wire.py`
 - `tests/worker_voice_history.py`
+- `tests/worker_voice_persona.py`
 - `tests/worker_voice_stream.py`
 - `tests/worker_voice_stream_cleanup.py`
 - `tests/worker_voice_strip.py`

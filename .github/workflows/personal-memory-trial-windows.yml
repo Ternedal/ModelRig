@@ -17,6 +17,8 @@ on:
       - "tests/worker_memory4_tests_keep_out.py"
       - "tests/support/own_rig.py"
       - "worker/app/backup.py"
+      - "worker/app/conversation_logs.py"
+      - "backend/internal/conversations/**"
       - "worker/app/entrypoint.py"
       - "worker/app/main_impl.py"
       - "worker/app/paths.py"
@@ -100,6 +102,18 @@ jobs:
             & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B "tests\$test.py"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+      - name: Conversations in the backup, and the backend that reads them after a restore
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          PYTHONPATH: worker
+          MODELRIG_BIN: ${{ runner.temp }}\modelrig-conversations.exe
+        run: |
+          go build -C backend -o $env:MODELRIG_BIN ./cmd/modelrig-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\worker_backup_conversations.py
+          exit $LASTEXITCODE
 
       - name: One backend, and a device store that is flushed
         working-directory: backend

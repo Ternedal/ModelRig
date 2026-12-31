@@ -131,7 +131,7 @@ Mutation check: 59 deliberate faults (rev. 1's 21, the review findings re-introd
 - **O5 — cloud turns: decided** (Anders 16/12, #2541 comment 7765294391). A turn the cloud answered (the explicit cloud route, or the opt-in fallback) is written to the rig's authority by the client afterwards: the user message and the reply, to the rig only. The cloud still gets only the current message (#2248).
 - **O6 — activation on the clients: decided** (same comment). A client uses the rig's conversations when the rig answers the conversation API; no app setting. The rig switch is the one gate; O1's per-device grant still comes before ordinary activation.
 - **O3 — migration of existing local conversations: open.** Recommendation: opt-in upload per device, never automatic, keeping the local ids.
-- **O4 — retention and backup: open.** Deleting removes the log; backups of the data directory are outside this store. To be decided with U2 (person memory, G18).
+- **O4 — retention and backup: decided (Anders, 29/12, #2541 comment 8186843524).** The conversations are in the rig's backup, and a backup that holds any is deleted after 30 days. Deleting removes the log; a restore does not bring it back on a rig that knows of the delete, nor if the backup does (`scripts/BACKUP.md`).
 
 ## 8. Slice 2: the rig records a chat turn (O2)
 

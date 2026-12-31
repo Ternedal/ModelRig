@@ -54,6 +54,8 @@ READS = (
     "model = if (viaCloud) cModel else rigModel, binding",
     "model = if (viaCloud) cModel else rigModel,",
     "rag = toolsWithRag, ragSource = if (toolsWithRag) srcFilter else null,",
+    # U4: what the model is told of where it runs follows the route it was sent on.
+    "system = if (viaCloud) dk.ternedal.modelrig.logic.KalivPersona.forCloud(sys) else sys,",
     *SENT,
 )
 ONLY = {
