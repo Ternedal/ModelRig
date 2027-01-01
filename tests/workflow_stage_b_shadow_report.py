@@ -430,7 +430,8 @@ else:
             try:
                 tool.gh_api("repos/x")
             except tool.ReportError as exc:
-                check(needle in str(exc) and len(str(exc)) <= len("gh api repos/x failed: ") + 300, f"gh {mode}: no answer is an error that says why, cut at 300 characters ({len(str(exc))})")
+                limit = len("gh api repos/x failed: ") + 300
+                check(needle in str(exc) and (len(str(exc)) == limit if mode == "fail" else len(str(exc)) < limit), f"gh {mode}: no answer is an error that says why, cut at 300 characters ({len(str(exc))})")
             else:
                 check(False, f"gh {mode}: an answer was made up")
         os.environ["FAKE_GH_MODE"] = "ok"

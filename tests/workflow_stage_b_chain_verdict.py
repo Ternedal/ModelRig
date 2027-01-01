@@ -368,7 +368,34 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
     proc = subprocess.run([*create[:-1], str(mixed), "--all-jobs", "success", "--job", "stage-b-admission=success"], capture_output=True, text=True)
     check(proc.returncode == 2 and not mixed.exists() and "cannot be combined" in proc.stdout, "CLI --all-jobs and --job cannot be combined")
 
-    # --- 7. the workflow's own shell steps, run the way the runner runs them -------------
+    # --- 7. step 3: the receipt is read as well as the exit code ---------------------------
+    receipt = chain.verify_verdict(repo, verdict, git_sha=same_inputs, environment=ENV, allowed_refs=(MAIN,), now=NOW)
+    check(chain.receipt_run(receipt, git_sha=same_inputs) == 51387960843, "receipt: an accepted verdict names the main run that minted it")
+    check(chain.receipt_run({**receipt, "source": {**receipt["source"], "run_id": 1}}, git_sha=same_inputs) == 1, "receipt: run 1 is a run")
+    for label, bad in (
+        ("not an object", [receipt]),
+        ("reuse false", {**receipt, "reuse": False}),
+        ("reuse as a string", {**receipt, "reuse": "true"}),
+        ("ok false", {**receipt, "ok": False}),
+        ("ok missing", {k: v for k, v in receipt.items() if k != "ok"}),
+        ("a refusal", {"ok": True, "reuse": False, "rule": "age", "reason": "x"}),
+        ("no source", {k: v for k, v in receipt.items() if k != "source"}),
+        ("source not an object", {**receipt, "source": "main"}),
+        ("run id zero", {**receipt, "source": {**receipt["source"], "run_id": 0}}),
+        ("run id as text", {**receipt, "source": {**receipt["source"], "run_id": "51387960843"}}),
+        ("run id true", {**receipt, "source": {**receipt["source"], "run_id": True}}),
+    ):
+        check(refuses(lambda bad=bad: chain.receipt_run(bad, git_sha=same_inputs), "receipt"), f"receipt: {label} is refused")
+    check(refuses(lambda: chain.receipt_run(receipt, git_sha=other_inputs), "another commit"), "receipt: a receipt for another commit is refused")
+    stored_receipt = Path(tmp) / "receipt.json"
+    stored_receipt.write_text(json.dumps(receipt), encoding="utf-8")
+    proc = subprocess.run([*cli, "receipt-run", "--receipt", str(stored_receipt), "--git-sha", same_inputs], capture_output=True, text=True)
+    check(proc.returncode == 0 and proc.stdout == "51387960843\n", "CLI receipt-run prints the minting run and nothing else")
+    for label, path, sha in (("another commit", stored_receipt, other_inputs), ("a missing file", Path(tmp) / "no-receipt.json", same_inputs), ("garbage", garbage, same_inputs)):
+        proc = subprocess.run([*cli, "receipt-run", "--receipt", str(path), "--git-sha", sha], capture_output=True, text=True)
+        check(proc.returncode == 2 and '"ok": false' in proc.stdout, f"CLI receipt-run exits 2 on {label}")
+
+    # --- 8. step 3: the workflow's own decision step, run the way the runner runs it -------
     # The tool takes its repository from its own location, so the real tool is laid
     # over the fixture's placeholder files. That dirties the tree, which the
     # fingerprint ignores: it reads Git objects.
@@ -385,6 +412,10 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
         return "\n".join(lines) + "\n"
 
     slices_text = code_of(ROOT / ".github" / "workflows" / "_stage_b_slices.yml")
+    decide_script = Path(tmp) / "decide.sh"
+    decide_script.write_text(step_script("Decide whether the chain verdict may stand in"), encoding="utf-8")
+    identity_script = Path(tmp) / "identity.sh"
+    identity_script.write_text(step_script("Chain fingerprint and environment"), encoding="utf-8")
 
     def run_step(script: Path, case: str, *, sha: str, environment: str = ENV, verdict_file: Path | None = None, extra: dict | None = None) -> tuple[int, dict, str]:
         runner_temp = Path(tmp) / f"runner-{case}"
@@ -399,7 +430,131 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
         run_step.stdout = proc.stdout
         return proc.returncode, outputs, summary.read_text(encoding="utf-8") if summary.is_file() else ""
 
-    # --- 8. the shadow outcome as one notice line, written and read by the tool ------------
+    code, outputs, summary = run_step(decide_script, "reuse", sha=same_inputs, verdict_file=fresh)
+    check(code == 0 and outputs == {"reuse": "true", "source_run": "7"}, f"decision step: a verified verdict for the same chain inputs gives reuse=true ({code}, {outputs})")
+    check("verdict reused from main run 7" in summary, "decision step: the job summary names the run that minted the verdict")
+    for case, kwargs in (
+        ("nothing stored", dict(sha=same_inputs)),
+        ("other chain inputs", dict(sha=other_inputs, verdict_file=fresh)),
+        ("another environment", dict(sha=same_inputs, environment="ubuntu26-py3.13.1", verdict_file=fresh)),
+        ("an unreadable verdict", dict(sha=same_inputs, verdict_file=garbage)),
+        ("an expired verdict", dict(sha=same_inputs, verdict_file=Path(tmp) / "dated-age.json")),
+        ("a verdict from the future", dict(sha=same_inputs, verdict_file=Path(tmp) / "dated-time.json")),
+    ):
+        code, outputs, summary = run_step(decide_script, case.replace(" ", "-"), **kwargs)
+        check(code == 0 and outputs == {"reuse": "false", "source_run": ""} and "runs in full" in summary,
+              f"decision step: {case} means the chain runs, and the step is not red ({code}, {outputs})")
+    forged_verdict = Path(tmp) / "forged-ref.json"
+    forged_verdict.write_text(json.dumps(forged(json.loads(fresh.read_text(encoding="utf-8")), ref="refs/pull/7/merge")), encoding="utf-8")
+    code, outputs, _ = run_step(decide_script, "pr-minted", sha=same_inputs, verdict_file=forged_verdict)
+    check(code == 0 and outputs.get("reuse") == "false", "decision step: a verdict minted anywhere but main is not reused")
+    code, outputs, _ = run_step(identity_script, "identity", sha=same_inputs)
+    check(code == 0 and outputs.get("fingerprint") == chain.compute(repo, same_inputs)["chain_fingerprint"]
+          and re.fullmatch(r"ubuntu24-py\d+\.\d+\.\d+", outputs.get("environment", "")) is not None,
+          f"identity step: the fingerprint is the tool's, the environment is image and Python patch ({code}, {outputs})")
+    code, outputs, _ = run_step(identity_script, "identity-bad", sha="0" * 40)
+    check(code != 0 and "fingerprint" not in outputs, "identity step: a commit that cannot be fingerprinted is a red step, not an empty key")
+
+    # --- 10. D10: a failed full run is recorded, and the record ends the reuse -------------
+    red = dict(GREEN, **{"stage-b-downstream-3": "failure"})
+    failure = mint(jobs=red, record_failure=True)
+    check(sorted(failure) == sorted(chain.VERDICT_KEYS) and failure["mode"] == chain.MODE_FULL and failure["jobs"]["stage-b-downstream-3"] == "failure",
+          "a failure record has the verdict's shape and names the job that did not succeed")
+    check(rule_of(repo, failure, sha=same_inputs) == "jobs" and rule_of(repo, failure, sha=minted_on) == "jobs",
+          "the verifier rejects a failure record under the jobs rule, also for the commit it was written on")
+    check(rule_of(repo, mint(jobs={name: "failure" for name in chain.REQUIRED_CHAIN_JOBS}, record_failure=True), sha=same_inputs) == "jobs",
+          "a record where every job failed is rejected the same way")
+    check(refuses(lambda: mint(record_failure=True), "is a verdict, not a failure record"), "a green run cannot be written as a failure record")
+    check(refuses(lambda: mint(jobs=red), "did not succeed"), "and a red run still cannot be written as a verdict")
+    for bad in ("", "Failure", "failed!", "x" * 41, None, 3):
+        check(refuses(lambda bad=bad: mint(jobs=dict(GREEN, **{"stage-b-admission": bad}), record_failure=True), "a job conclusion must be"),
+              f"a failure record takes no conclusion like {bad!r}")
+    for good in ("failure", "cancelled", "skipped", "timed_out", "x" * 40):
+        check(mint(jobs=dict(GREEN, **{"stage-b-admission": good}), record_failure=True)["jobs"]["stage-b-admission"] == good,
+              f"a failure record keeps the conclusion {good[:12]!r}")
+    check(refuses(lambda: mint(jobs={k: v for k, v in red.items() if k != "stage-b-admission"}, record_failure=True), "exactly the required chain jobs")
+          and refuses(lambda: mint(jobs=red, record_failure=True, ref="refs/tags/v1"), "ref must be")
+          and refuses(lambda: mint(jobs=red, record_failure=True, run_id=0), "run id"),
+          "a failure record is held to the same shape rules as a verdict")
+    recorded = Path(tmp) / "recorded-failure.json"
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "stage_b_chain.py"), "--repository-root", str(repo), "verdict-create", "--record-failure",
+                           "--git-sha", minted_on, "--ref", MAIN, "--environment", ENV, "--run-id", "9", "--run-attempt", "1",
+                           "--all-jobs", "failure", "--out", str(recorded)], capture_output=True, text=True)
+    answer = json.loads(proc.stdout) if proc.returncode == 0 else {}
+    check(proc.returncode == 0 and answer.get("record") == "failure" and recorded.is_file(), f"CLI: --record-failure writes the record and says so ({proc.returncode})")
+    written_text = recorded.read_text(encoding="utf-8")
+    check(written_text.startswith('{\n  "chain_fingerprint": "') and written_text.endswith('"\n}\n') and list(json.loads(written_text)) == sorted(json.loads(written_text)),
+          "CLI: the record is written sorted, indented by two, ending in one newline")
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "stage_b_chain.py"), "--repository-root", str(repo), "verdict-create", "--record-failure",
+                           "--git-sha", minted_on, "--ref", MAIN, "--environment", ENV, "--run-id", "9", "--run-attempt", "1",
+                           "--all-jobs", "success", "--out", str(Path(tmp) / "never.json")], capture_output=True, text=True)
+    check(proc.returncode == 2 and not (Path(tmp) / "never.json").exists(), "CLI: --record-failure refuses a green run and writes nothing")
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "stage_b_chain.py"), "--repository-root", str(repo), "verdict-create",
+                           "--git-sha", minted_on, "--ref", MAIN, "--environment", ENV, "--run-id", "9", "--run-attempt", "1",
+                           "--all-jobs", "success", "--out", str(Path(tmp) / "plain.json")], capture_output=True, text=True)
+    check(proc.returncode == 0 and "record" not in json.loads(proc.stdout), "CLI: an ordinary verdict is answered as before")
+    code, outputs, summary = run_step(decide_script, "failure-record", sha=same_inputs, verdict_file=recorded)
+    check(code == 0 and outputs == {"reuse": "false", "source_run": ""} and "runs in full" in summary,
+          f"decision step: when the newest record is a failure, the chain runs in full ({code}, {outputs})")
+
+    # The daily workflow's own record step, run the way the runner runs it.
+    daily_text = code_of(ROOT / ".github" / "workflows" / "stage-b-chain-daily.yml")
+    record_script = Path(tmp) / "record.sh"
+    record_script.write_text(step_script("Record the chain result", daily_text), encoding="utf-8")
+    head = git(repo, "rev-parse", "HEAD")
+    run_env = {"GITHUB_REF": MAIN, "GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "2"}
+
+    def stored(case: str) -> Path:
+        return Path(tmp) / f"runner-{case}" / "stage-b-chain-verdict" / "verdict.json"
+
+    def verify_cli(path: Path) -> tuple[int, dict]:
+        proc = subprocess.run([sys.executable, str(repo / "scripts" / "stage_b_chain.py"), "verdict-verify", "--verdict", str(path),
+                               "--git-sha", head, "--environment", ENV, "--allowed-ref", MAIN], capture_output=True, text=True, cwd=str(repo))
+        return proc.returncode, (json.loads(proc.stdout) if proc.stdout.strip() else {})
+
+    code, outputs, summary = run_step(record_script, "daily-green", sha=head, extra={**run_env, "RESULT": "success", "CHAIN_RAN": "success"})
+    check(code == 0 and outputs.get("kind") == "verdict" and outputs.get("fingerprint") == chain.compute(repo, head)["chain_fingerprint"],
+          f"daily record step: a green full run records a verdict under the commit's fingerprint ({code}, {outputs})")
+    written = json.loads(stored("daily-green").read_text(encoding="utf-8")) if stored("daily-green").is_file() else {}
+    check(written.get("run_id") == 4242 and written.get("run_attempt") == 2 and written.get("ref") == MAIN and written.get("environment") == ENV
+          and written.get("git_sha") == head and set(written.get("jobs", {}).values()) == {"success"},
+          "daily record step: the verdict names this run, main, the chain's runner and the commit")
+    status, receipt = verify_cli(stored("daily-green"))
+    check(status == 0 and receipt.get("reuse") is True, f"daily record step: that verdict is one the verifier accepts ({status})")
+    check("verdict recorded" in summary and "runs the chain in full" not in summary, "daily record step: the summary says a verdict was recorded")
+
+    code, outputs, summary = run_step(record_script, "daily-red", sha=head, extra={**run_env, "RESULT": "failure", "CHAIN_RAN": "failure"})
+    written = json.loads(stored("daily-red").read_text(encoding="utf-8")) if stored("daily-red").is_file() else {}
+    check(code == 0 and outputs.get("kind") == "failure" and set(written.get("jobs", {}).values()) == {"failure"} and written.get("run_id") == 4242,
+          f"daily record step: a red chain records a failure, and the step itself is not red ({code}, {outputs})")
+    status, receipt = verify_cli(stored("daily-red"))
+    check(status == 1 and receipt.get("rule") == "jobs", f"daily record step: the verifier rejects that record under the jobs rule ({status}, {receipt.get('rule')})")
+    check("failure recorded" in summary and "runs the chain in full" in summary, "daily record step: the summary says what the failure record does")
+    code, outputs, _ = run_step(record_script, "daily-red-shard", sha=head, extra={**run_env, "RESULT": "failure", "CHAIN_RAN": "success"})
+    check(code == 0 and outputs.get("kind") == "failure", "daily record step: a red shard after a green admission chain is a failure too")
+
+    for case, extra in (
+        ("green-without-chain", {"RESULT": "success", "CHAIN_RAN": "skipped"}),
+        ("green-chain-unknown", {"RESULT": "success", "CHAIN_RAN": ""}),
+        ("cancelled", {"RESULT": "cancelled", "CHAIN_RAN": "success"}),
+        ("skipped", {"RESULT": "skipped", "CHAIN_RAN": ""}),
+        ("empty", {"RESULT": "", "CHAIN_RAN": ""}),
+    ):
+        code, outputs, _ = run_step(record_script, f"daily-{case}", sha=head, extra={**run_env, **extra})
+        check(code != 0 and "kind" not in outputs and not stored(f"daily-{case}").exists(), f"daily record step: {case} records nothing and is a red step ({code})")
+    code, outputs, _ = run_step(record_script, "daily-no-environment", sha=head, environment="", extra={**run_env, "RESULT": "success", "CHAIN_RAN": "success"})
+    check(code != 0 and "kind" not in outputs, "daily record step: without the chain's runner key nothing is recorded")
+    code, outputs, _ = run_step(record_script, "daily-other-head", sha=same_inputs, extra={**run_env, "RESULT": "success", "CHAIN_RAN": "success"})
+    check(code != 0 and "kind" not in outputs, "daily record step: a checkout that is not the commit of the run records nothing")
+    leftover = Path(tmp) / "runner-daily-stale" / "stage-b-chain-verdict"
+    leftover.mkdir(parents=True)
+    (leftover / "old.json").write_text("{}", encoding="utf-8")
+    proc_env = {**os.environ, "RUNNER_TEMP": str(leftover.parent), "GITHUB_OUTPUT": str(leftover.parent / "output.txt"), "GITHUB_STEP_SUMMARY": str(leftover.parent / "summary.md"),
+                "EXPECTED_SHA": head, "ENVIRONMENT": ENV, "RESULT": "success", "CHAIN_RAN": "success", **run_env}
+    proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(record_script)], cwd=str(repo), env=proc_env, capture_output=True, text=True)
+    check(proc.returncode == 0 and sorted(p.name for p in leftover.iterdir()) == ["verdict.json"], "daily record step: the stored directory holds this run's record and nothing else")
+
+    # --- 12. the shadow outcome as one notice line, written and read by the tool -----------
     combos = [(lookup, actual, rule) for lookup in chain.SHADOW_LOOKUPS for actual in chain.ACTUAL_RESULTS
               for rule in ((("fingerprint", "jobs", "inputs-list", "age") if lookup == "not-reusable" else (None,)))]
     round_trips = 0
@@ -451,6 +606,7 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
     caller_text = code_of(ROOT / ".github" / "workflows" / "exact-head-qualification.yml")
     shadow_script = Path(tmp) / "shadow.sh"
     shadow_script.write_text(step_script("Shadow comparison", caller_text), encoding="utf-8")
+    failure_file = Path(tmp) / "recorded-failure.json"
     for case, kwargs, actual, expected, lookup in (
         ("agree", dict(sha=same_inputs, verdict_file=fresh), "success", "agree lookup=reusable rule=- actual=success", "reusable"),
         ("disagree", dict(sha=same_inputs, verdict_file=fresh), "failure", "disagree lookup=reusable rule=- actual=failure", "reusable"),
@@ -458,6 +614,7 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
         ("other-inputs", dict(sha=other_inputs, verdict_file=fresh), "success", "would-miss lookup=not-reusable rule=fingerprint actual=success", "not-reusable"),
         ("run-not-finished", dict(sha=same_inputs, verdict_file=fresh), "skipped", "not-comparable lookup=reusable rule=- actual=skipped", "reusable"),
         ("unreadable", dict(sha=same_inputs, verdict_file=garbage), "failure", "would-miss lookup=unreadable rule=- actual=failure", "unreadable"),
+        ("failure-record", dict(sha=same_inputs, verdict_file=failure_file), "success", "would-miss lookup=not-reusable rule=jobs actual=success", "not-reusable"),
     ):
         code, outputs, summary = run_step(shadow_script, f"shadow-{case}", extra={"ACTUAL": actual}, **kwargs)
         notices = [line for line in run_step.stdout.splitlines() if line.startswith("::notice")]
@@ -465,6 +622,25 @@ with tempfile.TemporaryDirectory(prefix="stage-b-chain-verdict-") as tmp:
               f"shadow step, {case}: one notice states the outcome, and the step is not red ({code}, {notices})")
         check(("::warning title=Stage B chain shadow::" in run_step.stdout) == (case == "disagree"), f"shadow step, {case}: the warning is for a disagreement only")
         check(chain.parse_shadow_notice(notices[0].split("::", 2)[2]) is not None if notices else False, f"shadow step, {case}: the notice is a line the tool reads back")
+    # D10 in the qualification workflow: the step that records a failed full run on main.
+    failure_step = Path(tmp) / "record-failure.sh"
+    failure_step.write_text(step_script("Record a failed chain run on main", caller_text), encoding="utf-8")
+    code, outputs, _ = run_step(failure_step, "main-red", sha=head, extra={"GITHUB_REF": MAIN, "GITHUB_RUN_ID": "5151", "GITHUB_RUN_ATTEMPT": "1"}, verdict_file=fresh)
+    left = Path(tmp) / "runner-main-red" / "stage-b-chain-verdict"
+    record = json.loads((left / "verdict.json").read_text(encoding="utf-8")) if (left / "verdict.json").is_file() else {}
+    check(code == 0 and sorted(p.name for p in left.iterdir()) == ["verdict.json"] and set(record.get("jobs", {}).values()) == {"failure"}
+          and record.get("run_id") == 5151 and record.get("ref") == MAIN and record.get("git_sha") == head,
+          f"record-failure step: the stored directory holds this run's failure record and not the verdict that was looked up ({code})")
+    status, receipt = verify_cli(left / "verdict.json")
+    check(status == 1 and receipt.get("rule") == "jobs", "record-failure step: the verifier rejects what it wrote")
+    code, outputs, _ = run_step(failure_step, "main-red-other-head", sha=same_inputs, extra={"GITHUB_REF": MAIN, "GITHUB_RUN_ID": "5151", "GITHUB_RUN_ATTEMPT": "1"})
+    check(code == 0 and json.loads((Path(tmp) / "runner-main-red-other-head" / "stage-b-chain-verdict" / "verdict.json").read_text(encoding="utf-8"))["git_sha"] == same_inputs,
+          "record-failure step: the record is for the commit the run qualified")
+    code, outputs, _ = run_step(failure_step, "main-red-no-environment", sha=head, environment="", extra={"GITHUB_REF": MAIN, "GITHUB_RUN_ID": "5151", "GITHUB_RUN_ATTEMPT": "1"})
+    check(code != 0 and not (Path(tmp) / "runner-main-red-no-environment" / "stage-b-chain-verdict" / "verdict.json").exists(), "record-failure step: without the runner key nothing is written")
+    code, outputs, _ = run_step(failure_step, "pr-ref", sha=head, extra={"GITHUB_REF": "refs/tags/v1", "GITHUB_RUN_ID": "5151", "GITHUB_RUN_ATTEMPT": "1"})
+    check(code != 0 and not (Path(tmp) / "runner-pr-ref" / "stage-b-chain-verdict" / "verdict.json").exists(), "record-failure step: a ref the tool does not know writes nothing")
+
     report_file = Path(tmp) / "runner-shadow-agree" / "stage-b-chain-shadow.json"
     proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "stage_b_chain.py"), "shadow-notice", "--report", str(report_file)], capture_output=True, text=True)
     check(proc.returncode == 0 and proc.stdout == "::notice title=stage-b-chain-shadow::agree lookup=reusable rule=- actual=success\n", "CLI: shadow-notice prints the workflow command and nothing else")
@@ -505,7 +681,7 @@ check(not re.search(r"^\s*needs:.*stage-b-chain-shadow", caller, flags=re.MULTIL
 check("    needs: [exact-head-core, release-class, stage-b-slices, stage-b-verdict]\n" in shadow_job, "the shadow job waits for the chain and for every other job of a push run")
 check("needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result == 'failure'" in shadow_job, "the shadow job only runs next to a chain that finished")
 steps = re.split(r"\n      - ", shadow_job.split("\n    steps:\n", 1)[1])
-check(len(steps) == 7 and all("\n        continue-on-error: true\n" in "\n" + step for step in steps), "every one of the seven shadow steps carries continue-on-error")
+check(len(steps) == 8 and all("\n        continue-on-error: true\n" in "\n" + step for step in steps), "every one of the eight shadow steps carries continue-on-error")
 check("exit 1" not in shadow_job, "the shadow job has no explicit failure")
 
 # Review 6542977432, P2.3: nothing in this job may make the run red, a hang included.
@@ -596,14 +772,17 @@ check(evaluate("a == 'x' && (b != 'y' || !cancelled())", {"a": "x", "b": "y"}) a
       "the evaluator reads comparisons, && before ||, parentheses and cancelled()")
 check(shadow_job.count("--allowed-ref refs/heads/main ") == 1 and shadow_job.count("--allowed-ref") == 1, "only main may have minted a verdict the shadow job accepts")
 check('--actual "$ACTUAL" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?\n' in shadow_job and "          status=0\n" in shadow_job, "exit 3 does not end the comparison step before it has reported (the runner's bash has -e)")
-check('--actual "$ACTUAL"' in shadow_job and "      ACTUAL: ${{ needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'failure' && 'skipped' || needs.stage-b-slices.result }}\n" in shadow_job, "the comparison is against the chain's result; a red admission prefix is not held against a chain verdict")
+check('--actual "$ACTUAL"' in shadow_job and "      ACTUAL: ${{ (needs.stage-b-slices.outputs.chain_reused == 'true' || (needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'failure')) && 'skipped' || needs.stage-b-slices.result }}\n" in shadow_job, "the comparison is against the chain's result; a red admission prefix and a reused verdict are not held against a chain verdict")
 check("    outputs:\n      admission_prefix:\n" in workflow and "        value: ${{ jobs.stage-b-admission.outputs.prefix }}\n" in workflow and "    outputs:\n      prefix: ${{ steps.admission_prefix.outcome }}\n" in workflow, "the called workflow reports the outcome of the admission prefix step")
 prefix_step = workflow.split("      - name: Run Stage-B admission prefix\n", 1)[1].split("\n\n", 1)[0]
 chain_step = workflow.split("      - name: Run Stage-B admission chain and publish canonical cache root\n", 1)[1].split("\n\n", 1)[0]
 check("        id: admission_prefix\n" in prefix_step and "          MODELRIG_STAGE_B_PART: prefix\n" in prefix_step and "          MODELRIG_STAGE_B_SLICE: admission\n" in prefix_step and "CACHE_ROOT" not in prefix_step, "the prefix step runs the prefix part of the admission slice and publishes nothing")
 check("          MODELRIG_STAGE_B_PART: chain\n" in chain_step and "          MODELRIG_STAGE_B_SLICE: admission\n" in chain_step and "MODELRIG_STAGE_B_CACHE_ROOT: ${{ runner.temp }}/modelrig-stage-b-cache\n" in chain_step, "the chain step runs the chain part and publishes the cache root")
 check(workflow.index("Run Stage-B admission prefix") < workflow.index("Run Stage-B admission chain"), "the prefix runs before the chain")
-check(workflow.count("MODELRIG_STAGE_B_PART:") == 2 and all("        if: steps.stage_b_shared_cache.outputs.cache-hit != 'true'\n" in step for step in (prefix_step, chain_step)), "both parts run under the same condition as the undivided slice did, and no shard sets a part")
+NOT_CACHED = "steps.stage_b_shared_cache.outputs.cache-hit != 'true'"
+NOT_REUSED = "steps.chain_decision.outputs.reuse != 'true'"
+check(workflow.count("MODELRIG_STAGE_B_PART:") == 2 and f"        if: {NOT_CACHED}\n" in prefix_step and f"        if: {NOT_CACHED} && {NOT_REUSED}\n" in chain_step,
+      "the prefix runs as the undivided slice did; the chain also stands back for a verified verdict; no shard sets a part")
 mint_block = [step for step in steps if step.startswith("name: Mint a chain verdict\n")][0]
 mint_if = " ".join(line.strip() for line in mint_block.split("        if: >-\n", 1)[1].split("        continue-on-error: true\n", 1)[0].split("\n") if line.strip())
 other_jobs = [name for name in re.findall(r"^  ([a-z0-9-]+):$", caller.split("\njobs:\n", 1)[1], flags=re.MULTILINE) if name != "stage-b-chain-shadow"]
@@ -649,24 +828,27 @@ for event in ("push", "pull_request", "workflow_dispatch", "merge_group", "sched
                 for klass in RESULTS:
                     for slices in RESULTS:
                         for verdict in RESULTS:
-                            got = evaluate(mint_if, {"github.event_name": event, "github.ref": ref, "steps.shadow.outputs.lookup": lookup, "needs.exact-head-core.result": core,
-                                                     "needs.release-class.result": klass, "needs.stage-b-slices.result": slices, "needs.stage-b-verdict.result": verdict})
-                            want = (event == "push" and ref == "refs/heads/main" and lookup not in ("", "reusable") and (core, slices, verdict) == ("success",) * 3
-                                    and klass in ("success", "skipped"))
-                            if got != want:
-                                wrong.append((event, ref, lookup, core, klass, slices, verdict))
-check(not wrong, f"a verdict is minted only by a push to main whose every job that ran is green and none is red, and only when none can be reused: {wrong[:3]}")
+                            for chain_ran in ("success", "failure", "skipped", ""):
+                                got = evaluate(mint_if, {"github.event_name": event, "github.ref": ref, "steps.shadow.outputs.lookup": lookup, "needs.exact-head-core.result": core,
+                                                         "needs.release-class.result": klass, "needs.stage-b-slices.result": slices, "needs.stage-b-verdict.result": verdict,
+                                                         "needs.stage-b-slices.outputs.chain_ran": chain_ran})
+                                want = (event == "push" and ref == "refs/heads/main" and lookup not in ("", "reusable") and (core, slices, verdict) == ("success",) * 3
+                                        and klass in ("success", "skipped") and chain_ran == "success")
+                                if got != want:
+                                    wrong.append((event, ref, lookup, core, klass, slices, verdict, chain_ran))
+check(not wrong, f"a verdict is minted only by a push to main whose every job that ran is green and none is red, where the chain itself ran, and only when none can be reused: {wrong[:3]}")
 check(all(f"needs.{name}.result == 'success'" in mint_if and f"needs.{name}.result == 'skipped'" not in mint_if for name in push_jobs),
       "each job a push runs is asked for success by name, and for nothing less, so a new job cannot be left out unnoticed")
 check(all(f"(needs.{name}.result == 'success' || needs.{name}.result == 'skipped')" in mint_if for name in shadow_needs if name not in push_jobs),
       "a needed job that a push does not run may be skipped, and may not be red")
-green_push = {"github.event_name": "push", "github.ref": "refs/heads/main", "steps.shadow.outputs.lookup": "none",
+green_push = {"github.event_name": "push", "github.ref": "refs/heads/main", "steps.shadow.outputs.lookup": "none", "needs.stage-b-slices.outputs.chain_ran": "success",
               **{f"needs.{name}.result": ("success" if name in push_jobs else "skipped") for name in shadow_needs}}
 check(evaluate(mint_if, green_push) is True,
       f"the results a green push to main really has, worked out from the jobs' own conditions, mint a verdict: {green_push}")
 # What GitHub reported for run 52592624922 on fa7354d85c0fabfe2c100ceff5a42dc5dbf7ff7d, the push that should have minted the first verdict.
 seen_on_main = {"github.event_name": "push", "github.ref": "refs/heads/main", "steps.shadow.outputs.lookup": "none", "needs.exact-head-core.result": "success",
-                "needs.release-class.result": "skipped", "needs.stage-b-slices.result": "success", "needs.stage-b-verdict.result": "success"}
+                "needs.release-class.result": "skipped", "needs.stage-b-slices.result": "success", "needs.stage-b-verdict.result": "success",
+                "needs.stage-b-slices.outputs.chain_ran": "success"}
 as_landed = ("github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.exact-head-core.result == 'success' && needs.release-class.result == 'success' && "
              "needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' && steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'")
 check(evaluate(mint_if, seen_on_main) is True and evaluate(as_landed, seen_on_main) is False,
@@ -674,15 +856,36 @@ check(evaluate(mint_if, seen_on_main) is True and evaluate(as_landed, seen_on_ma
 for name, result in (("exact-head-core", "failure"), ("stage-b-slices", "failure"), ("stage-b-verdict", "failure"), ("release-class", "failure"), ("release-class", "cancelled"),
                      ("exact-head-core", "skipped"), ("stage-b-slices", "skipped"), ("stage-b-verdict", "skipped"), ("stage-b-verdict", "cancelled")):
     check(evaluate(mint_if, {**seen_on_main, f"needs.{name}.result": result}) is False, f"that push with {name} {result} does not mint")
+check(evaluate(mint_if, {**seen_on_main, "needs.stage-b-slices.outputs.chain_ran": "skipped"}) is False, "that push with a chain that did not itself run (a reused verdict) does not mint")
 shadow_if = " ".join(line.strip() for line in shadow_head.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0].split("\n") if line.strip())
 check(all(evaluate(shadow_if, {"needs.stage-b-slices.result": result}) == (result in ("success", "failure")) for result in RESULTS)
       and not any(evaluate(shadow_if, {"needs.stage-b-slices.result": result}, cancelled=True) for result in RESULTS),
       "the shadow job runs next to a chain that ended green or red, whatever the other jobs ended as, and not in a cancelled run")
 check("          github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n          needs.exact-head-core.result == 'success' &&\n"
       "          (needs.release-class.result == 'success' || needs.release-class.result == 'skipped') &&\n"
-      "          needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&\n          steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'\n" in shadow_job, "a verdict is minted only on a green push to main with no reusable verdict stored")
+      "          needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&\n          needs.stage-b-slices.outputs.chain_ran == 'success' &&\n"
+      "          steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'\n" in shadow_job, "a verdict is minted only on a green push to main where the chain itself ran, with no reusable verdict stored")
+failure_block = [step for step in steps if step.startswith("name: Record a failed chain run on main\n")][0]
+failure_if = " ".join(line.strip() for line in failure_block.split("        if: >-\n", 1)[1].split("        continue-on-error: true\n", 1)[0].split("\n") if line.strip())
+wrong = [(ref, slices, prefix, hit, lookup) for ref in ("refs/heads/main", "refs/heads/other", "refs/pull/7/merge") for slices in RESULTS for prefix in ("success", "failure", "skipped", "")
+         for hit in ("", "true", "false") for lookup in ("", "reusable", "none", "rejected")
+         if evaluate(failure_if, {"github.ref": ref, "needs.stage-b-slices.result": slices, "needs.stage-b-slices.outputs.admission_prefix": prefix,
+                                  "needs.stage-b-slices.outputs.admission_cache_hit": hit, "steps.shadow.outputs.lookup": lookup})
+         != (ref == "refs/heads/main" and slices == "failure" and (prefix == "success" or hit == "true") and lookup == "reusable")]
+check(not wrong, f"a failure is recorded only on main, for a red run behind a green prefix or behind a prefix taken from this head's cache, while a verdict could still be reused: {wrong[:3]}")
+check(not evaluate(failure_if, {"github.ref": "refs/heads/main", "needs.stage-b-slices.result": "failure", "needs.stage-b-slices.outputs.admission_prefix": "failure",
+                                "needs.stage-b-slices.outputs.admission_cache_hit": "", "steps.shadow.outputs.lookup": "reusable"})
+      and evaluate(failure_if, {"github.ref": "refs/heads/main", "needs.stage-b-slices.result": "failure", "needs.stage-b-slices.outputs.admission_prefix": "skipped",
+                                "needs.stage-b-slices.outputs.admission_cache_hit": "true", "steps.shadow.outputs.lookup": "reusable"}),
+      "a red prefix (product code) records nothing; a run started again on main, whose prefix came from the cache and whose shards went red, does")
+check("    outputs:\n      admission_prefix:\n" in workflow and "      admission_cache_hit:\n" in workflow and "        value: ${{ jobs.stage-b-admission.outputs.cache_hit }}\n" in workflow
+      and "      cache_hit: ${{ steps.stage_b_shared_cache.outputs.cache-hit }}\n" in workflow and workflow.count("        id: stage_b_shared_cache\n") == 1,
+      "the called workflow reports whether the admission job took this head's cache from an earlier run")
+check("      CHAIN_ENVIRONMENT: ${{ needs.stage-b-slices.outputs.chain_environment }}\n" in shadow_job and 'environment="${CHAIN_ENVIRONMENT:-${ImageOS:-unknown}-py$(python3 -c \'import platform; print(platform.python_version())\')}"\n' in shadow_job,
+      "a minted verdict carries the environment of the runner the chain ran on")
 check('--ref "$GITHUB_REF"' in shadow_job and '--all-jobs "$ACTUAL"' in shadow_job and '--run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"' in shadow_job, "the minted verdict names the ref, the run and the chain result as GitHub reports them")
-check("        if: steps.mint.outcome == 'success'\n" in shadow_job, "a verdict is stored only when minting succeeded")
+check("        if: steps.mint.outcome == 'success' || steps.record_failure.outcome == 'success'\n" in shadow_job and shadow_job.count("steps.mint.outcome") == 1,
+      "a record is stored only when minting or recording a failure succeeded")
 prefix = "modelrig-stage-b-chain-verdict-v1-${{ steps.chain.outputs.environment }}-${{ steps.chain.outputs.fingerprint }}-"
 check(shadow_job.count(prefix) == 3, "lookup, restore-keys and store share one key prefix: environment and fingerprint")
 check(f"          key: {prefix}lookup\n" in shadow_job and f"          restore-keys: |\n            {prefix}\n" in shadow_job, "the lookup matches by prefix, so a newer verdict replaces an expired one")
@@ -699,7 +902,58 @@ check(thin_dir in chain_step and thin_dir in shard_step and "working-directory" 
 check(workflow.index(materialize_line) < workflow.index("Run Stage-B admission chain") and workflow.rindex(materialize_line) < workflow.index("Run bounded Stage-B shard"), "the inputs are materialized before the chain starts")
 check(workflow.count("          EXPECTED_SHA: ${{ inputs.head_sha }}\n") >= 4, "the materialized commit is the qualified head")
 
-# --- 9. the shadow job states its outcome where it can be counted ---------------------
+# --- 9. step 3: only a verified verdict skips the chain, and only where the caller allows it ---
+REUSE_ALLOWED = "inputs.allow_chain_reuse && steps.chain_identity.outputs.fingerprint != ''"
+check("      allow_chain_reuse:\n        required: false\n        type: boolean\n        default: false\n" in workflow, "reuse is an input of the called workflow and is off unless the caller turns it on")
+identity_step = workflow.split("      - name: Chain fingerprint and environment\n", 1)[1].split("\n\n", 1)[0]
+lookup_step = workflow.split("      - name: Look up a chain verdict minted on main\n", 1)[1].split("      - name: Decide whether the chain verdict may stand in\n", 1)[0]
+decision_step = workflow.split("      - name: Decide whether the chain verdict may stand in\n", 1)[1].split("      - name: Materialize the chain inputs\n", 1)[0]
+check("        id: chain_identity\n" in identity_step and f"        if: {NOT_CACHED}\n" in identity_step and "set -euo pipefail" in identity_step,
+      "the fingerprint and environment are computed in the admission job itself, and a failure there is a red step")
+check(f"        if: {REUSE_ALLOWED}\n" in lookup_step and f"        if: {REUSE_ALLOWED}\n" in decision_step and "        id: chain_decision\n" in decision_step,
+      "the lookup and the decision run only where the caller allowed reuse and a fingerprint exists")
+slices_prefix = "modelrig-stage-b-chain-verdict-v1-${{ steps.chain_identity.outputs.environment }}-${{ steps.chain_identity.outputs.fingerprint }}-"
+check(f"          key: {slices_prefix}lookup\n" in lookup_step and f"          restore-keys: |\n            {slices_prefix}\n" in lookup_step
+      and "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" in lookup_step and workflow.count("actions/cache/save@") == 0,
+      "the lookup reads by environment and fingerprint and can never hit an exact key; the called workflow stores no verdict")
+check(slices_prefix.replace("steps.chain_identity.", "steps.chain.") == prefix, "the lookup key is the key the shadow job stores under")
+check(workflow.count("--allowed-ref refs/heads/main ") == 1 and workflow.count("--allowed-ref") == 1 and '--git-sha "$EXPECTED_SHA" --environment "$ENVIRONMENT"' in decision_step,
+      "the decision accepts only a verdict minted on main, for this commit and this environment")
+check('> "$RUNNER_TEMP/stage-b-chain-decision.json" || status=$?\n' in decision_step and "          status=0\n" in decision_step and "set -uo pipefail" in decision_step,
+      "a refusal does not end the decision step: it is an answer, not an error")
+check(decision_step.count("reuse=true") == 1 and workflow.count("reuse=true") == 1
+      and '          if [ "$status" = "0" ]; then\n            source_run="$(python3 scripts/stage_b_chain.py receipt-run --receipt "$RUNNER_TEMP/stage-b-chain-decision.json" --git-sha "$EXPECTED_SHA")" && reuse=true || reuse=false\n          fi\n' in decision_step
+      and "          reuse=false\n" in decision_step,
+      "reuse becomes true in one place only: the verifier exited 0 and its receipt names this commit and a minting run")
+check('          echo "reuse=$reuse" >> "$GITHUB_OUTPUT"\n' in decision_step and "      chain_reused: ${{ steps.chain_decision.outputs.reuse }}\n" in workflow
+      and "        value: ${{ jobs.stage-b-admission.outputs.chain_reused }}\n" in workflow, "the decision is the job's and the called workflow's output")
+check("      chain_ran: ${{ steps.admission_chain.outcome }}\n" in workflow and "        id: admission_chain\n" in chain_step
+      and "      chain_environment: ${{ steps.chain_identity.outputs.environment }}\n" in workflow, "the caller is told whether the chain itself ran here, and on which runner")
+guarded = {name: workflow.split(f"      - name: {name}\n", 1)[1].split("\n", 2)[:2] for name in (
+    "Materialize the chain inputs", "Seal exact-head Stage-B shared cache", "Verify exact-head Stage-B shared cache", "Upload exact-head Stage-B cache")}
+check(f"        if: {NOT_CACHED} && {NOT_REUSED}" in guarded["Materialize the chain inputs"] and f"        if: {NOT_CACHED} && {NOT_REUSED}" in guarded["Seal exact-head Stage-B shared cache"]
+      and f"        if: {NOT_REUSED}" in guarded["Verify exact-head Stage-B shared cache"] and f"        if: {NOT_REUSED}" in guarded["Upload exact-head Stage-B cache"],
+      "with a verdict standing in, nothing is materialized, sealed, verified or uploaded")
+check(workflow.count(NOT_REUSED) == 5 and workflow.index("Run Stage-B admission prefix") < workflow.index("Chain fingerprint and environment") < workflow.index("Decide whether the chain verdict may stand in") < workflow.index("Materialize the chain inputs"),
+      "the prefix runs first on every head; the decision comes before anything the chain needs")
+shard_head = workflow.split("\n  stage-b-shard:\n", 1)[1].split("    name: stage-b-${{ matrix.name }}\n", 1)[0]
+check([line for line in shard_head.split("\n") if line.strip()] == ["    needs: stage-b-admission", "    if: needs.stage-b-admission.outputs.chain_reused != 'true'"],
+      "the shards are skipped only when the admission job reports a verified verdict; a failed admission still stops them")
+check("continue-on-error" not in workflow, "nothing in the called workflow may fail quietly, the reuse steps included")
+slices_call = caller.split("\n  stage-b-slices:\n", 1)[1].split("\n  stage-b-verdict:\n", 1)[0]
+check("      allow_chain_reuse: ${{ vars.KALIV_STAGE_B_REUSE == '1' && github.event_name != 'workflow_dispatch' }}\n" in slices_call and caller.count("allow_chain_reuse") == 1,
+      "the exact-head qualification allows reuse only when the owner's switch is 1, and never on a dispatched run")
+for other in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+    text = code_of(other)
+    if other.name not in {"_stage_b_slices.yml", "exact-head-qualification.yml"}:
+        # The daily run reads the switch to decide whether its schedule runs the
+        # chain at all (section 11 pins where). It passes no reuse on.
+        reads_switch = other.name == "stage-b-chain-daily.yml"
+        check("allow_chain_reuse" not in text and (reads_switch or "KALIV_STAGE_B_REUSE" not in text), f"{other.name} never allows reuse")
+check("          CHAIN_REUSED: ${{ needs.stage-b-slices.outputs.chain_reused }}\n          CHAIN_VERDICT_RUN: ${{ needs.stage-b-slices.outputs.chain_verdict_run }}\n" in verdict_job,
+      "the required check is told when a verdict stood in, and which run minted it")
+
+# --- 13. the shadow job states its outcome where it can be counted --------------------
 shadow_step = shadow_job.split("      - name: Shadow comparison\n", 1)[1].split("      - name: Mint a chain verdict\n", 1)[0]
 notice_call = '          python3 scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true\n'
 check(shadow_step.count("shadow-notice") == 1 and notice_call in shadow_step and caller.count("shadow-notice") == 1
@@ -707,6 +961,76 @@ check(shadow_step.count("shadow-notice") == 1 and notice_call in shadow_step and
       "the shadow step writes one notice, after its output and before the warning, and a notice that cannot be written does not end the step")
 check(chain.SHADOW_NOTICE_TITLE == "stage-b-chain-shadow" and chain.SHADOW_OUTCOMES == ("agree", "disagree", "would-miss", "not-comparable")
       and chain.SHADOW_LOOKUPS == ("reusable", "not-reusable", "none", "unreadable"), "the notice's title and words are pinned")
+reuse_titles = re.findall(r"::notice title=([a-z-]+)::", code_of(ROOT / "scripts" / "stage_b_verdict.sh"))
+check(reuse_titles == ["stage-b-chain-verdict-reused"] and chain.SHADOW_NOTICE_TITLE not in reuse_titles,
+      "the shadow notice and the reuse notice have titles of their own")
+
+# --- 14. D10 in the qualification workflow: a red full run on main ends the reuse ------
+record_failure_step = shadow_job.split("      - name: Record a failed chain run on main\n", 1)[1].split("      - name: Store the chain verdict\n", 1)[0]
+check("        id: record_failure\n        if: >-\n          github.ref == 'refs/heads/main' &&\n          needs.stage-b-slices.result == 'failure' &&\n"
+      "          (needs.stage-b-slices.outputs.admission_prefix == 'success' || needs.stage-b-slices.outputs.admission_cache_hit == 'true') &&\n          steps.shadow.outputs.lookup == 'reusable'\n        continue-on-error: true\n" in record_failure_step,
+      "a failure is recorded only on main, only when the run was red behind a prefix that passed here or earlier on this head, and only next to a verdict that is still reusable")
+check(record_failure_step.count("verdict-create --record-failure ") == 1 and "--all-jobs failure --out" in record_failure_step and '--ref "$GITHUB_REF"' in record_failure_step
+      and '          rm -rf "$RUNNER_TEMP/stage-b-chain-verdict"\n' in record_failure_step and "          set -euo pipefail\n" in record_failure_step,
+      "it writes a failure record for this run, in a directory emptied of the verdict that was looked up")
+store_verdict_step = shadow_job.split("      - name: Store the chain verdict\n", 1)[1]
+check("        if: steps.mint.outcome == 'success' || steps.record_failure.outcome == 'success'\n" in store_verdict_step and shadow_job.count("actions/cache/save@") == 1,
+      "one store step saves whichever record was written, under the key that ends in this run")
+check(shadow_job.count("--record-failure") == 1 and caller.count("--record-failure") == 1 and "steps.record_failure" not in verdict_job,
+      "the failure record is written in the shadow job only, and the required check does not depend on it")
+mint_step = shadow_job.split("      - name: Mint a chain verdict\n", 1)[1].split("      - name: Record a failed chain run on main\n", 1)[0]
+check("needs.stage-b-slices.result == 'success'" in mint_step and "--record-failure" not in mint_step and "steps.shadow.outputs.lookup != 'reusable'" in mint_step,
+      "minting and recording a failure exclude each other: one needs a green run, the other a red one")
+
+# --- 11. D8: the daily full run on main -----------------------------------------------
+daily = code_of(ROOT / ".github" / "workflows" / "stage-b-chain-daily.yml")
+check("\non:\n  schedule:\n    - cron: \"17 3 * * *\"\n  workflow_dispatch:\n\n" in daily and daily.count("cron:") == 1
+      and not re.search(r"^  (push|pull_request|pull_request_target|merge_group|workflow_run):", daily, flags=re.MULTILINE),
+      "the daily run starts once a day and by hand, and on nothing a pull request can trigger")
+check("\npermissions:\n  contents: read\n\njobs:\n" in daily and daily.count("permissions:") == 1, "it reads the repository and holds no other permission")
+check("\nconcurrency:\n  group: stage-b-chain-daily-${{ github.ref }}\n  cancel-in-progress: false\n" in daily, "two daily runs on one ref do not cancel each other")
+daily_jobs = re.findall(r"^  ([a-z0-9-]+):\n", daily.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
+check(daily_jobs == ["stage-b-slices", "record-chain-result"], f"it has the chain and the record job, nothing else: {daily_jobs}")
+daily_call = daily.split("\n  stage-b-slices:\n", 1)[1].split("\n  record-chain-result:\n", 1)[0]
+check(daily_call.strip("\n") == "    if: github.event_name == 'workflow_dispatch' || vars.KALIV_STAGE_B_REUSE == '1'\n"
+                                 "    uses: ./.github/workflows/_stage_b_slices.yml\n    with:\n      head_sha: ${{ github.sha }}\n      fresh_admission: true",
+      "the chain runs on the commit of the run, from scratch and with no reuse; on the schedule only while the reuse is switched on, by hand always")
+check("allow_chain_reuse" not in daily and daily.count("KALIV_STAGE_B_REUSE") == 1,
+      "the daily run cannot reuse a verdict; the switch only decides whether the schedule runs the chain")
+check("      fresh_admission:\n        required: false\n        type: boolean\n        default: false\n" in workflow, "a fresh admission is off unless the caller asks for it")
+restore_step = workflow.split("      - name: Restore exact-head Stage-B shared cache\n", 1)[1].split("\n\n", 1)[0]
+check(restore_step.startswith("        id: stage_b_shared_cache\n        if: ${{ !inputs.fresh_admission }}\n        uses: actions/cache@") and workflow.count("fresh_admission") == 2,
+      "with a fresh admission the per-SHA cache is neither read nor written, and nothing else changes")
+for other in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+    if other.name not in {"_stage_b_slices.yml", "stage-b-chain-daily.yml"}:
+        check("fresh_admission" not in code_of(other), f"{other.name} keeps the per-SHA admission cache")
+record_job = daily.split("\n  record-chain-result:\n", 1)[1]
+check("    needs: [stage-b-slices]\n    if: >-\n      !cancelled() && github.ref == 'refs/heads/main' &&\n      needs.stage-b-slices.outputs.admission_prefix == 'success' &&\n"
+      "      (needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result == 'failure')\n" in record_job,
+      "only main records, only after a green prefix, and only a run that ended green or red")
+check("      EXPECTED_SHA: ${{ github.sha }}\n      RESULT: ${{ needs.stage-b-slices.result }}\n      CHAIN_RAN: ${{ needs.stage-b-slices.outputs.chain_ran }}\n"
+      "      ENVIRONMENT: ${{ needs.stage-b-slices.outputs.chain_environment }}\n" in record_job,
+      "the record is written from the called workflow's own result and the chain's runner key")
+check("continue-on-error" not in daily and "          set -euo pipefail\n" in record_job, "a record that cannot be written is a red job")
+check(record_job.count("verdict-create") == 2 and record_job.count("--record-failure") == 1 and record_job.count('--ref "$GITHUB_REF"') == 2
+      and record_job.count('--run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"') == 2
+      and '          if [ "$RESULT" = "success" ] && [ "$CHAIN_RAN" = "success" ]; then\n' in record_job
+      and '          elif [ "$RESULT" = "failure" ]; then\n' in record_job
+      and "--all-jobs success --out" in record_job and "--record-failure" in record_job.split('elif [ "$RESULT" = "failure" ]; then', 1)[1].split("else", 1)[0]
+      and "--all-jobs failure --out" in record_job,
+      "a verdict is written only for a green run whose chain ran here, a failure only for a red run")
+daily_prefix = "modelrig-stage-b-chain-verdict-v1-${{ needs.stage-b-slices.outputs.chain_environment }}-${{ steps.record.outputs.fingerprint }}-"
+store_step = record_job.split("      - name: Store the record\n", 1)[1]
+check(f"          key: {daily_prefix}${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}\n" in store_step
+      and "        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" in store_step and "if:" not in store_step,
+      "the record is stored under the lookup's prefix, ending in this run")
+check(re.sub(r"\$\{\{ [a-z_.-]+ \}\}", "<>", daily_prefix) == re.sub(r"\$\{\{ [a-z_.-]+ \}\}", "<>", slices_prefix) == re.sub(r"\$\{\{ [a-z_.-]+ \}\}", "<>", prefix),
+      "the daily run, the shadow job and the lookup share one key layout")
+verdict_dir = "          path: ${{ runner.temp }}/stage-b-chain-verdict\n"
+check(verdict_dir in store_step and verdict_dir in lookup_step and caller.count(verdict_dir) == 2,
+      "every lookup and every store names the same directory, so the cache version is the same")
+check(daily.count("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1") == 1 and daily.count("actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0") == 1
+      and "        with:\n          ref: ${{ github.sha }}\n" in record_job, "the record job checks out the commit of the run with the pinned actions")
 
 print(f"{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

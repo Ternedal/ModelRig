@@ -202,6 +202,10 @@ jobs:
     uses: ./.github/workflows/_stage_b_slices.yml
     with:
       head_sha: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      # ADR-SYS-005 step 3. Off until the owner sets the repository variable
+      # KALIV_STAGE_B_REUSE to 1. A dispatched run never reuses: that is how a
+      # release candidate gets its full run on the exact pin (D7).
+      allow_chain_reuse: ${{ vars.KALIV_STAGE_B_REUSE == '1' && github.event_name != 'workflow_dispatch' }}
 
 
   # ADR-SYS-003 D3 (Codex P1 on #2427): the merge queue must WAIT for Stage B.
@@ -234,6 +238,8 @@ jobs:
           DOCS_ONLY: ${{ needs.release-class.outputs.docs_only }}
           EVENT: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft }}
+          CHAIN_REUSED: ${{ needs.stage-b-slices.outputs.chain_reused }}
+          CHAIN_VERDICT_RUN: ${{ needs.stage-b-slices.outputs.chain_verdict_run }}
         run: bash scripts/stage_b_verdict.sh
 
   # ADR-SYS-005 step 2 (shadow period). Next to a Stage B chain that ran in
@@ -271,8 +277,11 @@ jobs:
     env:
       EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       # A red admission prefix (product code) says nothing about the chain, so
-      # that run is not held against a chain verdict.
-      ACTUAL: ${{ needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'failure' && 'skipped' || needs.stage-b-slices.result }}
+      # that run is not held against a chain verdict. Neither is a run where a
+      # verdict stood in for the chain: there is no chain result to compare.
+      ACTUAL: ${{ (needs.stage-b-slices.outputs.chain_reused == 'true' || (needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'failure')) && 'skipped' || needs.stage-b-slices.result }}
+      # The key of the runner the chain ran on, when this run ran it (D3).
+      CHAIN_ENVIRONMENT: ${{ needs.stage-b-slices.outputs.chain_environment }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
@@ -294,7 +303,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           python3 scripts/stage_b_chain.py fingerprint "$EXPECTED_SHA" > "$RUNNER_TEMP/stage-b-chain-fingerprint.json"
           fingerprint="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["chain_fingerprint"])' "$RUNNER_TEMP/stage-b-chain-fingerprint.json")"
-          environment="${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
+          environment="${CHAIN_ENVIRONMENT:-${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')}"
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
           echo "environment=$environment" >> "$GITHUB_OUTPUT"
       - name: Look up a chain verdict minted on main
@@ -343,6 +352,7 @@ jobs:
           needs.exact-head-core.result == 'success' &&
           (needs.release-class.result == 'success' || needs.release-class.result == 'skipped') &&
           needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&
+          needs.stage-b-slices.outputs.chain_ran == 'success' &&
           steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'
         continue-on-error: true
         timeout-minutes: 2
@@ -353,8 +363,31 @@ jobs:
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/stage-b-chain-verdict"
           python3 scripts/stage_b_chain.py verdict-create --git-sha "$EXPECTED_SHA" --ref "$GITHUB_REF" --environment "$ENVIRONMENT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --all-jobs "$ACTUAL" --out "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"
+      # ADR-SYS-005 D10: the newest full run on main decides. A full run on main
+      # (a push, or a dispatched run) whose prefix passed and whose chain did not,
+      # next to a verdict that is still reusable, records the failure under the
+      # same key prefix. The lookup takes the newest record and the verifier
+      # rejects a failure record, so the reuse ends until main is green again.
+      # Like every step here it cannot fail the job; the daily full run is the
+      # backstop if this record is not written.
+      - name: Record a failed chain run on main
+        id: record_failure
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          needs.stage-b-slices.result == 'failure' &&
+          (needs.stage-b-slices.outputs.admission_prefix == 'success' || needs.stage-b-slices.outputs.admission_cache_hit == 'true') &&
+          steps.shadow.outputs.lookup == 'reusable'
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        env:
+          ENVIRONMENT: ${{ steps.chain.outputs.environment }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/stage-b-chain-verdict"
+          python3 scripts/stage_b_chain.py verdict-create --record-failure --git-sha "$EXPECTED_SHA" --ref "$GITHUB_REF" --environment "$ENVIRONMENT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --all-jobs failure --out "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"
       - name: Store the chain verdict
-        if: steps.mint.outcome == 'success'
+        if: steps.mint.outcome == 'success' || steps.record_failure.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

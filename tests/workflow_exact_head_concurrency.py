@@ -131,7 +131,16 @@ callers = sorted(
     p.name for p in (ROOT / ".github" / "workflows").glob("*.yml")
     if "uses: ./.github/workflows/_stage_b_slices.yml" in code_of(p)
 )
-assert callers == ["_tests.yml", "agent3-full-diagnostics.yml", "exact-head-qualification.yml"], (
+assert callers == ["_tests.yml", "agent3-full-diagnostics.yml", "exact-head-qualification.yml", "stage-b-chain-daily.yml"], (
     f"Stage-B callers changed ({callers}); re-check that no two callers share an admission lane"
 )
+# The lane ends in github.workflow, which is the name of the workflow that
+# started the run. The daily full run (ADR-SYS-005 D8) is a caller of its own:
+# its name must be no other workflow's, or it would share a lane on main's head.
+names = [
+    re.search(r"(?m)^name: (.+)$", code_of(p)).group(1).strip()
+    for p in sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+    if re.search(r"(?m)^name: (.+)$", code_of(p))
+]
+assert names.count("stage-b-chain-daily") == 1 and len(names) == len(set(names)), "every workflow has a name of its own"
 print("exact-head concurrency contract: PASS")
