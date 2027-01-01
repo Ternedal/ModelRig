@@ -115,8 +115,11 @@ der laves i den, bliver en fil nummer to. Variablen kan blive stående i den nye
 Stien må gerne være et link, og alle bruger så den samme fil bag det. Peger
 linket på ingenting, starter workeren ikke. Har filen mere end ét navn (et hårdt
 link), kan personerne læses, men ikke ændres eller gendannes, før der kun er ét:
-ellers ville de to navne blive til to registre. Et register, der ikke kan læses,
-giver `503` og ikke "ingen personer".
+ellers ville de to navne blive til to registre. Loggen siger det ved starten, og
+hvad de andre navne i mappen er. Kaliv sletter dem ikke selv; et, der hedder
+`.persons-registry.json-` og nogle tilfældige tegn, kan være efterladt af en
+flytning, der blev afbrudt. Et register, der er der, men ikke kan læses, giver
+`503` og ikke "ingen personer", og der skrives ikke i det.
 
 Registret er med i riggens backup. En backup lavet af denne version eller en
 senere kan ikke gendannes af en ældre, der ikke kender filen: den afviser. En

@@ -25,6 +25,7 @@ small (people, not events) and this keeps the worker dependency-free.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -69,12 +70,10 @@ def publish(source: str | os.PathLike[str]) -> bool:
     meanwhile: then it is False if they are the same, and [TwoRegistries] if not, and both are as they were."""
     from .memory.one_writer import hold
 
+    _there(registry_path())
     home, content = Path(_paths.itself(registry_path())), Path(source).read_bytes()
     home.parent.mkdir(parents=True, exist_ok=True)
     with hold(home, wait=LOCK_WAIT):
-        for left in home.parent.glob(f".{DEFAULT_STORE}-*"):  # cut off before it was done: then it is a second name of the file
-            if home.exists() and os.path.samefile(left, home):
-                os.remove(left)
         if not os.path.lexists(home):
             handle, new = tempfile.mkstemp(prefix=f".{DEFAULT_STORE}-", dir=home.parent)
             try:
@@ -106,6 +105,10 @@ def take_home() -> bool:
     old = Path(os.path.abspath(DEFAULT_STORE))
     if os.getenv(PERSONS_STORE_ENV) or str(old) not in old_ones() or os.path.realpath(old) == os.path.realpath(registry_path()):
         return False
+    try:
+        _there(registry_path())
+    except OSError:
+        return False  # [unmoved] says so: it may not be settled by putting another one there
     came = publish(old)
     aside, n = old.with_name(old.name + MOVED), 1
     while os.path.lexists(aside):
@@ -125,6 +128,47 @@ def _look(path: str) -> bool:
     from .backup import PERSONS_KEY, Item, _is_there
 
     return _is_there(Item(PERSONS_KEY, path, "file", required=False))
+
+
+def _there(path: str) -> bool:
+    """[_look], for the place the persons are to be in: a link to nothing there is somebody's word that they are, and is an
+    error too. None of its errors is a FileNotFoundError."""
+    try:
+        if _look(path):
+            return True
+    except FileNotFoundError as why:
+        raise OSError(errno.EINVAL, str(why)) from why
+    if os.path.islink(path):
+        raise OSError(errno.EINVAL, "a link to nothing", path)
+    return False
+
+
+def _read(path: str) -> tuple[Path, bytes | None]:
+    """Which file the registry is, and what is in it, or None if it is known that there is none yet."""
+    for _ in range(3):
+        itself = Path(_paths.itself(path))
+        try:
+            return itself, itself.read_bytes()
+        except FileNotFoundError:
+            if not _there(path):
+                return itself, None  # else it came meanwhile
+    raise OSError(errno.EAGAIN, "it comes and goes", path)
+
+
+def _also_called(path: Path) -> list[str]:
+    """The other names of the file that are in its folder."""
+    its = os.lstat(path)
+    return [it.path for it in os.scandir(path.parent) if it.name != path.name and os.path.samestat(os.lstat(it.path), its)]
+
+
+def two_names(path: str | os.PathLike[str]) -> str:
+    """Why the registry cannot be changed, if it has more than one name: only one of them would get the new file, and the lock
+    is beside that one alone. Nobody but a person knows whose the other is."""
+    itself = Path(_paths.itself(path))
+    if not itself.exists() or os.stat(itself).st_nlink < 2:
+        return ""
+    others = ", ".join(_also_called(itself)) or "in another folder"
+    return f"{itself} has more than one name (a hard link: {others}), and must have one before it can be changed or restored. Delete the other, if it is not in use"
 
 
 def _from_before() -> tuple[list[str], list[str]]:
@@ -167,12 +211,10 @@ def unmoved() -> list[str]:
     """Where there are persons, or can be, while none are known to be in their place."""
     home = registry_path()
     try:
-        if _look(home):
+        if _there(home):
             return []
-        if os.path.lexists(home):  # somebody has said that they are there
-            return [f"{home} (a link to nothing)"]
     except OSError as why:
-        return [f"{home} (cannot be looked at: {type(why).__name__})"]
+        return [f"{home} (cannot be looked at: {type(why).__name__}: {why.strerror or why})"]
     old, not_seen = _from_before()
     return old + not_seen
 
@@ -194,6 +236,10 @@ class Conflict(RegistryError):
 
 
 class Busy(RegistryError):
+    status = 503
+
+
+class Unreadable(RegistryError):
     status = 503
 
 
@@ -363,7 +409,7 @@ class PersonRegistry:
     def __init__(self, path: str | os.PathLike[str]):
         # The file itself, if the name is a link: the lock and the new file are then beside the same one for everybody, a
         # restore among them, and the link stays a link.
-        self._path = Path(_paths.itself(path))
+        self._path, self._asked = Path(_paths.itself(path)), os.path.abspath(path) if os.name == "nt" else os.path.join(os.getcwd(), os.fspath(path))
         self._lock = threading.RLock()
         self._persons: dict[str, Person] = {}
         self._selected: str | None = None
@@ -371,11 +417,17 @@ class PersonRegistry:
 
     # ---- persistence -------------------------------------------------------
 
-    def _load(self) -> dict[str, Any] | None:
-        try:
-            doc = json.loads(self._path.read_text(encoding="utf-8"))
-        except FileNotFoundError:  # and nothing else: one that cannot be read is not an empty one
-            doc = None
+    def _load(self, *, locked: bool = False) -> dict[str, Any] | None:
+        """All of it, or an error and nothing is changed. None, and nobody, if it is known that there is no file yet: one
+        that cannot be read, or says nothing, is not that."""
+        itself, content = _read(self._asked)
+        if locked and itself != self._path:
+            raise OSError(errno.EAGAIN, "the link was changed, and leads to another file", self._asked)
+        self._path = itself
+        if content is None:
+            self._persons, self._selected = {}, None
+            return None
+        doc = json.loads(content.decode("utf-8"))
         self._take(doc)
         return doc
 
@@ -397,19 +449,16 @@ class PersonRegistry:
         doc = json.loads(itself.read_text(encoding="utf-8"), object_pairs_hook=_each_name_once)
         _require_whole(doc)
         registry = cls.__new__(cls)
-        registry._path = itself
+        registry._path, registry._asked = itself, os.path.abspath(path) if os.name == "nt" else os.path.join(os.getcwd(), os.fspath(path))
         registry._lock = threading.RLock()
         registry._persons = {}
         registry._selected = None
         registry._take(doc)
         return registry
 
-    def _take(self, doc: dict[str, Any] | None) -> None:
-        """All of it, or an error and nothing is changed. None is a registry with nobody in it. What is handed out before is
-        not changed either: each time there are new persons."""
-        if doc is None:
-            self._persons, self._selected = {}, None
-            return
+    def _take(self, doc: Any) -> None:
+        """All of it, or an error and nothing is changed. What is handed out before is not changed either: each time there
+        are new persons."""
         if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
             raise Invalid(f"unsupported registry schema: {doc.get('schema') if isinstance(doc, dict) else None!r}")
         persons: dict[str, Person] = {}
@@ -435,20 +484,31 @@ class PersonRegistry:
         from .memory.one_writer import StoreInUse, hold
 
         with self._lock:
+            try:
+                self._path = Path(_paths.itself(self._asked))  # a link can have been changed since
+            except OSError as why:
+                raise Unreadable("the person registry could not be read; nothing is changed") from why
             self._path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 held = hold(self._path, wait=LOCK_WAIT)
             except (StoreInUse, PermissionError) as why:
                 raise Busy("the persons are in use by another, or by a restore; nothing is changed") from why
             with held:
-                if self._path.exists() and os.stat(self._path).st_nlink > 1:
-                    # Only this name would get the new file, and the lock is beside this name alone.
-                    raise Conflict(f"{self._path} has more than one name (a hard link), and must have one before it can be changed")
-                was = self._load()
+                try:
+                    if why := two_names(self._path):
+                        raise Conflict(why)
+                    was = self._load(locked=True)
+                except Conflict:
+                    raise
+                except Exception as why:
+                    raise Unreadable("the person registry could not be read; nothing is changed") from why
                 try:
                     yield
                 except BaseException:
-                    self._take(was)  # what was not written is not so
+                    if was is None:
+                        self._persons, self._selected = {}, None
+                    else:
+                        self._take(was)  # what was not written is not so
                     raise
 
     def _save(self) -> None:
@@ -596,12 +656,18 @@ class PersonRegistry:
 
     @property
     def selected_person_id(self) -> str | None:
-        return self._selected
-
-    def as_it_is(self) -> tuple[str | None, list[Person], dict[str, Any] | None]:
-        """Who is chosen, all there are, and what is active, of one and the same moment."""
         with self._lock:
-            return self._selected, self.list_persons(), self.active_bindings()
+            return self._selected
+
+    def chosen_and_all(self) -> tuple[str | None, list[Person]]:
+        """Of one and the same moment."""
+        with self._lock:
+            return self._selected, self.list_persons()
+
+    def chosen_and_active(self) -> tuple[str | None, dict[str, Any] | None]:
+        """Of one and the same moment."""
+        with self._lock:
+            return self._selected, self.active_bindings()
 
     def active_bindings(self) -> dict[str, Any] | None:
         """Resolved body/voice/personality for the selected person, or None.

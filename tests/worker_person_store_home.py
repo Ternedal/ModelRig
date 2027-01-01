@@ -13,7 +13,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "worker"))
 
-from app import backup, migrate_data, person_registry, person_runtime  # noqa: E402
+from app import backup, migrate_data, paths, person_registry, person_runtime  # noqa: E402
 from app.memory import one_writer  # noqa: E402
 from app.person_api import compose_person_store_lifespan  # noqa: E402
 from app.person_registry import DEFAULT_STORE, PERSONS_STORE_ENV, PersonRegistry, registry_path, take_home  # noqa: E402
@@ -330,6 +330,8 @@ class Home(unittest.TestCase):
         except OSError:
             self.skipTest("no right to make a link here")
         with mock.patch.dict(os.environ, {PERSONS_STORE_ENV: str(alias)}):
+            self.assertRaises(OSError, PersonRegistry, registry_path())  # a link to nothing is not one that is not made yet
+            self.choose(real, "Før")
             a = self.choose(registry_path(), "A")
             self.assertTrue(alias.is_symlink() and real.is_file())
             archive = backup.create(str(self.root / "backups"))
@@ -530,13 +532,15 @@ class Home(unittest.TestCase):
                 self.assertRaises(person_registry.NotMoved, self.start)
                 self.assertRaisesRegex(OSError, "leads back", backup.create, str(self.root / "backups"))
         ways = {"straight": ("real.json", True), "back out of one that is there": ("is/../real.json", True), "out of one that is not": ("absent/../real.json", False),
-                "to nothing": ("gone.json", False), "in a ring": ("alias.json", False)}
+                "to nothing": ("gone.json", False), "in a ring": ("alias.json", False), "to a file as if it were a folder": ("real.json/", False),
+                "to a file as if it were a folder, by a dot": ("real.json/.", False), "by a folder and a dot": ("is/./../real.json", True), "by a folder that is a file": ("real.json/../real.json", False)}
+        restored = self.with_archive(real)
         for name, (to, leads) in ways.items():
             alias = self.data / "alias.json"
             alias.unlink(missing_ok=True)
             self.link(alias, to.replace("/", os.sep))
             with self.subTest(name), mock.patch.dict(os.environ, {PERSONS_STORE_ENV: str(alias)}):
-                leads = leads or (name == "out of one that is not" and os.path.exists(alias))  # the system itself is who knows
+                leads = leads if os.name != "nt" else os.path.exists(alias)  # the system itself is who knows
                 if leads:
                     self.assertEqual(self.everybody(), {who})
                     self.start()
@@ -546,11 +550,165 @@ class Home(unittest.TestCase):
                     backup.restore(archive, force=True)
                     self.assertEqual(self.everybody(), {who})
                     continue
-                self.assertEqual(self.everybody() - {None}, {"?"})
-                self.assertNotIn(who, self.everybody())
+                self.assertEqual(self.everybody(), {"?"})
                 with self.assertRaises(person_registry.NotMoved):
                     self.start()
                 self.assertEqual(backup.main(["create", "--out", str(self.root / "backups")]), 1)
+                if name == "to nothing":  # it is put where the link leads, and then it is there
+                    backup.restore(restored, force=True)
+                    self.assertEqual(self.everybody(), {who})
+                    self.start()
+                    (self.data / "gone.json").unlink()
+                    continue
+                for ask in (backup.would_restore, backup.restore):
+                    with self.assertRaises(OSError):
+                        ask(restored, force=True)
+
+    def with_archive(self, place):
+        with mock.patch.dict(os.environ, {PERSONS_STORE_ENV: str(place)}):
+            return backup.create(str(self.root / "backups"))
+
+    def test_a_name_that_ends_as_a_folders_is_not_that_of_a_file(self):
+        self.choose(registry_path(), "Kaliv")
+        archive = self.with_archive(self.home)
+        for end in ("/", "/."):
+            place = str(self.root / "new.json") + end
+            if os.name == "nt" and end == "/.":
+                continue  # taken out of the name there
+            with self.subTest(end), mock.patch.dict(os.environ, {PERSONS_STORE_ENV: place}):
+                self.assertRaises(OSError, PersonRegistry, registry_path())
+                for ask in (backup.would_restore, backup.restore):
+                    with self.assertRaises(OSError):
+                        ask(archive, force=True)
+                self.assertFalse((self.root / "new.json").exists())
+
+    def test_what_says_nothing_or_cannot_be_read_is_not_nobody_and_is_not_written_over(self):
+        import json
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.person_api import build_person_router
+        who = self.with_text("A")
+        whole = self.home.read_bytes()
+        doc = json.loads(whole)
+        no_body = {**doc, "persons": [{**doc["persons"][0], "body_revisions": []}]}
+        gone = self.data / "elsewhere.json"
+
+        def ask(held):
+            app = FastAPI()
+            app.include_router(build_person_router(held))
+            api = TestClient(app, raise_server_exceptions=False)
+            return [api.get("/persons").status_code, api.get("/persons/active").status_code, api.post("/persons", json={"display_name": "B"}).status_code,
+                    api.post("/persons/select", json={"person_id": who}).status_code]
+        for bad in (b"null", b"[]", b"0", b"", b"{", b"\xff", b'{"schema": null}'):
+            self.home.write_bytes(whole)
+            held = PersonRegistry.open_whole(registry_path())
+            before = held.chosen_and_active()
+            self.home.write_bytes(bad)
+            with self.subTest(bad):
+                self.assertEqual(ask(None) + ask(held), [503] * 8)
+                self.assertRaises(person_registry.Unreadable, held.select, who)
+                self.assertEqual((held.chosen_and_active(), self.home.read_bytes()), (before, bad))
+                with mock.patch.object(PersonRegistry, "read_again", lambda it: it):  # it became so after the first look
+                    self.assertEqual(ask(held)[2:], [503] * 2)
+                self.assertEqual(self.home.read_bytes(), bad)
+        # One whose active body is not there can be listed, but nobody can say what is active.
+        self.home.write_text(json.dumps(no_body), encoding="utf-8")
+        api = FastAPI()
+        api.include_router(build_person_router())
+        api = TestClient(api, raise_server_exceptions=False)
+        self.assertEqual([api.get(path).status_code for path in ("/persons", "/persons/active", "/persons/active/prompt")], [200, 503, 503])
+        # A link that no longer leads anywhere, while the worker runs.
+        self.home.unlink()
+        gone.write_bytes(whole)
+        self.link(self.home, gone)
+        held = PersonRegistry(registry_path())
+        before = held.chosen_and_active()
+        gone.unlink()
+        self.assertEqual(ask(None) + ask(held), [503] * 8)
+        self.assertEqual((held.chosen_and_active(), gone.exists()), (before, False))
+        self.choose(self.old, "Gammel")  # and it is not settled by putting another one there
+        with self.assertRaises(person_registry.NotMoved):
+            self.start()
+        self.assertEqual((migrate_data.run(True, False), gone.exists(), self.old.exists()), (1, False, True))
+
+    def test_the_plan_sees_a_lock_that_cannot_be_one(self):
+        self.choose(registry_path(), "Kaliv")
+        archive = backup.create(str(self.root / "backups"))
+        self.home.unlink()
+        without = backup.create(str(self.root / "backups"))
+        places = {item.key: item.path for item in backup.items()}
+        locks = [Path(places[key] + lock) for key, lock in backup._LOCKS.items()] + [Path(backup._alone_file() + ".writer.lock")]
+        for lock in locks:
+            for make in (lambda: lock.mkdir(), lambda: self.link(lock, self.root / "elsewhere"), lambda: lock.write_bytes(b"")):
+                lock.parent.mkdir(parents=True, exist_ok=True)
+                lock.unlink(missing_ok=True)
+                make()
+                usable = lock.is_file()
+                with self.subTest(f"{lock.name}, {usable}"):
+                    for one in (archive, without):
+                        for ask in (backup.would_restore, backup.restore):
+                            if usable:
+                                ask(one, force=True)
+                            else:
+                                with self.assertRaisesRegex(OSError, "lock"):
+                                    ask(one, force=True)
+                lock.rmdir() if lock.is_dir() else lock.unlink()
+
+    def test_a_link_that_is_changed_is_followed_by_who_has_it_open(self):
+        one, two = self.data / "one.json", self.data / "two.json"
+        a, b = self.choose(one, "A"), self.choose(two, "B")
+        self.link(self.home, one)
+        held = PersonRegistry(registry_path())
+        self.assertEqual(held.selected_person_id, a)
+        self.home.unlink()
+        self.link(self.home, two)
+        before = one.read_bytes()
+        held.create_person("C")
+        self.assertEqual((one.read_bytes(), held.selected_person_id, len(PersonRegistry(two).list_persons())), (before, b, 2))
+
+    def test_the_rule_for_names_is_the_systems_own(self):
+        """Many small trees with links, and names made at random: what the rule answers is asked of the system."""
+        import random
+        chance, told = random.Random(2814), {"there": 0, "to be made": 0, "refused": 0}
+        parts = ["a", "b", "f", "g", "l", "m", "n", ".", "..", "", "x"]
+
+        def some(most):
+            return "/".join(chance.choice(parts) for _ in range(chance.randint(1, most)))
+        for turn in range(400):
+            tree = self.root.joinpath(*"123456789") / f"tree{turn}"
+            (tree / "a" / "b").mkdir(parents=True)
+            (tree / "f").write_text("f", encoding="utf-8")
+            (tree / "a" / "g").write_text("g", encoding="utf-8")
+            for name in ("l", "m", "a/n"):
+                to = some(4).strip("/") + chance.choice(("", "", "/", "/."))
+                self.link(tree / name, to or ".")
+            for _ in range(6):
+                name = f"{tree}/{some(4)}"
+                try:
+                    real = paths.itself(name)
+                except OSError as why:
+                    self.assertNotIsInstance(why, FileNotFoundError, name)
+                    self.assertFalse(os.path.exists(name), name)
+                    told["refused"] += 1
+                    continue
+                if not Path(real).is_relative_to(self.root):
+                    continue  # so many steps back that it is none of this test's
+                if not os.path.lexists(real):
+                    self.assertFalse(os.path.exists(name), name)
+                    made = Path(real).parent
+                    first = next(folder for folder in (Path(real), *Path(real).parents) if folder.parent.exists())
+                    made.mkdir(parents=True, exist_ok=True)
+                    Path(real).write_text("new", encoding="utf-8")
+                    self.assertTrue(os.path.samefile(name, real), name)
+                    shutil.rmtree(first) if first.is_dir() else first.unlink()
+                    told["to be made"] += 1
+                    continue
+                self.assertTrue(os.path.samefile(name, real), name)
+                self.assertFalse(os.path.islink(real), name)
+                told["there"] += 1
+        self.assertTrue(all(count > 100 for count in told.values()), told)
 
     def test_a_restore_that_nobody_could_find_again_is_refused(self):
         self.choose(registry_path(), "Kaliv")
@@ -626,13 +784,36 @@ class Home(unittest.TestCase):
         PersonRegistry(self.home).create_person("C")
 
     @unittest.skipIf(os.name == "nt", "there it gets its name without a second one")
-    def test_a_publishing_that_was_cut_off_leaves_no_second_name(self):
+    def test_a_publishing_that_was_cut_off_is_said_wherever_the_next_start_is(self):
         who = self.choose(self.old, "Kaliv")
         with mock.patch("app.person_registry.os.remove", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             take_home()
-        self.assertEqual(self.home.stat().st_nlink, 2)
-        self.start()
-        self.assertEqual((self.home.stat().st_nlink, self.chosen()), (1, who))
+        [left] = self.data.glob(f".{DEFAULT_STORE}-*")
+        for folder in (self.repo, self.other):
+            os.chdir(folder)
+            with self.assertLogs("app.person_api", "ERROR") as said:
+                self.start()
+            self.assertIn(str(left), "".join(said.output))
+            self.assertEqual(self.chosen(), who)
+            with self.assertRaisesRegex(person_registry.Conflict, left.name):
+                PersonRegistry(registry_path()).select(who)
+        left.unlink()  # as it says
+        PersonRegistry(registry_path()).select(who)
+
+    def test_the_one_in_the_data_root_is_never_taken_for_something_left_behind(self):
+        """Whatever it, or another name of it, is called."""
+        itself, alias = self.data / f".{DEFAULT_STORE}-active", self.data / f".{DEFAULT_STORE}-mine"
+        a = self.choose(itself, "A")
+        self.link(self.home, itself)
+        self.link(alias, itself)
+        for _ in range(2):
+            self.choose(self.old, "B")
+            before, old = itself.read_bytes(), self.old.read_bytes()
+            with self.assertLogs("app.person_api", "ERROR"):
+                self.start()
+            self.assertEqual((itself.read_bytes(), self.old.read_bytes(), self.chosen(), self.home.is_symlink(), alias.is_symlink()), (before, old, a, True, True))
+            self.assertEqual(migrate_data.run(True, False), 1)
+            self.assertEqual((itself.read_bytes(), self.old.read_bytes()), (before, old))
 
     def test_a_registry_that_is_held_is_of_one_moment(self):
         import json
@@ -644,17 +825,17 @@ class Home(unittest.TestCase):
         from app.person_api import build_person_router
         b, a = self.with_text("B"), self.with_text("A")
         held, whole = PersonRegistry.open_whole(registry_path()), json.loads(self.home.read_text(encoding="utf-8"))
-        before, other = held.as_it_is(), {**whole["persons"][0], "display_name": "Et andet navn"}
+        before, other = (held.chosen_and_all(), held.chosen_and_active()), {**whole["persons"][0], "display_name": "Et andet navn"}
         wrong = ({**whole, "schema": "another"}, {**whole, "persons": [other, {}]}, {**whole, "persons": [other, {**whole["persons"][1], "body_revisions": [{"no": 1}]}]}, [])
         for doc in wrong:
             self.home.write_text(json.dumps(doc), encoding="utf-8")
             with self.assertRaises(Exception):
                 held.read_again()
-            self.assertEqual(held.as_it_is(), before)
+            self.assertEqual((held.chosen_and_all(), held.chosen_and_active()), before)
         self.home.write_text(json.dumps(whole), encoding="utf-8")
         with mock.patch("app.person_registry.os.replace", side_effect=OSError("full")), self.assertRaises(OSError):
             held.select(b)  # what was not written is not so
-        self.assertEqual(held.as_it_is(), before)
+        self.assertEqual((held.chosen_and_all(), held.chosen_and_active()), before)
         app = FastAPI()
         app.include_router(build_person_router(held))
         answers, real, changed = [], PersonRegistry.active_bindings, []
@@ -672,7 +853,7 @@ class Home(unittest.TestCase):
             seen = TestClient(app).get("/persons/active").json()
         changed[0].join(20)
         self.assertEqual((seen["selected_person_id"], seen["active"]["person_id"], answers), (a, a, [200]))
-        self.assertEqual(held.as_it_is()[2]["person_id"], b)
+        self.assertEqual(held.chosen_and_active()[1]["person_id"], b)
 
     def test_one_that_is_damaged_does_not_take_the_place_of_one_that_works(self):
         import json

@@ -158,7 +158,7 @@ registry of persons: one that cannot be read as such is `DAMAGED` in the same wa
 For databases and settings a link is followed: the file it leads to is replaced, and the link stays. A file with a hard
 link is refused, and so are two that are set to the same file, and a name that leads back (`..`) out of a folder that is not there. In the notes a folder that is a link is followed if it
 stays within the notes; a note that is a link is itself replaced, and what it led to is not touched. A note is not put
-where something of Kaliv's is: a store, its log or lock, or a link on the way to one; nor where a folder is to be made for one. A lock that is itself a link is refused, by a restore and by the worker.
+where something of Kaliv's is: a store, its log or lock, or a link on the way to one; nor where a folder is to be made for one. A lock that is itself a link, or a folder, is refused, by a restore, by its plan and by the worker.
 
 **A database among the notes is a note.** It is copied as the file it is, and so is what lies beside it, its log too;
 nothing in the folder is opened as a database or written to. If a program changes it in that moment, the copy can be of

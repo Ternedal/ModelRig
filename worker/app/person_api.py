@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, NotMoved, TwoRegistries, old_ones, registry_path, take_home, unmoved, unseen
+from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, NotMoved, TwoRegistries, old_ones, registry_path, take_home, two_names, unmoved, unseen
 
 __all__ = ["PERSONS_STORE_ENV", "build_person_router", "compose_person_store_lifespan", "registry_path"]
 log = logging.getLogger(__name__)
@@ -42,6 +42,8 @@ def compose_person_store_lifespan(inner_lifespan: Callable[[Any], Any]) -> Calla
         if missed := unmoved():
             raise NotMoved("there are persons from an older version, or there can be, in " + ", ".join(missed) + ", and none are seen in the data root. Give access to "
                            "what cannot be looked at, and put the right one there with python -m app.migrate_data --apply, or set KALIV_PERSONS_STORE to the one that is to be used")
+        if why := two_names(registry_path()):
+            log.error("the persons can be read, and not changed: %s", why)
         for old in old_ones():
             log.error("%s is from an older version, and is not used. One that is started there would use it", old)
         for place in unseen():
@@ -63,10 +65,14 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
     def reg() -> PersonRegistry:
         # Read for each call: route construction stays side-effect free, and
         # what is answered is what is in the file, also after a restore.
+        return read(lambda: PersonRegistry(registry_path()) if registry is None else registry.read_again())
+
+    def read(fn):
+        """What cannot be read is not nobody, and is no fault of who asks."""
         try:
-            return PersonRegistry(registry_path()) if registry is None else registry.read_again()
+            return fn()
         except Exception as why:
-            log.error("the person registry could not be read: %s", why)
+            log.error("the person registry could not be read: %s: %s", type(why).__name__, why)
             raise HTTPException(status_code=503, detail="the person registry could not be read") from None
 
     async def body_of(request: Request) -> dict[str, Any]:
@@ -86,7 +92,7 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
 
     @router.get("")
     def list_persons() -> dict[str, Any]:
-        selected, persons, _active = reg().as_it_is()
+        selected, persons = reg().chosen_and_all()
         return {"selected_person_id": selected, "persons": [_person_json(p) for p in persons]}
 
     @router.post("", status_code=201)
@@ -96,7 +102,8 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
 
     @router.get("/active")
     def active() -> dict[str, Any]:
-        selected, _persons, bindings = reg().as_it_is()
+        r = reg()
+        selected, bindings = read(r.chosen_and_active)
         return {"selected_person_id": selected, "active": bindings}
 
     @router.get("/active/prompt")

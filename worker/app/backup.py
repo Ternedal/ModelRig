@@ -257,7 +257,7 @@ def _is_there(item: Item) -> bool:
             raise FileNotFoundError(f"{item.path} is set for {item.key}, and its drive is not there") from None
         if not os.path.isdir(above):
             raise NotADirectoryError(f"{item.path} is set for {item.key}, and {above} is a file") from None
-        _paths.itself(item.path)
+        _paths.itself(item.path, folder=item.kind == "dir")
         return False
 
 
@@ -1114,7 +1114,7 @@ def _inside(root: str, member: str) -> str:
     if not parts:
         raise ValueError(f"the archive has a file that does not belong in {root}: {member}")
     dest = os.path.join(root, *parts)
-    real, folder = os.path.realpath(root), os.path.realpath(os.path.dirname(dest))
+    real, folder = _paths.itself(root, folder=True), _paths.itself(os.path.dirname(dest), folder=True)
     if folder != real and not folder.startswith(os.path.join(real, "")):
         raise ValueError(f"a link leads out of {root}: {dest}")
     return os.path.join(folder, parts[-1])
@@ -1154,7 +1154,7 @@ def _by_its_one_name(item: Item) -> Item:
     """What is locked, looked at and replaced must be the same file: a link is followed to what it leads to,
     also when that is not there yet. One that cannot be opened by the name it is set to is refused: it would be put back
     where nobody finds it."""
-    return replace(item, path=_paths.itself(item.path))
+    return replace(item, path=_paths.itself(item.path, folder=item.kind == "dir"))
 
 
 def _names_beside(item: Item) -> tuple[str, ...]:
@@ -1247,6 +1247,8 @@ class _Plan(NamedTuple):
 def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged: bool) -> _Plan:
     """All that is decided before the first thing is written. It writes nothing, and it is the one place a restore is refused from
     for what is in the archive or what is here."""
+    from .memory.one_writer import may_be_a_lock
+
     seen = _check(archive, thorough=True)
     if seen.problems or seen.misplaced:
         raise ValueError(f"archive failed verification, refusing to restore: {[*seen.problems, *seen.misplaced]}")
@@ -1258,6 +1260,8 @@ def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged
             "to restore the rest and leave what is there of these"
         )
 
+    for name in [targets[key].path + lock for key, lock in _LOCKS.items()] + [_alone_file() + ".writer.lock"] + conversation_logs.locks(targets[CONVERSATIONS_KEY].path):
+        may_be_a_lock(name)  # seen here too: a restore takes them before it comes to this
     manifest = seen.manifest
     put: list[tuple[str, str, str]] = []
     clashes: list[str] = []

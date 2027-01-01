@@ -14,11 +14,10 @@ reads it through active_bindings(), never from a component list directly.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from .person_api import registry_path
-from .person_registry import PersonRegistry
+from .person_registry import PersonRegistry, _there
 
 
 def _registry() -> PersonRegistry:
@@ -82,8 +81,8 @@ def read_chosen_person() -> tuple[str, dict[str, Any]] | None:
     try:
         registry = PersonRegistry.open_whole(registry_path())
     except FileNotFoundError:
-        if os.path.lexists(registry_path()):
-            raise  # a link to nothing: somebody has said that they are there
+        if _there(registry_path()):
+            raise  # it came meanwhile
         return None
     bindings = registry.active_bindings()
     return None if bindings is None else _as_told(bindings)

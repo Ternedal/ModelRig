@@ -36,27 +36,41 @@ import errno
 import os
 
 
-def itself(path: str | os.PathLike[str]) -> str:
+def itself(path: str | os.PathLike[str], *, folder: bool = False) -> str:
     """The one file or folder that the system opens by this name, or makes: every link followed, also to what is not made
     yet. ``os.path.realpath`` answers for a name that cannot be opened too, where ``..`` leads back from a folder that is
     not there, and is then another file than the one a reader gets. Here that is an error, and no FileNotFoundError: it
-    may not be taken for a file that is not made yet."""
-    real = os.path.realpath(path)
+    may not be taken for a file that is not made yet. What is there is also asked for by the name itself: whatever the
+    rule here says, one the system does not open is refused. A name for a file may not end as one for a folder."""
+    name = os.fspath(path)
     if os.name == "nt":  # it takes ".." out of a name before it looks
-        if os.path.lexists(real) and not os.path.exists(path):
-            raise OSError(errno.EINVAL, "this name does not lead to the file it seems to", str(path))
-        return real
-    todo = os.path.join(os.getcwd(), os.fspath(path)).split("/")[::-1]
-    here, links, made = "/", 0, True
+        real, for_a_folder = os.path.realpath(name), name.endswith(("\\", "/"))
+    else:
+        real, for_a_folder = _walked(name)
+    if os.path.lexists(real):
+        try:
+            os.stat(name)
+        except FileNotFoundError as why:
+            raise OSError(errno.EINVAL, "this name does not lead to the file it seems to", name) from why
+    elif for_a_folder and not folder:
+        raise OSError(errno.EINVAL, "this is the name of a folder, and is to be a file", name)
+    return real
+
+
+def _walked(path: str) -> tuple[str, bool]:
+    """Step by step, as the system goes, and whether it ends as only the name of a folder does."""
+    todo = os.path.join(os.getcwd(), path).split("/")[::-1]
+    here, links, made, for_a_folder = "/", 0, True, True
     while todo:
         part = todo.pop()
+        for_a_folder = part in ("", ".", "..")
         if part in ("", "."):
             continue
         if part == "..":
             if not made:
-                raise OSError(errno.EINVAL, f"this name leads back out of a folder that is not there ({here})", str(path))
+                raise OSError(errno.EINVAL, f"this name leads back out of a folder that is not there ({here})", path)
             if not os.path.isdir(here):
-                raise NotADirectoryError(errno.ENOTDIR, f"{here} is a file", str(path))
+                raise NotADirectoryError(errno.ENOTDIR, f"{here} is a file", path)
             here = os.path.dirname(here)
             continue
         here = os.path.join(here, part)
@@ -65,11 +79,11 @@ def itself(path: str | os.PathLike[str]) -> str:
         elif os.path.islink(here):
             links += 1
             if links > 40:
-                raise OSError(errno.ELOOP, "links that lead in a ring", str(path))
+                raise OSError(errno.ELOOP, "links that lead in a ring", path)
             to = os.readlink(here)
             here = "/" if os.path.isabs(to) else os.path.dirname(here)
             todo += to.split("/")[::-1]
-    return here
+    return here, for_a_folder
 
 
 def _is_none(path: str) -> bool:
