@@ -568,7 +568,12 @@ def _live_registry():
             lock_payload,
         )
 
-    def get(receipt: Any) -> Mapping[str, Any] | None:
+    def observe(
+        receipt: Any,
+        below_is_live: Callable[[Any], bool] | None,
+        below_inputs: Callable[[Any], Mapping[str, Any] | None] | None,
+    ) -> Mapping[str, Any] | None:
+        """One look at this layer; see the execution transaction for the two walks."""
         entry = records.get(id(receipt))
         if entry is None:
             return None
@@ -593,15 +598,18 @@ def _live_registry():
             or receipt.sha256 != digest
             or receipt.local_commit_write_authorization_sha256 != authorization.sha256
             or receipt.local_commit_object_identity_sha256 != identity.sha256
-            or authorization.authorization_authenticated is not True
+            or (
+                below_is_live is not None
+                and below_is_live(authorization) is not True
+            )
             or identity.identity_authenticated is not True
             or _read_bound_file(final_path) != final_payload
             or _read_bound_file(lock_path) != lock_payload
         ):
             return None
-        inputs = authorization_boundary._get_live_local_commit_write_authorization_inputs(
-            authorization
-        )
+        if below_inputs is None:
+            return None if below_is_live is None else MappingProxyType({})
+        inputs = below_inputs(authorization)
         if inputs is None:
             return None
         result = dict(inputs)
@@ -609,14 +617,29 @@ def _live_registry():
         result["local_commit_object_identity"] = identity
         return MappingProxyType(result)
 
+    def get(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(
+            receipt,
+            authorization_boundary._observe_live_upwards,
+            authorization_boundary._observe_live_downwards,
+        )
+
+    def upwards(receipt: Any) -> bool:
+        return observe(receipt, authorization_boundary._observe_live_upwards, None) is not None
+
+    def downwards(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(receipt, None, authorization_boundary._observe_live_downwards)
+
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=records.clear)
-    return mark, get
+    return mark, get, upwards, downwards
 
 
 (
     _mark_local_commit_transaction_authenticated,
     _get_live_local_commit_transaction_inputs,
+    _observe_live_upwards,
+    _observe_live_downwards,
 ) = _live_registry()
 
 
