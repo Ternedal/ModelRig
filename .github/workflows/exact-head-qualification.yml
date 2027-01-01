@@ -31,7 +31,10 @@ jobs:
   # the suite took 15 to 18 minutes, and it is what a pull request waits for after it is
   # marked ready. This job is not a required check by itself: exact-head-core needs it,
   # asks for its success, and checks from the shards' own records that every file of the
-  # suite was run exactly once, on this commit, and ended 0.
+  # suite was run exactly once, by the shard the loop gives it to, on this commit, and
+  # ended 0. Everything a shard writes is under its own RUNNER_TEMP: one of the suite's
+  # tests runs this very script on a stand-in tree, and must not touch the log of the
+  # run it is part of.
   exact-head-suite:
     if: github.event_name != 'pull_request' || github.event.action != 'closed'
     strategy:
@@ -88,7 +91,8 @@ jobs:
           record="$RUNNER_TEMP/exact-head-suite/shard-$SHARD-of-$SHARDS.tsv"
           mkdir -p "$(dirname "$record")"
           printf '#\t%s\t%s\t%s\n' "$EXPECTED_SHA" "$SHARD" "$SHARDS" > "$record"
-          : > /tmp/exact-head-python.log
+          log="$RUNNER_TEMP/exact-head-python.log"
+          : > "$log"
           status=0
           index=0
           ran=0
@@ -104,23 +108,23 @@ jobs:
             fi
             ran=$((ran + 1))
             echo "::group::$f"
-            echo "===== $f =====" | tee -a /tmp/exact-head-python.log
+            echo "===== $f =====" | tee -a "$log"
             timeout_seconds=1200
-            echo "TIMEOUT_BOUND: $f ${timeout_seconds}s" | tee -a /tmp/exact-head-python.log
+            echo "TIMEOUT_BOUND: $f ${timeout_seconds}s" | tee -a "$log"
             started_at="$(date +%s)"
             set +e
-            timeout --signal=TERM --kill-after=30s "${timeout_seconds}s" env PYTHONPATH=worker PYTHONUNBUFFERED=1 python3 -u "$f" 2>&1 | tee -a /tmp/exact-head-python.log
+            timeout --signal=TERM --kill-after=30s "${timeout_seconds}s" env PYTHONPATH=worker PYTHONUNBUFFERED=1 python3 -u "$f" 2>&1 | tee -a "$log"
             test_status=${PIPESTATUS[0]}
             set -e
             elapsed=$(( $(date +%s) - started_at ))
-            echo "TIMING: $f ${elapsed}s (exit $test_status)" | tee -a /tmp/exact-head-python.log
+            echo "TIMING: $f ${elapsed}s (exit $test_status)" | tee -a "$log"
             printf '%s\t%s\t%s\n' "$f" "$test_status" "$elapsed" >> "$record"
             if [ "$test_status" -ne 0 ]; then
               status=$test_status
               if [ "$test_status" -eq 124 ] || [ "$test_status" -eq 137 ]; then
-                echo "TIMEOUT: $f exceeded ${timeout_seconds}s per-file bound" | tee -a /tmp/exact-head-python.log
+                echo "TIMEOUT: $f exceeded ${timeout_seconds}s per-file bound" | tee -a "$log"
               fi
-              echo "FAILED: $f (exit $status)" | tee -a /tmp/exact-head-python.log
+              echo "FAILED: $f (exit $status)" | tee -a "$log"
               echo "::endgroup::"
               break
             fi
@@ -134,7 +138,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: exact-head-python-failure-${{ matrix.shard }}
-          path: /tmp/exact-head-python.log
+          path: ${{ runner.temp }}/exact-head-python.log
           if-no-files-found: error
           retention-days: 7
 

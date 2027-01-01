@@ -12,6 +12,8 @@ expanded by the shell on the commit under test) and refuses unless:
   * there is exactly one record from each shard 1..N, and each says N shards,
   * every record is of the commit under test,
   * every file of the suite was run exactly once, and ended 0,
+  * it was run by the shard the loop gives it to: the files are numbered in the order
+    the shell gives them, and file number i belongs to shard (i - 1) mod N + 1,
   * and nothing was run that is not a file of the suite.
 
 It goes by the tests' names, not by how many there were: a shard that ran the right
@@ -85,8 +87,9 @@ def verdict(records: list[Path], expected: list[str], shards: int, sha: str) -> 
         if shard not in seen:
             problems.append(f"no record from shard {shard}")
     wanted = set(expected)
-    for name in expected:
+    for index, name in enumerate(expected):
         runs = ran.get(name, [])
+        owner = index % shards + 1  # as the loop: $(( (index - 1) % SHARDS + 1 )), counted from 1
         if not runs:
             problems.append(f"{name}: was not run by any shard")
         elif len(runs) > 1:
@@ -94,6 +97,8 @@ def verdict(records: list[Path], expected: list[str], shards: int, sha: str) -> 
         for shard, status in runs:
             if status != "0":
                 problems.append(f"{name}: ended {status} in shard {shard}")
+            if shard != owner:
+                problems.append(f"{name}: was run by shard {shard}; the loop gives it to shard {owner}")
     for name in sorted(ran):
         if name not in wanted:
             problems.append(f"{name}: was run but is not a file of the suite")

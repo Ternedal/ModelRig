@@ -115,6 +115,15 @@ check("was run 2 times" in judged(plan), "a test run twice by one shard is refus
 plan = good_plan()
 plan[4] = [(plan[4][0][0], "1")] + plan[4][1:]
 check("ended 1 in shard 4" in judged(plan), "a test that ended 1 is refused")
+plan = {1: [(name, "0") for name in TESTS], 2: [], 3: [], 4: [], 5: []}
+check("tests/workflow_t01.py: was run by shard 1; the loop gives it to shard 2" in judged(plan) and judged(plan).count("the loop gives it to") == 9,
+      "every test run once, but all by shard 1 next to four records with no tests, is refused (review 6584065008, note A)")
+plan = good_plan()
+plan[1], plan[2] = [plan[2][0]] + plan[1][1:], [plan[1][0]] + plan[2][1:]
+check("tests/workflow_t00.py: was run by shard 2; the loop gives it to shard 1" in judged(plan) and "tests/workflow_t01.py: was run by shard 1" in judged(plan),
+      "two tests that changed shards are refused")
+check(judged(good_plan(), expected=list(reversed(TESTS))).count("the loop gives it to") > 0,
+      "the shard a test belongs to follows the order the suite's files are given in")
 plan = good_plan()
 plan[4] = [(plan[4][0][0], "124")] + plan[4][1:]
 check("ended 124 in shard 4" in judged(plan), "a test that timed out is refused")
@@ -232,6 +241,42 @@ with tempfile.TemporaryDirectory() as tmp:
     check(any("tests/worker_a.py: ended 1 in shard 5" in p for p in problems) and any("tests/workflow_b.py: was not run by any shard" in p for p in problems),
           "and the records say so: the failed test by name, and the ones the shard did not reach")
 
+# Review 6584065008, P2.1. This test runs the shard's own script, and the suite runs this test: with a log at a fixed path
+# the run inside emptied the log of the run it was part of and wrote its made-up failures there. A shard's script is run
+# here over a tree with a test that passes, a test that itself runs the script on a tree with a failing test, and a test
+# that fails. The outer log must hold the first test's output and the real failure, and not the inner run's failure.
+with tempfile.TemporaryDirectory() as tmp:
+    outer = Path(tmp) / "outer"
+    inner = Path(tmp) / "inner"
+    for tree in (outer, inner):
+        (tree / "tests").mkdir(parents=True)
+    (outer / "shard.sh").write_text(shard_script)
+    (outer / "tests" / "backend_a.py").write_text("print('the earlier test ran')\n")
+    (outer / "tests" / "workflow_m_inner.py").write_text(
+        "import os, subprocess, sys\n"
+        f"env = {{**os.environ, 'RUNNER_TEMP': {str(inner / 'temp')!r}, 'SHARD': '1', 'SHARDS': '1'}}\n"
+        f"done = subprocess.run(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', open({str(outer / 'shard.sh')!r}).read()],\n"
+        f"                      cwd={str(inner)!r}, env=env, capture_output=True, text=True)\n"
+        "print('the inner run ended', done.returncode)\n"
+        "sys.exit(0 if done.returncode == 1 else 1)\n")
+    (outer / "tests" / "workflow_z_real_failure.py").write_text("import sys\nprint('the real failure')\nsys.exit(1)\n")
+    (inner / "tests" / "workflow_fixture_fails.py").write_text("import sys\nprint('a made-up failure')\nsys.exit(1)\n")
+    env = {**os.environ, "RUNNER_TEMP": str(outer / "temp"), "EXPECTED_SHA": SHA, "SHARD": "1", "SHARDS": "1", "MODELRIG_BIN": "/nonexistent"}
+    done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", shard_script], cwd=outer, env=env, capture_output=True, text=True, timeout=120)
+    outer_log = outer / "temp" / "exact-head-python.log"
+    inner_log = inner / "temp" / "exact-head-python.log"
+    kept = outer_log.read_text() if outer_log.exists() else ""
+    check(done.returncode == 1 and "the inner run ended 1" in done.stdout, "the outer run fails on its real failure, and the run inside it ran and failed as made up")
+    check("the earlier test ran" in kept and "===== tests/backend_a.py =====" in kept, "the outer log still holds the test that ran before the run inside it")
+    check("FAILED: tests/workflow_z_real_failure.py (exit 1)" in kept and "the real failure" in kept, "and the real failure that came after")
+    check("workflow_fixture_fails" not in kept and "a made-up failure" not in kept, "and nothing of the made-up failure of the run inside")
+    check(inner_log.exists() and "FAILED: tests/workflow_fixture_fails.py (exit 1)" in inner_log.read_text(), "which is in the inner run's own log")
+    rows = [line.split("\t")[:2] for line in (outer / "temp" / "exact-head-suite" / "shard-1-of-1.tsv").read_text().split("\n")[1:] if line]
+    check(rows == [["tests/backend_a.py", "0"], ["tests/workflow_m_inner.py", "0"], ["tests/workflow_z_real_failure.py", "1"]], "the outer record is the outer run's three tests")
+check("/tmp" not in shard_script and shard_script.count('log="$RUNNER_TEMP/exact-head-python.log"') == 1 and shard_script.count('tee -a "$log"') == 6
+      and shard_script.count(': > "$log"') == 1,
+      "the shard's script names no fixed path: its log and its record are under its own RUNNER_TEMP")
+
 with tempfile.TemporaryDirectory() as tmp:
     tree = Path(tmp)
     stand_in(tree)
@@ -263,7 +308,7 @@ check("pip install -r worker/requirements.txt --break-system-packages" in suite_
       "a shard is set up as the job was before the suite: worker deps, the packaging toolchain, the backend")
 loop = code_of(WORKFLOW_PATH).split(SHARD_STEP, 1)[1].split("      - name:", 1)[0]
 marks = ['[ -e "$f" ] || continue', f'if [ "$f" = "{DELEGATED}" ]; then', "index=$((index + 1))", 'if [ $(( (index - 1) % SHARDS + 1 )) -ne "$SHARD" ]; then',
-         'timeout --signal=TERM --kill-after=30s "${timeout_seconds}s" env PYTHONPATH=worker PYTHONUNBUFFERED=1 python3 -u "$f" 2>&1 | tee -a /tmp/exact-head-python.log',
+         'timeout --signal=TERM --kill-after=30s "${timeout_seconds}s" env PYTHONPATH=worker PYTHONUNBUFFERED=1 python3 -u "$f" 2>&1 | tee -a "$log"',
          "test_status=${PIPESTATUS[0]}", "printf '%s\\t%s\\t%s\\n' \"$f\" \"$test_status\" \"$elapsed\" >> \"$record\"", 'if [ "$test_status" -ne 0 ]; then', "break",
          'exit "$status"']
 places = [loop.find(mark) for mark in marks]
@@ -271,6 +316,10 @@ check(-1 not in places and places == sorted(places),
       "the loop is the one that was there: a missing or delegated file takes no number, the test runs under the same bound, its line is recorded before a failure stops the shard")
 check(CODE.count("for f in tests/") == 1 and "for f in tests/" not in core_job and "Full repository Python suite on exact head\n" not in CODE,
       "the suite is run by the shards only; exact-head-core no longer runs it in one piece")
+failed_log = suite_job.split("- name: Upload exact-head failed Python log", 1)[1].split("\n      - name:", 1)[0]
+check("if: failure()" in failed_log and "path: ${{ runner.temp }}/exact-head-python.log" in failed_log and "if-no-files-found: error" in failed_log
+      and "name: exact-head-python-failure-${{ matrix.shard }}" in failed_log and "/tmp/exact-head-python.log" not in CODE,
+      "the log a failed shard uploads is the one its script wrote, under the runner's temp")
 keep = suite_job.split("- name: Keep the record of what the shard ran", 1)[1]
 check("if: always()" in keep and "name: exact-head-suite-${{ matrix.shard }}" in keep and "if-no-files-found: error" in keep,
       "the record is kept also when the shard failed, and a shard without one fails")
