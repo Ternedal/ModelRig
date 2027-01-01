@@ -18,6 +18,8 @@ $ErrorActionPreference = "Continue"
 $script:Wrong = @()
 function Say($t) { Write-Host "`n######## $t" }
 function Want($ok, $t) { Write-Host "$(if ($ok) {'PASS'} else {'FAIL'}) $t"; if (-not $ok) { $script:Wrong += $t } }
+# A block that stops by itself stops the day too, as it would on the rig.
+trap { Write-Host "FAIL the day stopped: $_`n`n===== REHEARSAL: stopped ====="; exit 1 }
 $Here = $PSScriptRoot
 $Root = (Resolve-Path "$Here\..\..\..").Path
 $Fetched = (Resolve-Path $Fetched).Path
