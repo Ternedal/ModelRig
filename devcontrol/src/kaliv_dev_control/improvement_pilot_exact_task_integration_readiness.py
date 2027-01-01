@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from ._improvement_physical_state_host_control import (
     PhysicalHostStateError,
@@ -844,7 +844,12 @@ def _live_registry():
             trusted_keyring_sha256,
         )
 
-    def get(receipt: Any) -> Mapping[str, Any] | None:
+    def observe(
+        receipt: Any,
+        below_is_live: Callable[[Any], bool] | None,
+        below_inputs: Callable[[Any], Mapping[str, Any] | None] | None,
+    ) -> Mapping[str, Any] | None:
+        """One look at this layer; see the execution transaction for the two walks."""
         entry = records.get(id(receipt))
         if entry is None:
             return None
@@ -854,30 +859,48 @@ def _live_registry():
             pid != os.getpid()
             or receipt_ref() is not receipt
             or evaluation is None
-            or evaluation.evaluation_authenticated is not True
+            or (
+                below_is_live is not None
+                and below_is_live(evaluation) is not True
+            )
             or receipt.sha256 != digest
             or receipt.post_commit_integration_evaluation_sha256
             != evaluation.sha256
             or receipt.trusted_reviewer_keyring_sha256 != keyring_digest
         ):
             return None
-        inputs = evaluation_boundary._get_live_post_commit_integration_evaluation_inputs(
-            evaluation
-        )
+        if below_inputs is None:
+            return None if below_is_live is None else MappingProxyType({})
+        inputs = below_inputs(evaluation)
         if inputs is None:
             return None
         result = dict(inputs)
         result["post_commit_integration_evaluation"] = evaluation
         return MappingProxyType(result)
 
+    def get(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(
+            receipt,
+            evaluation_boundary._observe_live_upwards,
+            evaluation_boundary._observe_live_downwards,
+        )
+
+    def upwards(receipt: Any) -> bool:
+        return observe(receipt, evaluation_boundary._observe_live_upwards, None) is not None
+
+    def downwards(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(receipt, None, evaluation_boundary._observe_live_downwards)
+
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=records.clear)
-    return mark, get
+    return mark, get, upwards, downwards
 
 
 (
     _mark_integration_readiness_authenticated,
     _get_live_integration_readiness_inputs,
+    _observe_live_upwards,
+    _observe_live_downwards,
 ) = _live_registry()
 
 
