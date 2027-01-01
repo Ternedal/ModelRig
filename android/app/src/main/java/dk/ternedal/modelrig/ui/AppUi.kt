@@ -1820,6 +1820,8 @@ private fun ChatScreen(
         val sys = (if (useCloud) store.cloudSystem else store.rigSystem).trim()
         val convo = messages.filter { !it.error }.map { it.role to it.text }
         val history = trimHistory(sys, convo)
+        // What the cloud is sent, also when it only steps in for the rig: the rig's instructions stay with the rig.
+        val cloudHistory = trimHistory(store.cloudSystem.trim(), convo)
         // The pictures this conversation holds, for the rig's "det billede" (#2459).
         val pictureJobs = dk.ternedal.modelrig.ui.chat.MediaTurnJobs.pictures(messages.map { it.mediaJobs })
         val idx = messages.size
@@ -2067,7 +2069,7 @@ private fun ChatScreen(
                         }
                         useCloud -> {
                             val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
-                            CloudClient(key).chatStream(cModel, history, registerCall = hook, imageB64 = imageB64, onDelta = fromCloud(false))
+                            CloudClient(key).chatStream(cModel, cloudHistory, registerCall = hook, imageB64 = imageB64, onDelta = fromCloud(false))
                         }
                         else -> {
                             // Rig chat, local-first with automatic cloud fallback:
@@ -2098,7 +2100,7 @@ private fun ChatScreen(
                                             record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
                                 cloud = cloudKey?.let { key -> { register ->
-                                    CloudClient(key).chatStream(cModel, history, registerCall = sent(register), onDelta = fromCloud(true))
+                                    CloudClient(key).chatStream(cModel, cloudHistory, registerCall = sent(register), onDelta = fromCloud(true))
                                 } },
                             )
                         }
@@ -2232,6 +2234,8 @@ private fun ChatScreen(
         // turn's -- so the question, the body's last user message and the client id agree.
         val convo = dk.ternedal.modelrig.logic.TurnHistory.forRetry(messages, i) { it.error }.map { it.role to it.text }
         val history = trimHistory(sys, convo)
+        // What the cloud is sent, also when it only steps in for the rig: the rig's instructions stay with the rig.
+        val cloudHistory = trimHistory(store.cloudSystem.trim(), convo)
         if (history.lastOrNull() != ("user" to t)) return@retry
         val pictureJobs = dk.ternedal.modelrig.ui.chat.MediaTurnJobs.pictures(
             messages.filterIndexed { idx2, _ -> idx2 != i }.map { it.mediaJobs },
@@ -2367,7 +2371,7 @@ private fun ChatScreen(
                         }
                         useCloud -> {
                             val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
-                            CloudClient(key).chatStream(cModel, history, registerCall = hook, onDelta = fromCloud(false))
+                            CloudClient(key).chatStream(cModel, cloudHistory, registerCall = hook, onDelta = fromCloud(false))
                         }
                         else -> {
                             // Same local-first cloud fallback as the main send
@@ -2393,7 +2397,7 @@ private fun ChatScreen(
                                             record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
                                 cloud = cloudKey?.let { key -> { register ->
-                                    CloudClient(key).chatStream(cModel, history, registerCall = sent(register), onDelta = fromCloud(true))
+                                    CloudClient(key).chatStream(cModel, cloudHistory, registerCall = sent(register), onDelta = fromCloud(true))
                                 } },
                             )
                         }
