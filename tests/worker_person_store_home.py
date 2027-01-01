@@ -521,6 +521,14 @@ class Home(unittest.TestCase):
         real = self.data / "real.json"
         who = self.with_text("A", real)
         (self.data / "is").mkdir()
+        for place in (self.data / "is" / ".." / "real.json", os.path.join(str(self.data), "absent", "..", "real.json")):  # without any link
+            with self.subTest(place), mock.patch.dict(os.environ, {PERSONS_STORE_ENV: str(place)}):
+                if os.path.exists(place):
+                    self.assertEqual((self.everybody(), backup.main(["create", "--out", str(self.root / "backups")])), ({who}, 0))
+                    continue
+                self.assertEqual(self.everybody(), {"?"})
+                self.assertRaises(person_registry.NotMoved, self.start)
+                self.assertRaisesRegex(OSError, "leads back", backup.create, str(self.root / "backups"))
         ways = {"straight": ("real.json", True), "back out of one that is there": ("is/../real.json", True), "out of one that is not": ("absent/../real.json", os.name == "nt"),
                 "to nothing": ("gone.json", False), "in a ring": ("alias.json", False)}
         for name, (to, leads) in ways.items():
@@ -636,8 +644,8 @@ class Home(unittest.TestCase):
         from app.person_api import build_person_router
         b, a = self.with_text("B"), self.with_text("A")
         held, whole = PersonRegistry.open_whole(registry_path()), json.loads(self.home.read_text(encoding="utf-8"))
-        before = held.as_it_is()
-        wrong = ({**whole, "schema": "another"}, {**whole, "persons": [whole["persons"][0], {}]}, {**whole, "persons": [whole["persons"][0], {**whole["persons"][1], "body_revisions": [{"no": 1}]}]}, [])
+        before, other = held.as_it_is(), {**whole["persons"][0], "display_name": "Et andet navn"}
+        wrong = ({**whole, "schema": "another"}, {**whole, "persons": [other, {}]}, {**whole, "persons": [other, {**whole["persons"][1], "body_revisions": [{"no": 1}]}]}, [])
         for doc in wrong:
             self.home.write_text(json.dumps(doc), encoding="utf-8")
             with self.assertRaises(Exception):
@@ -686,6 +694,7 @@ class Home(unittest.TestCase):
                     self.home.write_bytes(bad)
                     silent = backup.create(out)
                     self.home.write_bytes(whole)
+                self.assertIn("damaged", backup._read_manifest(archive)["files"][DEFAULT_STORE])
                 self.assertNotIn("damaged", backup._read_manifest(silent)["files"][DEFAULT_STORE])
                 for one in (archive, silent):
                     told = backup.verify(one)
