@@ -848,6 +848,7 @@ class Home(unittest.TestCase):
                 whole = quietly(lambda: backup.main(["create", "--out", out])) == 0
                 done = quietly(lambda: migrate_data.run(True, False)) == 0
                 self.assertEqual(whole, started)
+                self.assertTrue(done or not started)
                 ends["done" if done else "not done"] += 1
                 if done:  # also what was not begun, and so was the tool's to do
                     self.start()
@@ -863,6 +864,20 @@ class Home(unittest.TestCase):
                 self.start()
                 self.assertEqual((self.home.read_bytes(), quietly(lambda: backup.main(["create", "--out", out]))), (newest[-1], 0))
         self.assertTrue(all(count > 50 for count in ends.values()), ends)
+
+    def test_none_of_two_that_differ_is_put_in_the_data_root(self):
+        """Neither if a move was begun, and the one in the data root has been moved away since."""
+        self.choose(self.old, "A")
+        with mock.patch("app.person_registry.os.rename", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.start()
+        moving = self.repo / (DEFAULT_STORE + person_registry.MOVING)
+        shutil.copy(self.old, moving)
+        PersonRegistry(self.old).create_person("B")
+        self.home.unlink(missing_ok=True)
+        before = self.everywhere()
+        self.assertRaises(person_registry.NotMoved, self.start)
+        self.assertEqual(migrate_data.run(True, False), 1)
+        self.assertEqual((self.everywhere(), self.home.exists()), (before, False))
 
     def test_an_old_folder_that_is_gone_does_not_end_the_move(self):
         self.choose(self.old, "A")
