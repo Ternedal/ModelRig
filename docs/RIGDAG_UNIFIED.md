@@ -8,8 +8,7 @@
 > ikke et bevis, og ingen gate læser den.
 
 **Dagen kan først lægges fast, når** der står én fuld SHA på #2275, som er reviewet og grøn og har begge prøver med:
-`docs/RIGDAG_HUKOMMELSE.md` og Experience' `RIGDAG_SAMME_KALIV.md` (#2813). Den sidste var ikke på `main`, da dette
-blev skrevet. Mangler den i checkouten, er dens trin IKKE PRØVET.
+`docs/RIGDAG_HUKOMMELSE.md` og `docs/RIGDAG_SAMME_KALIV.md`.
 
 Kittet er **ikke en release**: der er intet tag og ingen updater, og releasens egne beviser skal tages på releasens
 egne filer.
@@ -105,7 +104,7 @@ testenheden, siger `ready` MANGLER til telefonen; det er, som det skal være.
 | 1 | Start prøvens rig, og par telefon og pc | | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 0. Brug `$Dag\python\Scripts\python.exe` som Python |
 | 2 | Husk, brug, ret og glem. Samtaler på tværs, adgang, sletning og backup | 1, 2 | Samme side, afsnit 1, fra øverst til nederst |
 | 3 | Når noget går i stykker | 1, 2 | Samme side, afsnit 2 |
-| 4 | Samme Kaliv på skrift og i tale | 3 | `RIGDAG_SAMME_KALIV.md`, afsnit 1 og 2 |
+| 4 | Samme Kaliv på skrift og i tale | 3 | `docs/RIGDAG_SAMME_KALIV.md`, afsnit 1 og 2 |
 | 5 | Apperne i hånden på telefon, tablet og pc | 4 | Samme side, afsnit 3 |
 | 6 | Skriv `stop`, og start appliancen. Testtelefonen skal ikke parres med den | | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 3 |
 | 7 | Det, der er ændret siden sidste release | | [Riglisten, A0](https://github.com/Ternedal/ModelRig/issues/2390#issuecomment-7836505622) |

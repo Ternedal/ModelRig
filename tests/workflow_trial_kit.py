@@ -271,7 +271,7 @@ with tempfile.TemporaryDirectory() as temp:
                        "a list without android": {"u0": "package:a.b\n"}}.items():
         phone_says(two, **says)
         check(not phone_ready(), f"{what}: not ready")
-    for users in (None, "", "Users:\n", "Users:\n\tUserInfo{10:x:30} running\n", "Users:\n\tUserInfo{0:x:13} running\nError: no\n", "\tUserInfo{0:x:13}\n"):
+    for users in (None, "", "Users:\n", "Users:\n\tUserInfo{10:x:30} running\n", "Users:\n\tUserInfo{0:x:13} running\nError: no\n", "\tUserInfo{0:x:13}\n", "Warning\n\tUserInfo{0:x:13}\n"):
         phone_says(users)
         check(not phone_ready(), f"the profiles {users!r} are not ready")
 
@@ -571,8 +571,9 @@ check([one.split()[0] for one in used] == ["ready", "phone", "pc"], "the page us
 for one in used:
     words = [{"$Sha": A, "$Model": "no-such-model", "$Dag\\kit": "x", "$Dag\\pc": "y"}.get(w.strip('"'), w) for w in one.split()]
     check("$" not in "".join(words) and run(*words)[0] == 1, f"the page's {words[0]} command is one the tool takes")
-blocks = "\n".join(re.findall(r"```powershell\n(.*?)```", page, re.S))
-check(not re.search(r"^\s*(?:&\s+)?(?:adb|java)\b|-jar", blocks, re.M), "the page installs and starts nothing past the tool")
+for name in ("RIGDAG_UNIFIED.md", "RIGDAG_SAMME_KALIV.md", "RIGDAG_HUKOMMELSE.md"):
+    blocks = "\n".join(re.findall(r"```powershell\n(.*?)```", code_of(ROOT / "docs" / name), re.S))
+    check(not re.search(r"^\s*(?:&\s+)?(?:adb|java)\b|-jar", blocks, re.M), f"{name} installs and starts no app past the tool")
 check("-f sha=$Sha" in page and '"kaliv-trial-kit-$Sha"' in page, "the page asks for and fetches that SHA's kit")
 for path in set(re.findall(r"`(docs/[\w.]+\.md)`", page)):
     check((ROOT / path).is_file(), f"{path} is there")

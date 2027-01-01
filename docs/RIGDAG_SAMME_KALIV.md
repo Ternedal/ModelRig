@@ -15,19 +15,10 @@ Kun opdigtede oplysninger. En grøn prøve tænder ikke for noget.
 - Rig, telefon og pc som i RIGDAG_HUKOMMELSE.md, afsnit 0. Tablet, hvis den er ved hånden; ellers IKKE PRØVET.
 - **Dine egne samtaler skal holdes helt udenfor.** Prøven ændrer parring og indstillinger i appen, og at lægge den
   gamle udgave tilbage gendanner dem ikke.
-  - **Telefon og tablet:** brug en enhed, der ikke har din daglige Kaliv. Installér ikke oven i den. Har du ingen, er
-    enhedens trin IKKE PRØVET.
-  - **Pc:** luk den daglige Kaliv helt, og start prøvens udgave med sin egen mappe til data (jar-filen er kittets):
-
-    ```powershell
-    $Pc = "$env:USERPROFILE\kaliv-proeve-pc"
-    if (Test-Path $Pc) { throw "$Pc findes allerede" }
-    New-Item -ItemType Directory $Pc | Out-Null
-    java "-Duser.home=$Pc" -jar "<jar-filen>"
-    ```
-
-    Gå kun videre, når appen er **tom og ikke parret**. Ser du en af dine egne samtaler, så luk den og stop. Bruges
-    appen igen i samme prøve, er det kun den sidste linje, i samme vindue. Mappen kan slettes bagefter.
+  - **Telefon og tablet:** brug en enhed, der ikke har din daglige Kaliv. Har du ingen, er enhedens trin IKKE PRØVET.
+  - **Pc:** luk den daglige Kaliv helt. Prøvens udgave har sin egen mappe til data.
+  - Begge apper lægges på og startes **kun** med kommandoerne i RIGDAG_UNIFIED.md, afsnit 2. De kontrollerer først, at de
+    daglige data ikke kan blive ramt. Gå kun videre, når pc-appen første gang er **tom og ikke parret**.
 - Læg på forhånd tekstfilen til trin 6 på telefonen.
 - **Dokumenter** kræver modellen `nomic-embed-text` i `ollama list`.
 - **Tale** kræver, at prøvens Python også har pakkerne i `worker\requirements-release-voice.txt`. Uden dem er afsnit 2
