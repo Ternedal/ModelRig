@@ -7,6 +7,11 @@
 > og kan ikke tage fejl om, hvad der er på `main`. Denne fil er en **plan** — hvad
 > der er tilbage, hvem der ejer det, og hvad der afhænger af hvad.
 
+[Leveranceplanen for Unified](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237) angiver rækkefølgen efter V1.
+[Prøven for 2.0.23](docs/RIGDAG_V1.md) dokumenterer resultaterne.
+
+## Tidligere plan
+
 Afledt af den strategiske analyse (1.58.107) og task-registeret `09_TASK_REGISTER.md` (ikke i repoet).
 Rækkefølgen følger `ROADMAP.md`: **Prove → Scheduler → Agent 3-pilot →
 Capabilities → Product**.

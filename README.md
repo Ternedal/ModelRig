@@ -1,6 +1,6 @@
 # ModelRig
 
-_Documentation baseline: 2026-10-01 · V1 convergence / release-candidate preparation._
+[Download Kaliv](https://kaliv.dk/download.html) · [Release history](https://github.com/Ternedal/ModelRig/releases) · [Unified plan](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237)
 
 A local-first AI platform: run models on your own hardware via Ollama, reach them
 from a desktop app (**Kaliv** on Windows), an Android phone (**Kaliv**), and the **Kaliv VR** OpenXR client, with
@@ -25,7 +25,7 @@ runtime paths stay behind explicit opt-in gates.
 
 ```mermaid
 flowchart LR
-    VIS["VisionRig\nPerceptionEvent/v4 · scene/depth/IR\nRC baseline · physical qualification pending"] -.-> ADM["Vision admission\nloopback-only · default-off"]
+    VIS["VisionRig\nPerceptionEvent/v4 · scene/depth/IR\nPhysical perception passed for v2.0.23"] -.-> ADM["Vision admission\nloopback-only · default-off"]
     ADM -.-> WE["WorldEvidence\nepistemic_status=inferred"]
     WE -.-> CC["Consciousness Core\nSelfState · WorldState · time · sleep/wake\nC31 lived continuity\nLANDED · DEV ACTIVE / release default-off"]
 
@@ -36,7 +36,7 @@ flowchart LR
     CC -. "experience / recall refs" .-> M4["Memory 4\ndurable autobiographical memory"]
 
     MR -->|BodyCue| BR["BodyRig\nPhotoreal V2 · body identity · Motor State\ndigital-twin authority · physical gates pending"]
-    MR <--> VR["VoiceRig\nvoice/audio + timing authority\nV1 software path · physical acceptance pending"]
+    MR <--> VR["VoiceRig\nvoice/audio + timing authority\nPhysical voice test passed for v2.0.23"]
 
     subgraph K["Kaliv product surfaces"]
         KA["Kaliv Android"]
@@ -55,31 +55,32 @@ flowchart LR
     class CC,ADM,A3 dormant;
 ```
 
-## V1 convergence boundary
+## Kaliv V1 and Unified
 
-The V1 candidate is now defined as one exact, cross-repository evidence set rather
-than independent subsystem "green" states:
+[Kaliv 2.0.23](https://github.com/Ternedal/ModelRig/releases/tag/v2.0.23) shipped on 25 December 2026.
+On 27 December the [operator recorded all seven V1 checks as passed](https://github.com/Ternedal/ModelRig/issues/2275#issuecomment-8117607579).
+They cover the pinned software, lifecycle continuity, physical perception, voice,
+latency, recovery and repository authority. The [rig log](docs/RIGDAG_V1.md)
+records the procedure and retries. The result belongs to those four revisions.
+Production activation remained off. The experimental reasoning route produced
+one reply in four turns. Passing the timing check says nothing about answer quality.
 
-```mermaid
-flowchart LR
-    MR["ModelRig exact SHA"]
-    BR["BodyRig exact SHA"]
-    VIS["VisionRig exact SHA"]
-    VOI["VoiceRig exact SHA"]
-    SW["software_exact_green\nall four exact revisions"]
-    PHY["physical evidence\nBodyRig · VisionRig · VoiceRig · clients"]
-    REL["Kaliv system release manifest\nall mandatory gates PASS"]
-    SIGN["signed release artifact"]
+[ADR-SYS-001](docs/system/ADR-SYS-001_V1_AND_EMBODIED_RELEASES.md) reserves
+physical likeness, digital twin M6 and the live Android body for Kaliv Embodied.
 
-    MR --> SW
-    BR --> SW
-    VIS --> SW
-    VOI --> SW
-    SW --> PHY --> REL --> SIGN
-```
+### What changed after the release
 
-Software qualification cannot substitute for physical evidence, and subsystem
-production authority does not automatically activate Kaliv as a whole.
+At [the 31 December checkpoint](https://github.com/Ternedal/ModelRig/tree/d28ac93b66c051c6021c324c745e19fb139a95f4),
+the next user test was to start a conversation on Windows and continue it on
+Android. The [Unified plan](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237) distinguishes that first usable version
+from completion across all clients.
+
+| Area | In the development code | Evidence still needed |
+|---|---|---|
+| [Conversations](docs/system/UNIFIED_U1_CONVERSATION_AUTHORITY.md) | The rig can hold conversations for authorised devices. Clients handle retries and deletions. | Resume after disconnect and restart, revoke access and verify deletion on the other device. |
+| [Personal memory](docs/system/UNIFIED_U2_PERSONAL_MEMORY.md) | [Per-device grants](https://github.com/Ternedal/ModelRig/pull/2744), store isolation and [backup retention](https://github.com/Ternedal/ModelRig/pull/2769). Off by default. | [Synthetic two-device trial](docs/RIGDAG_HUKOMMELSE.md) and [conversation backup and restore](https://github.com/Ternedal/ModelRig/pull/2789). |
+| [Android](android/README.md) | Search messages, identify cloud replies and [resume the last chat](https://github.com/Ternedal/ModelRig/pull/2791). | Check phone and tablet layouts, rotation and attachment controls on hardware. |
+| Tasks and voice | The plan calls for task handover and [consistent spoken and typed replies](https://github.com/Ternedal/ModelRig/pull/2792). | Demonstrate permissions, resumption and consistent behaviour on the target devices. |
 
 See **[docs/KALIV_SYSTEM_DEFINITION.md](docs/KALIV_SYSTEM_DEFINITION.md)** for
 the canonical whole-system definition, authority map, cognitive-continuity model,
@@ -170,8 +171,8 @@ flowchart TB
 
     subgraph Authorities["Independent authorities / engines"]
         direction LR
-        Voice["VoiceRig<br/>voice + timing<br/>physical acceptance pending"]
-        Vision["VisionRig<br/>PerceptionEvent/v4 · scene/depth/IR<br/>physical qualification pending"]
+        Voice["VoiceRig<br/>voice + timing<br/>physical test passed for v2.0.23"]
+        Vision["VisionRig<br/>PerceptionEvent/v4 · scene/depth/IR<br/>physical test passed for v2.0.23"]
         BodyRig["BodyRig<br/>Photoreal V2 · body identity + Motor State<br/>physical likeness/acceptance pending"]
         Sky["SkyPlayer-Engine<br/>XR / media"]
     end
@@ -369,8 +370,8 @@ See `KRAVSPEC_V5_TOOLS.md`.
 fail-soft system endpoints and closed route allowlists, and proxies the rest;
 gate, whitelist and audit live in the worker, so an old or tampered client cannot find a friendlier backend.
 
-Cloud fallback (desktop): if local is down/insufficient →
-Ollama Cloud (https://ollama.com, model `:cloud`) with `OLLAMA_API_KEY`.
+Desktop cloud fallback requires an explicit opt-in and a cloud key. A key alone
+does not enable it. See [data flow and cloud settings](SECURITY.md).
 
 - **backend/** — Go, stdlib only. Device pairing (short `XXXX-XXXX` codes) →
   hashed bearer tokens, device list + **revoke**, brute-force **rate limiting** on

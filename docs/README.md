@@ -11,6 +11,14 @@ Repository-tilstand står ikke her. Den aktuelle tilstand genereres i
 [`ACTIVATION_READINESS.md`](../ACTIVATION_READINESS.md); udgivelser står under
 GitHub Releases.
 
+## Fra Kaliv V1 til Unified
+
+- [Rigprøven for 2.0.23](RIGDAG_V1.md) og [manifestets syv resultater](https://github.com/Ternedal/ModelRig/issues/2275#issuecomment-8117607579) dokumenterer V1.
+- [Planen for Unified](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237) beskriver den første brugbare udgave og de resterende mål.
+- [U1 – samtaler](system/UNIFIED_U1_CONVERSATION_AUTHORITY.md) beskriver, hvordan Windows og Android bruger riggen, også ved genstart, sletning og tab af forbindelse.
+- [U2 – personlig hukommelse](system/UNIFIED_U2_PERSONAL_MEMORY.md) beskriver adgang pr. enhed og adskillelsen fra Agent 3.
+- [Prøven på to enheder](RIGDAG_HUKOMMELSE.md) bruger opdigtede oplysninger. Se også [backup og gendannelse](../scripts/BACKUP.md).
+
 ## System
 
 - [KALIV_SYSTEM_DEFINITION.md](KALIV_SYSTEM_DEFINITION.md) — systemdefinitionen: kanonisk produktdefinition og helsystem-arkitektur. *Levende reference.*

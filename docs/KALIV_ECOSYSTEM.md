@@ -29,7 +29,7 @@
 | [KalivHub](https://github.com/Ternedal/KalivHub) | Home client: Home Assistant → Google Cast sender for a Nest Hub (private repository) | None on `main` |
 | [KalivHub-Receiver](https://github.com/Ternedal/KalivHub-Receiver) | The Cast receiver page shown on the Nest Hub | None on `main` |
 | [SkyPlayer-Engine](https://github.com/Ternedal/SkyPlayer-Engine) | Unity/OpenXR playback and passthrough package | `vr/` consumes it as a pinned package |
-| [Kaliv](https://github.com/Ternedal/Kaliv) | The public project site, kaliv.dk | The site states release and proof status by hand |
+| [Kaliv](https://github.com/Ternedal/Kaliv) | The public project site, kaliv.dk | The site builds both languages from a reviewed release and evidence record |
 
 ## Local services and ports
 
@@ -126,8 +126,8 @@ There is no KalivHub code on ModelRig `main`.
 
 ## KalivNexus
 
-No integration. KalivNexus does not call ModelRig, and ModelRig does not call
-KalivNexus.
+KalivNexus can [export and verify an offline capability snapshot](https://github.com/Ternedal/KalivNexus/blob/main/docs/CAPABILITY_SNAPSHOT.md).
+No runtime integration exists in either direction. A snapshot grants no tool access.
 
 ## SkyPlayer-Engine
 
@@ -138,5 +138,7 @@ the engine's player.
 ## Kaliv (the site)
 
 The site at kaliv.dk publishes a machine-readable manifest, `project.json`,
-and a text version, `llms.txt`. Both state the latest release and the proof
-status by hand, so they can lag behind this repository.
+and a text version, `llms.txt`. The site builds both from [the reviewed source](https://github.com/Ternedal/Kaliv/blob/main/project.json).
+The [release check](https://github.com/Ternedal/Kaliv/actions/workflows/release-drift.yml)
+reports drift. Review the [published assets](https://github.com/Ternedal/ModelRig/releases) separately from the
+[recorded V1 result](https://github.com/Ternedal/ModelRig/issues/2275#issuecomment-8117607579). A newer download does not inherit the previous result.

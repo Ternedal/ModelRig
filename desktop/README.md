@@ -2,22 +2,21 @@
 
 Desktop chat client for ModelRig with **local-first routing and Ollama Cloud fallback**.
 
-> **Compile-verified** (2026-07-04): builds clean here (`./gradlew build` →
-> `BUILD SUCCESSFUL`, Kotlin 2.0.21 + Compose Multiplatform 1.7.0). **Not run**
-> — no display in the build sandbox, so actual on-screen behavior is still
-> unverified at that checkpoint. The feature gaps listed then (palette, markdown,
-> persistence, system prompts, RAG) have since been closed — see "Next" below;
-> the original V2 desktop-parity audit is in `HISTORY.md` §4 pt. 5.
+## Continuing a conversation
+
+The [rig conversation path](../docs/system/UNIFIED_U1_CONVERSATION_AUTHORITY.md)
+covers saved replies, retry after reopening and deletions from another device.
+Use the [two-device test](../docs/RIGDAG_HUKOMMELSE.md) for personal memory
+on development builds after 2.0.23. Memory has its own device permission.
+A detail quoted in a saved answer remains readable with conversation access.
 
 ## What it does
 - Talks to any Ollama-compatible `/api/chat` endpoint.
 - **Local source** can point at either local Ollama (`http://localhost:11434`,
   path `/api/chat`) or the ModelRig backend (`http://host:8080`, path
   `/api/v1/chat` + device token).
-- **Cloud fallback**: if the local source fails (rig down, model not pulled, HTTP
-  error) and an `OLLAMA_API_KEY` is set, it transparently retries against Ollama
-  Cloud (`https://ollama.com`, model e.g. `gpt-oss:120b-cloud`). The header shows
-  `RIG` or `CLOUD` so you always know who answered.
+- **Cloud fallback** is off by default. It requires both explicit opt-in and a
+  configured cloud key. Earlier turns stay local. See [cloud policy](../SECURITY.md).
 - **System prompt per source** (local + cloud, own field each in Settings):
   prepended as a `role:"system"` message before sending. Known simplification —
   the prompt follows the *preferred* source (the `preferLocal` toggle), not

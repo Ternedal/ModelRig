@@ -5,6 +5,8 @@
 > og kan ikke tage fejl om hvad der er på main, fordi de ikke husker — de regner
 > efter.
 >
+> [Leveranceplanen for Unified](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237) og [prøven for 2.0.23](docs/RIGDAG_V1.md) supplerer historikken nedenfor.
+>
 > Den her fil er **beslutninger og historie**. Den pegede før på `ROADMAP.md` og
 > `SECURITY.md` som autoritet; begge var selv driftet.
 > 13/7-2026: audit-P0/P1 lukket (1.58.1/1.58.2); VERSION-kilde + CI-gate indført; roadmap fornyet.

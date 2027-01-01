@@ -4,6 +4,12 @@ Milestone U2-M1 (#2655) under #2264; execution annex #2541 (G18, journey J3). It
 ([closure](../memory/MEMORY_4_CLOSURE.md)) and adds no second store. Every memory flag is off by
 default, and nothing here changes that. All data in tests is synthetic.
 
+**31 December 2026 checkpoint.** [The two-device implementation](https://github.com/Ternedal/ModelRig/pull/2744)
+and [store and retention changes](https://github.com/Ternedal/ModelRig/pull/2769) landed after the V1 release.
+[Conversation backup](https://github.com/Ternedal/ModelRig/pull/2789) was still separate work.
+The [physical trial](../RIGDAG_HUKOMMELSE.md) must use matching builds and synthetic data.
+For backup coverage and the limits of the 30-day cleanup see [BACKUP.md](../../scripts/BACKUP.md).
+
 ## 1. Audit (M1a), on `main` `c9c3eaa7`
 
 | Question | Answer in the code |
@@ -117,7 +123,7 @@ Personal memory must not be switched on for real data until each of these is clo
    See `scripts/BACKUP.md`.
 4. A physical run on Windows and Android.
 5. **One writer at a time, and a durable device store.** Handled in the code (U2-M1g), not tried on the rig; open
-   until it has landed and been tried there.
+   until verified on the rig.
    - **One backend.** The backend takes a lock beside the device store (`<file>.lock`) before it reads it, and holds
      it until the process has ended. A second one waits 10 seconds and then does not start.
      A link leads to the same lock, and a store with a hard link is refused.

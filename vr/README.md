@@ -6,6 +6,13 @@ It is a Unity/OpenXR client for Meta Quest. It talks to the same ModelRig backen
 
 For the whole-product context, see [`docs/KALIV_SYSTEM_DEFINITION.md`](../docs/KALIV_SYSTEM_DEFINITION.md). Kaliv VR is the embodied presentation surface; it does not move body, voice or cognition authority into the renderer.
 
+## Testing on Quest
+
+[Kaliv 2.0.23](https://github.com/Ternedal/ModelRig/releases/tag/v2.0.23) ships no Quest APK.
+Build from source using the [pinned engine](Packages/manifest.json).
+Track the [headset trial](https://github.com/Ternedal/ModelRig/issues/2404) separately from the
+[system V1 result](https://github.com/Ternedal/ModelRig/issues/2275#issuecomment-8117607579) and the BodyRig likeness checks.
+
 ## Architecture
 
 ```mermaid
