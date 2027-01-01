@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """scripts/personal_memory_trial.py refuses what it must (U2-M1d). Starting and isolating the two
 processes is tested by tests/backend_personal_memory_journey.py, which starts them through it."""
+import http.client
 import importlib.util
 import io
+import json
 import os
 import shutil
 import socket
@@ -91,7 +93,8 @@ class Stranger:
 
             def do_GET(self):
                 asked.append((self.command, self.path, self.headers.get("X-Admin-Key")))
-                body = b'{"code":"NOT-OURS","models":[{"name":"m"}]}'
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))  # left unread, Windows can throw the answer away
+                body = b'{"code":"NTRS-NTRS","models":[{"name":"m"}]}'
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -305,6 +308,7 @@ s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
             it = self.trial()
             it.folder = trial.new_folder()
             it._uses = [it.folder]
+            it.begin_reading = lambda: None  # these processes pair nobody
 
             def read(_prompt):
                 word = next(typed)
@@ -400,7 +404,7 @@ s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
         handler, answer = stranger.server.RequestHandlerClass, stranger.server.RequestHandlerClass.do_GET
         handler.do_POST = lambda h: (seen.append((h.headers.get("Connection"), h.headers.get("Content-Length"))), answer(h))
         with mock.patch.object(it, "port", stranger.server.server_port), mock.patch.object(it, "may_be_asked"):
-            self.assertEqual(it.pairing_code(), "NOT-OURS")
+            self.assertEqual(it.pairing_code(), "NTRS-NTRS")
             self.assertEqual(it.ask("POST", "/x", {"a": 1})[0], 200)
         self.assertEqual(seen, [(None, "0"), (None, "8")])
 
@@ -690,21 +694,656 @@ class Checks(unittest.TestCase):
 class AtTheRig(unittest.TestCase):
     def test_a_name_must_name_one_device(self):
         it = mock.Mock(lost=None)
-        it.devices.return_value = {"1": "Telefon", "2": "pc", "3": "pc"}
-        it.grant.side_effect = [200, 503]
-        typed, said = iter(["adgang telefon", "adgang pc", "adgang ur", "adgang", "fratag Telefon", "hjælp", "stop"]), []
+        it.devices.return_value = [("1", "Telefon", []), ("2", "pc", []), ("3", "pc", [])]
+        it.grant.side_effect = [200, 200, 503]
+        typed, said = iter(["adgang hukommelse telefon", "adgang samtaler Telefon", "adgang samtaler pc", "adgang hukommelse ur", "adgang telefon", "adgang", "fratag Samtaler  Telefon", "hjælp", "stop"]), []
         trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
-        self.assertEqual(it.grant.call_args_list, [mock.call("1", give=True), mock.call("1", give=False)])
+        self.assertEqual(it.grant.call_args_list, [
+            mock.call("1", give=True, what="personal-memory"), mock.call("1", give=True, what="conversations"), mock.call("1", give=False, what="conversations")])
+        self.assertEqual(sum("Skriv, hvad det gælder" in line for line in said), 2)  # which of the two is never guessed
         self.assertIn("  Gjort.", said)
         self.assertIn("også efter at mindet er glemt", "\n".join(said))  # a condition of Anders' choice of 29/12
         self.assertTrue(any("Ikke bekræftet (503)" in line for line in said))
         told = []
         it.grant.side_effect = lambda *_a, **_k: told.append("\n".join(said)) or 200
-        for word, before in (("adgang", True), ("fratag", False)):
+        for word, before in (("adgang hukommelse", True), ("adgang samtaler", True), ("fratag hukommelse", False)):
             said.clear()
             typed = iter([f"{word} telefon", "stop"])
             trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
             self.assertEqual("også dem uden adgang til hukommelsen" in told[-1], before)  # said before it is given
+
+    def _said(self, it, *typed):
+        typed, said = iter([*typed, "stop"]), []
+        trial.at_the_rig(it, say=said.append, read=lambda _p: next(typed))
+        return said[1:]
+
+    def test_the_devices_are_shown_with_their_access_and_told_apart(self):
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        it = trial.Trial(folder, "backend", model="m", admin_key="k")
+        self.assertEqual(self._said(it, "enheder"), ["  Ingen endnu."])
+
+        def given(*grants):
+            Path(it.env["MODELRIG_DATA"]).write_text(json.dumps({"devices": [
+                {"id": "a1", "name": "Telefon", "grants": list(grants)}, {"id": "b2", "name": "pc"}, {"id": "c3", "name": "PC", "grants": ["personal_memory"]}]}), encoding="utf-8")
+        given("conversations", "personal_memory")
+        self.assertEqual(self._said(it, "enheder"), ["  Telefon: samtaler og hukommelse\n  pc (id b2): ingen adgang\n  PC (id c3): hukommelse"])
+        given("personal_memory")
+        self.assertIn("  Telefon: hukommelse\n", self._said(it, "enheder")[0])
+        with mock.patch.object(it, "grant", return_value=200) as grant:
+            said = self._said(it, "adgang samtaler pc", "adgang samtaler c3", "adgang samtaler")
+        grant.assert_called_once_with("c3", give=True, what="conversations")
+        self.assertIn("2 enheder hedder 'pc'", said[0])
+        self.assertIn("0 enheder hedder ''", said[-1])
+
+    def test_a_code_is_shown_only_if_it_is_one(self):
+        for code in ("23AZ-89YW", "AAAA-BBBB"):
+            it, _ = self._asked((200, {"code": code, "expires_in_seconds": 300}))
+            self.assertEqual(self._said(it, "par"), [f"  Kode: {code}"])
+        for answer in (*({"code": code} for code in (None, 123456, 1.5, True, "", "123456", "AAAA-BBB", "AAAABBBB", "aaaa-bbbb", "AAAA-BBBO", "AAAA-BBB1", " AAAA-BBBB", "AAAA-BBBB\n", "ＡAAA-BBBB", ["AAAA-BBBB"], {})),
+                       {}, [], None, "AAAA-BBBB", "{", "[" * 100000):
+            with self.subTest(str(answer)[:40]):
+                it, _ = self._asked((200, answer if isinstance(answer, str) and answer != "AAAA-BBBB" else json.dumps(answer)))
+                [said] = self._said(it, "par")
+                self.assertTrue(said.startswith("  Ingen kode: "), said)
+
+    def test_a_list_of_devices_that_cannot_be_read_is_not_nobody(self):
+        it, _ = self._asked()
+        file = Path(it.env["MODELRIG_DATA"])
+        one = {"id": "a1", "name": "pc"}
+        for text in ("{}", '{"devices": null}', '{"devices": []}'):
+            file.write_text(text, encoding="utf-8")
+            self.assertEqual(self._said(it, "enheder"), ["  Ingen endnu."])
+        for what in ("", "{", "[]", "null", "[" * 100000, '{"devices": [], "devices": []}', *(json.dumps({"devices": devices}) for devices in (
+                {}, "", 0, False, [None], [{}], [{"id": "a1"}], [{"id": 1, "name": "pc"}], [{"id": "", "name": "pc"}], [{"id": "a1", "name": None}], [one, one],
+                [{**one, "grants": "conversations"}], [{**one, "grants": {"conversations": True}}], [{**one, "grants": [1]}]))):
+            file.write_text(what, encoding="utf-8")
+            with self.subTest(what[:60]), mock.patch.object(it, "grant") as grant:
+                said = self._said(it, "enheder", "adgang samtaler pc")
+                self.assertTrue(said[0].startswith("  Ikke set: ") and said[1].startswith("  Ikke gjort: "), said)
+                grant.assert_not_called()
+        file.write_bytes(b'{"devices": [{"id": "a1", "name": "\xff"}]}')
+        self.assertTrue(self._said(it, "enheder")[0].startswith("  Ikke set: "))
+
+    def test_what_the_rig_has_is_shown_or_it_is_said_that_it_was_not_seen(self):
+        it, long = mock.Mock(lost=None), "ord " * 39 + "sidst"
+        there = [("i1", 5, "Digt", [("user", "a"), ("assistant", "b"), ("user", "Et\nkort  digt"), ("assistant", long)]), ("i2", 1, "", [])]
+        it.on_the_rig.side_effect = [there, there, there, [], trial.Refused("Riggen svarede 503.")]
+        self.assertEqual(self._said(it, "samtaler", "samtaler I1", "samtaler i3", "samtaler", "samtaler i1"), [
+            f"  Digt: 4 beskeder (id i1, revision 5)\n    spurgt: Et kort digt\n    svaret: {long[:100]} ...\n  (uden titel): 0 beskeder (id i2, revision 1)\n  I alt 2.",
+            f"  Digt: 4 beskeder (id i1, revision 5)\n    spurgt: a\n    svaret: b\n    spurgt: Et kort digt\n    svaret: {long}\n  I alt 2.",
+            "  Riggen har ikke samtalen i3. I alt 2.", "  Riggen har ingen samtaler.", "  Ikke set: Riggen svarede 503."])  # each in one piece
+
+    def _asked(self, *answers):
+        """A trial whose rig gives these answers, one after the other: a status and a body, or what is raised."""
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        it = trial.Trial(folder, "backend", model="m", admin_key="k")
+        given = iter(answers)
+
+        def ask(*_a, **_k):
+            answer = next(given)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer[0], answer[1] if isinstance(answer[1], str) else json.dumps(answer[1])
+        it.ask = ask
+        return it, given
+
+    def test_what_is_seen_is_whole_and_from_one_moment(self):
+        a, b = "4b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a10", "4b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a11"
+
+        def about(ident, revision):  # every field that the backend tells of a conversation; here each message is one revision
+            return {"id": ident, "title": "T", "source": "s", "model": "m", "created_at": "2026-12-31T12:00:00Z", "updated_at": f"2026-12-31T12:00:0{revision}Z",
+                    "created_by_device": "d", "revision": revision, "last_seq": revision - 1, "message_count": revision - 1, "unavailable": False}
+
+        def listed(**revisions):
+            return 200, {"schema": "kaliv-conversation/v1", "conversations": [about({"a": a, "b": b}[i], r) for i, r in revisions.items()], "has_more": False, "next_cursor": ""}
+
+        def read(revision, *said):
+            return 200, {"schema": "kaliv-conversation/v1", "conversation": about(a, revision), "has_more": False, "next_after_seq": len(said),
+                         "messages": [{"seq": n, "revision": n + 1, "role": "user", "content": text} for n, text in enumerate(said, 1)]}
+        whole = [(a, 3, "T", [("user", "x"), ("user", "y")])]
+        good = (listed(a=3), read(3, "x", "y"), listed(a=3))
+        for what, answers, seen in (
+            ("still", good, whole), ("none", (listed(), listed()), []),
+            ("a message meanwhile", (listed(a=2), read(3, "x", "y"), *good), whole),
+            ("a message after it was read", (listed(a=2), read(2, "x"), listed(a=3), *good), whole),
+            ("a new one meanwhile", (listed(), listed(a=3), *good), whole),
+            ("one deleted meanwhile", (listed(a=3, b=1), read(3, "x", "y"), (410, "{}"), listed(a=3), *good), whole),
+        ):
+            with self.subTest(what):
+                it, given = self._asked(*answers)
+                self.assertEqual((it.on_the_rig(), list(given)), (seen, []))
+        moving = (listed(a=2), read(3, "x", "y"))
+        for what, answers in {
+            "never still": moving * 3, "refused": [(403, "{}")], "no answer": [TimeoutError()], "cut off": [http.client.IncompleteRead(b"")],
+            "not JSON": [(200, "<html>")], "no list": [(200, "[]")], "no conversations": [(200, {"schema": "kaliv-conversation/v1", "has_more": False, "next_cursor": ""})],
+            "more of them": [(200, {**listed()[1], "has_more": True, "next_cursor": "x"})], "more, but not where": [(200, {**listed()[1], "has_more": True, "next_cursor": ""})],
+            "no more, but a place to go on from": [(200, {**listed()[1], "has_more": False, "next_cursor": "x"})] * 2,
+            "and only in the last list": [*good[:2], (200, {**listed(a=3)[1], "next_cursor": "x"})],
+            "one that is refused": [listed(a=3), (503, "{}"), listed(a=3)], "the last list fails": [*good[:2], (500, "{}")],
+        }.items():
+            with self.subTest(what), self.assertRaises(trial.Refused):
+                self._asked(*answers)[0].on_the_rig()
+
+        # Every field that is used, away and as everything else than it is, in the list before, the reading and the list after.
+        def places(value, *path):
+            if isinstance(value, (dict, list)):
+                for key in value if isinstance(value, dict) else range(len(value)):
+                    yield (*path, key)
+                    yield from places(value[key], *path, key)
+        wrong = [None, True, 0, 7, 1.0, "", "7", [], {}, [None], {"a": 1}]
+        tried = 0
+        for n in range(3):
+            for path in places(good[n][1]):
+                for other in [*wrong, KeyError]:
+                    answers = json.loads(json.dumps(good))
+                    at = answers[n][1]
+                    for key in path[:-1]:
+                        at = at[key]
+                    if other is KeyError:
+                        del at[path[-1]]
+                    elif path[-1] == "content" and isinstance(other, str) or other == at[path[-1]] and type(other) is type(at[path[-1]]):
+                        continue  # as good as what is there
+                    else:
+                        at[path[-1]] = other
+                    tried += 1
+                    with self.subTest(answer=n, path=path, other=other), self.assertRaises(trial.Refused):
+                        # What still fits is read again, and is then wrong again: never shown, and never something else than Refused.
+                        self._asked(*[tuple(one) for one in answers] * 3, *[(500, "{}")] * 3)[0].on_the_rig()
+        self.assertGreater(tried, 300)
+        twice = listed(a=3)
+        twice[1]["conversations"] *= 2
+        other = read(3, "x", "y")
+        other[1]["conversation"]["id"] = b
+        for right, wrong_everywhere in ((json.dumps(a), '"../devices"'), ('"revision": 3', '"revision": 0'), ('"last_seq": 2', '"last_seq": 1'),
+                                        ('"unavailable": false', '"unavailable": true'), ('conversation/v1', 'conversation/v2')):  # the same in all three
+            with self.subTest(wrong_everywhere), self.assertRaises(trial.Refused):
+                self._asked(*[(200, json.dumps(said).replace(right, wrong_everywhere)) for _, said in good])[0].on_the_rig()
+        # A field that is not known here may be there, but must be the same too, down to its type and however deep it lies.
+        def more(*values):
+            answers = json.loads(json.dumps(good))
+            for at, value in zip((answers[0][1]["conversations"][0], answers[1][1]["conversation"], answers[2][1]["conversations"][0]), values):
+                at["new"] = {"deep": [value]}
+            return self._asked(*[tuple(one) for one in answers] * 3, *[(500, "{}")] * 3)[0].on_the_rig()
+        self.assertEqual(more(1, 1, 1), whole)
+        for values in ((1, 1.0, 1), (1, 1, True), (0, False, 0), (1, 1, 1.0), (1.0, 1, 1)):
+            with self.subTest(values), self.assertRaises(trial.Refused):
+                more(*values)
+        for first, about_revision, right in ((1, 3, False), (2, 2, False), (2, 3, True), (2, 7, True), (4, 7, True)):  # a new title is a revision too
+            answers = json.loads(json.dumps(good).replace('"revision": 3, "last_seq"', f'"revision": {about_revision}, "last_seq"'))
+            for n, one in enumerate(answers[1][1]["messages"]):
+                one["revision"] = first + n
+            it = self._asked(*[tuple(one) for one in answers] * 3, *[(500, "{}")] * 3)[0]
+            with self.subTest(first=first, about=about_revision):
+                if right:
+                    self.assertEqual(it.on_the_rig()[0][1], about_revision)
+                else:
+                    self.assertRaises(trial.Refused, it.on_the_rig)
+        # Said twice, in the text itself: Python's own reading keeps the last, which is the one that fits.
+        text = [json.dumps(said) for _, said in good]
+        self.assertEqual(self._asked(*((200, one) for one in text))[0].on_the_rig(), whole)
+        for n in range(3):
+            for name in ('"schema": ', '"has_more": ', '"title": ', '"revision": ', '"source": ', '"unavailable": ', '"id": ') + (('"content": ', '"seq": ', '"role": ', '"messages": ') if n == 1 else ('"next_cursor": ',)):
+                for first in ('"x", ', "null, ", "0, "):
+                    twice = list(text)
+                    self.assertIn(name, twice[n])
+                    twice[n] = twice[n].replace(name, name + first + name, 1)
+                    with self.subTest(answer=n, twice=name, first=first), self.assertRaises(trial.Refused):
+                        self._asked(*((200, one) for one in twice * 3), *[(500, "{}")] * 3)[0].on_the_rig()
+        for unknown, right in (('{"deep": [{"q": 1}]}', True), ('{"deep": [{"q": 1, "q": 1}]}', False), ('{"q": 1, "\\u0071": 1}', False), ("NaN", False), ("-Infinity", False), ("[" * 100000, False),
+                               ("0.1", True), ("-1.5e300", True), ("1.0", True), ("1E5", True), ("12345678901234567890123", True), ("1e400", False), ("-1e400", False), ("1e-400", False),
+                               ("0.10000000000000000001", False), ("9007199254740993.0", False), ("1e99999999999999999999", False), ("1e-99999999999999999999", False), ("9" * 5000, False)):
+            answers = [one.replace('"title": ', f'"new": {unknown}, "title": ') for one in text]
+            it = self._asked(*((200, one) for one in answers * 3), *[(500, "{}")] * 3)[0]
+            with self.subTest(unknown[:40]):
+                if right:
+                    self.assertEqual(it.on_the_rig(), whole)
+                else:
+                    self.assertRaises(trial.Refused, it.on_the_rig)
+        for three in (("1e400", "1e401", "1e402"), ("0.1", "0.10000000000000000001", "0.1"), ("9007199254740992", "9007199254740993", "9007199254740992"),
+                      ("12345678901234567890123", "12345678901234567890124", "12345678901234567890123"), ("0.0", "-0.0", "0.0"), ("1", "1.0", "1"), ("true", "1", "true")):
+            answers = [one.replace('"title": ', f'"new": [{number}], "title": ') for one, number in zip(text, three)]
+            with self.subTest(three), self.assertRaises(trial.Refused):
+                self._asked(*((200, one) for one in answers * 3), *[(500, "{}")] * 3)[0].on_the_rig()
+        empty = (listed(a=1), read(1), listed(a=1))
+        self.assertEqual(self._asked(*empty)[0].on_the_rig(), [(a, 1, "T", [])])
+        for told in (good, empty):  # and the same wrong thing all three times
+            for field, right in {"id": str, "revision": int, "title": str, "message_count": int, "last_seq": int, "unavailable": bool,
+                                 **dict.fromkeys(("source", "model", "created_at", "updated_at", "created_by_device"), str)}.items():
+                for bad in [*wrong, -1]:
+                    if type(bad) is right and (right is str and field != "id" or bad == told[0][1]["conversations"][0][field]):
+                        continue
+                    answers = json.loads(json.dumps(told))
+                    for at in (answers[0][1]["conversations"][0], answers[1][1]["conversation"], answers[2][1]["conversations"][0]):
+                        at[field] = bad
+                    if (field, bad) == ("revision", 7) and type(bad) is int:
+                        continue  # a revision that fits
+                    with self.subTest(messages=len(told[1][1]["messages"]), field=field, value=bad), self.assertRaises(trial.Refused):
+                        self._asked(*[tuple(one) for one in answers] * 3, *[(500, "{}")] * 3)[0].on_the_rig()
+        for what, answers in {"named twice": [twice, twice], "another than was asked for": [listed(a=3), other, listed(a=3)]}.items():
+            with self.subTest(what), self.assertRaises(trial.Refused):
+                self._asked(*answers)[0].on_the_rig()
+
+    def test_the_scripts_own_device_is_there_from_the_start_or_there_is_no_trial(self):
+        code, ours = (200, {"code": "AAAA-BBBB"}), (200, {"device_id": "s1", "token": "t"})
+        said = {"device_id": "s1", "grant": "conversations", "enabled": True}
+        memory = 200, {**said, "grant": "personal_memory"}
+        it, given = self._asked(code, ours, (200, said), memory)
+        it.begin_reading()
+        self.assertEqual(list(given), [])
+        Path(it.env["MODELRIG_DATA"]).write_text(json.dumps({"devices": [{"id": "s1", "name": "scriptet selv"}, {"id": "a1", "name": "pc"}]}), encoding="utf-8")
+        self.assertEqual(it.devices(), [("a1", "pc", [])])
+        for answers in ([(500, "")], [(200, "{")], [(200, "{}")], [(200, "[]")], [(200, '{"code": "AAAA-BBBB", "code": "AAAA-BBBB"}')], [code, TimeoutError()], [code, (200, "{")], [code, (200, {"device_id": "s1"})], [code, (429, "{}")],
+                        [code, (200, {"device_id": "s1", "token": ""})], [code, ours, (503, "{}")], [code, ours, ConnectionResetError()], [code, ours, (200, {})], [code, ours, (200, said), (404, "{}")], [code, ours, (200, said), (200, said)],
+                        *([code, ours, (200, {**said, key: other})] for key, other in (("device_id", "s2"), ("grant", "personal_memory"), ("enabled", False), ("enabled", 1)))):
+            with self.subTest(answers), self.assertRaises((trial.Refused, OSError)):
+                self._asked(*answers)[0].begin_reading()
+        it = mock.Mock(lost=None, port=1)
+        it.begin_reading.side_effect = trial.Refused("nej")
+        with mock.patch.multiple(trial, check_checkout=mock.DEFAULT, check_model=mock.DEFAULT, take_out=mock.DEFAULT, build=mock.DEFAULT, at_the_rig=mock.DEFAULT, Trial=lambda *_a, **_k: it) as did, \
+                mock.patch("sys.stdout", io.TextIOWrapper(io.BytesIO())), mock.patch("sys.stderr", io.TextIOWrapper(io.BytesIO())):
+            self.assertEqual(trial.main(["--sha", "x", "--model", "m"]), 1)
+        did["at_the_rig"].assert_not_called()
+        it.stop.assert_called_once_with()
+
+
+    def test_only_a_whole_backup_or_restore_is_said_to_be_done(self):
+        self.assertEqual(set(trial.RESULTS), {"hel", "delvis", "afvist", "ukendt"})
+        for result, text in trial.RESULTS.items():
+            it = mock.Mock(lost=None)
+            it.back_up.return_value = result, "backup: x\nverified"
+            it.restore.side_effect = lambda name, say, result=result: say(result, f"NOTE: {name}")
+            self.assertEqual(self._said(it, "backup", "gendan kaliv-backup-1.tar.gz"),
+                             ["  backup: x\n  verified\n  " + text, "  NOTE: kaliv-backup-1.tar.gz\n  " + text])
+            self.assertEqual("Gjort" in text and "IKKE BESTÅET" not in text, result == "hel")
+
+    def _with_backup(self):
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        it, order = trial.Trial(folder, "backend", model="m", admin_key="k"), []
+        it.stop, it.start = lambda: order.append("stop"), lambda: order.append("start")
+        it.backups = {"kaliv-backup-1.tar.gz": "ab"}
+        return it, order, ("kaliv-backup-1.tar.gz", lambda result, told: order.append((result, told)))
+
+    def test_a_restore_is_of_the_backup_that_is_named_and_its_result_is_said_before_the_start(self):
+        it, order, asked = self._with_backup()
+        archive = str(it.folder / "backups" / "kaliv-backup-1.tar.gz"), "ab"
+        for result in trial.RESULTS:
+            order.clear()
+            with mock.patch.object(it, "_backup_tool", side_effect=[({"result": "hel"}, ""), ({"result": result}, "NOTE")]) as tool:
+                it.restore(*asked)
+            self.assertEqual(tool.mock_calls, [mock.call("look", *archive), mock.call("restore", *archive)])
+            self.assertEqual(order, ["stop", (result, "Fra kaliv-backup-1.tar.gz\nsha256: ab\nNOTE"), "start"])
+        order.clear()
+
+        def no():
+            raise trial.Refused("nej")
+        it.start = no
+        with mock.patch.object(it, "_backup_tool", return_value=({"result": "hel"}, "")), self.assertRaises(trial.Refused):
+            it.restore(*asked)
+        self.assertEqual(order[1][0], "hel")  # it is not lost with the start
+
+    def test_nothing_is_stopped_for_a_restore_that_cannot_be(self):
+        it, order, (name, say) = self._with_backup()
+        for result in ("delvis", "afvist", "ukendt"):
+            order.clear()
+            with mock.patch.object(it, "_backup_tool", return_value=({"result": result}, "why")):
+                it.restore(name, say)
+            self.assertEqual([one[0] for one in order], [result])
+        for other in ("", "kaliv-backup-2.tar.gz", "../kaliv-backup-1.tar.gz", "KALIV-backup-1.tar.gz"):
+            order.clear()
+            with mock.patch.object(it, "_backup_tool") as tool:
+                it.restore(other, say)
+            tool.assert_not_called()
+            self.assertEqual([one[0] for one in order], ["afvist"])
+            self.assertIn("kaliv-backup-1.tar.gz", order[0][1])
+
+    def test_a_tool_that_does_not_say_how_it_went_is_unknown(self):
+        it, _, _ = self._with_backup()
+        mark = "\x1eresult "
+        done = lambda out, code=0: mock.Mock(stdout=out.encode(), returncode=code)  # noqa: E731
+        for what in (done(""), done("Gjort."), done(mark), done(mark + "{"), done(mark + "[]"), done(mark + '{"result": "fin"}'), done(mark + "{}"),
+                     done(mark + '{"result": "hel"}', 1), done(mark + '{"result": "hel"}', -9), done(mark + '{"result": "hel"}\nog mere'),
+                     trial.subprocess.TimeoutExpired("x", 600), OSError("væk")):
+            with self.subTest(what), mock.patch.object(trial.subprocess, "run", side_effect=[what]):
+                self.assertEqual(it.back_up()[0], "ukendt")
+        self.assertEqual(it.backups, {"kaliv-backup-1.tar.gz": "ab"})
+        with mock.patch.object(trial.subprocess, "run", side_effect=[done("told\n" + mark + '{"result": "delvis", "archive": "n", "sha256": "cd"}\n')]):
+            result, told = it.back_up()
+        self.assertEqual((result, it.backups["n"]), ("delvis", "cd"))
+        self.assertTrue(told.startswith("told\n") and "sha256: cd" in told and "\x1e" not in told)
+
+    def test_what_the_rig_remembers_is_whole_and_still(self):
+        def page(*memories, more=""):
+            return 200, {"memories": [{"id": i, "version": v, "value": f"om {i}"} for i, v in memories], "next_cursor": more}
+        one = [page(("a", "1"), more="c"), page(("b", "1"))]
+        seen = [("a", "1", "om a"), ("b", "1", "om b")]
+        for what, answers, right in (("still", one * 2, seen), ("none", [page()] * 2, []), ("one more meanwhile", [page(("a", "1")), *one * 2], seen)):
+            with self.subTest(what):
+                it, given = self._asked(*answers)
+                self.assertEqual((it.memories_on_the_rig(), list(given)), (right, []))
+        for what, answers in {
+            "never still": [page(("a", str(n))) for n in range(4)], "refused": [(403, "{}")], "the second time": [*one, (503, "{}")], "no end": [page(("a", "1"), more="c"), page(("b", "1"), more="c")],
+            "nothing, but more": [page(more="c")], "twice the same": [page(("a", "1"), ("a", "1"))] * 2, "no id": [page(("", "1"))] * 2, "no version": [page(("a", ""))] * 2,
+            "no cursor": [(200, {"memories": []})] * 2, "half a memory": [(200, {"memories": [{"id": "a", "version": "1"}], "next_cursor": ""})] * 2,
+            "a version that is a number": [(200, {"memories": [{"id": "a", "version": 1, "value": "x"}], "next_cursor": ""})] * 2,
+        }.items():
+            with self.subTest(what), self.assertRaises(trial.Refused):
+                self._asked(*answers)[0].memories_on_the_rig()
+        it = mock.Mock(lost=None)
+        it.memories_on_the_rig.side_effect = [[("a", "1", "om a")], [], trial.Refused("nej")]
+        self.assertEqual(self._said(it, *["minder"] * 3), ["  om a (id a, version 1)\n  I alt 1.", "  Riggen har ingen minder.", "  Ikke set: nej"])
+
+    def test_nothing_of_the_trial_is_kept_among_the_real_notes(self):
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        self.assertEqual(trial.Trial(folder, "backend", model="m", admin_key="k").env["KALIV_TOOLS_DIR"], str(folder / "notes"))
+
+
+class OnlyOurs(unittest.TestCase):
+    """The rig's own backup tool, as the trial runs it: a process of its own, with real files, and others beside them."""
+
+    TOOL = Path(trial.__file__).with_name("personal_memory_trial_backup.py")
+    LOG = "4b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a10.jsonl"
+
+    def setUp(self):
+        both = Path(tempfile.mkdtemp(prefix="kaliv-border-")).resolve()
+        self.addCleanup(shutil.rmtree, both, ignore_errors=True)
+        self.ours, self.others = both / "ours", both / "others"
+        for folder in (self.ours / "notes" / "sub", self.ours / "data", self.ours / "conversations", self.others):
+            folder.mkdir(parents=True)
+        (self.ours / "notes" / "sub" / "a.md").write_text("min note", encoding="utf-8")
+        (self.others / "secret.md").write_text("en andens", encoding="utf-8")
+        it = trial.Trial(self.ours, "backend", model="m", admin_key="k")
+        it.commands()
+        self.python, self.env, self.root = *it._python, it._root
+        self.was = self._others()
+
+    def _others(self):
+        return {str(path.relative_to(self.others)): path.read_bytes() for path in self.others.rglob("*") if path.is_file()}
+
+    def _link(self, at, to):
+        """To a folder, as anybody may make one on Windows too."""
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(to), str(at))
+        else:
+            os.symlink(to, at)
+
+    def _run(self, *args, first=""):
+        """[first] is code that is run before the tool, with the tool as [tool] and app.backup as [backup]."""
+        code = f"import runpy, sys\nfrom app import backup\nimport importlib.util as u\nspec = u.spec_from_file_location('tool', {str(self.TOOL)!r})\ntool = u.module_from_spec(spec); spec.loader.exec_module(tool)\n{first}\nsys.exit(tool.main(*sys.argv[1:]))"
+        start = [*self.python, "-c", code] if first else [*self.python, "-P", str(self.TOOL)]
+        done = subprocess.run([*start, str(self.ours), self.root, *args], cwd=self.ours, env=self.env, capture_output=True, timeout=120)
+        out = done.stdout.decode("utf-8")
+        told, mark, last = out.rpartition("\x1eresult ")
+        self.assertTrue(mark and done.returncode == 0, (out, done.stderr.decode("utf-8", "replace")))
+        self.assertEqual(self._others(), self.was)
+        return json.loads(last), told + done.stderr.decode("utf-8", "replace")
+
+    def _backup(self, **more):
+        came, told = self._run("create", **more)
+        self.assertIn("archive", came, told)
+        return came["result"], (str(self.ours / "backups" / came["archive"]), came["sha256"]), told
+
+    def test_a_backup_of_ours_is_made_and_put_back(self):
+        result, archive, told = self._backup()
+        self.assertEqual(result, "hel", told)
+        note = self.ours / "notes" / "sub" / "a.md"
+        note.write_text("en anden", encoding="utf-8")
+        self.assertEqual(self._run("look", *archive)[0], {"result": "hel"})
+        self.assertEqual(note.read_text(encoding="utf-8"), "en anden")
+        came, told = self._run("restore", *archive)
+        self.assertEqual((came, note.read_text(encoding="utf-8")), ({"result": "hel"}, "min note"), told)
+        self.assertEqual(self._run("restore", archive[0], "0" * 64)[0], {"result": "afvist"})
+
+    def test_whatever_leads_out_is_seen_before_anything_is_done(self):
+        _, archive, _ = self._backup()
+        shutil.rmtree(self.ours / "conversations")
+        made = sorted(os.listdir(self.ours / "backups"))
+        listed = [path for path in self.ours.rglob("kaliv-backup-folders.json")][0]
+        kept = listed.read_text(encoding="utf-8")
+        away = self.ours / "away"
+
+        def remembered():
+            listed.write_text(json.dumps({**json.loads(kept), str(self.others): {}}), encoding="utf-8")
+        ways = {
+            "a link among the notes": (lambda: self._link(self.ours / "notes" / "sub" / "x", self.others), lambda: self._unlink(self.ours / "notes" / "sub" / "x")),
+            "a folder that is a link": (lambda: self._link(self.ours / "conversations", self.others), lambda: self._unlink(self.ours / "conversations")),
+            "a file with another name outside": (lambda: os.link(self.others / "secret.md", self.ours / "notes" / "h.md"), lambda: os.remove(self.ours / "notes" / "h.md")),
+            "the folder of backups": (lambda: (os.rename(self.ours / "backups", away), self._link(self.ours / "backups", away)), lambda: (self._unlink(self.ours / "backups"), os.rename(away, self.ours / "backups"))),
+            "a folder that is remembered": (remembered, lambda: listed.write_text(kept, encoding="utf-8")),
+            "a list that cannot be read": (lambda: listed.write_text("{", encoding="utf-8"), lambda: listed.write_text(kept, encoding="utf-8")),
+        }
+        for what, (begin, end) in ways.items():
+            begin()
+            try:
+                for asked in (("create",), ("look", *archive), ("restore", *archive)):
+                    with self.subTest(what, asked=asked[0]):
+                        came, told = self._run(*asked)
+                        self.assertEqual(came, {"result": "afvist"}, told)
+                        self.assertIn("Ikke gjort", told)
+            finally:
+                end()
+            self.assertEqual(sorted(os.listdir(self.ours / "backups")), made)
+        for name, value in (("KALIV_TOOLS_DIR", self.others), ("MODELRIG_DB", self.others / "rag.db"), ("KALIV_DATA_DIR", self.others), ("MODELRIG_CONVERSATIONS_DIR", self.others), ("MODELRIG_DATA", self.others / "d.json")):
+            with self.subTest(name), mock.patch.dict(self.env, {name: str(value)}):
+                self.assertEqual(self._run("create")[0], {"result": "afvist"})
+        outside = self.others / "b.tar.gz"
+        shutil.copy(archive[0], outside)
+        self.was = self._others()
+        self.assertEqual(self._run("look", str(outside), archive[1])[0], {"result": "afvist"})
+        self.assertEqual(self._run("create")[0]["result"], "hel")  # and it was not for another reason
+
+    def test_every_name_the_tool_makes_is_looked_at_before_anything_is_stopped(self):
+        """Each file the tool opens by a name of its own, as the tool itself does it: with two names, as a link, as a folder."""
+        _, archive, _ = self._backup()
+        (self.ours / "devices.json").write_text("{}", encoding="utf-8")
+        _, archive, _ = self._backup()
+        opened = self._run("restore", *archive, first="import os\nnames = set()\n"
+                           "def see(event, args):\n    if event == 'open' and isinstance(args[0], str): names.add(os.path.abspath(args[0]))\n"
+                           "sys.addaudithook(see)\nimport atexit\natexit.register(lambda: print('OPENED ' + repr(sorted(names)), file=sys.stderr))")[1]
+        opened = [Path(name) for name in eval(opened.rpartition("OPENED ")[2])]
+        ours = {path for path in opened if self.ours in path.parents and path.is_file()}
+        locks = {path for path in ours if path.name.endswith(".lock")}
+        self.assertGreaterEqual(len(locks), 3, opened)
+        for path in sorted(ours) + [Path(str(self.ours / "devices.json") + ".lock"), self.ours / "conversations" / ".owner.lock", self.ours / "rag.db-wal", self.ours / "rag.db-wal.before-restore",
+                                    self.ours / "a name that nobody thought of"]:
+            content = path.read_bytes() if path.exists() else None
+            other = self.ours / "another name"
+
+            def two():
+                if content is None:
+                    path.write_bytes(b"")
+                os.link(path, other)
+
+            def gone():
+                if path.is_dir() and not path.is_symlink():
+                    path.rmdir()
+                elif os.path.lexists(path):
+                    self._unlink(path) if path.is_symlink() or getattr(path, "is_junction", lambda: False)() else path.unlink()
+
+            def folder():
+                gone()
+                path.mkdir()
+
+            def link():
+                gone()
+                self._link(path, self.others)
+            for what, begin in (("two names", two), ("a folder", folder), ("a link", link)):
+                if what == "a folder" and path.name.startswith("a name"):
+                    continue  # an ordinary folder
+                begin()
+                with self.subTest(what, path=path.name):
+                    came, told = self._run("look", *archive)
+                    self.assertEqual(came, {"result": "afvist"}, told)
+                gone()
+                other.unlink(missing_ok=True)
+                if content is not None:
+                    path.write_bytes(content)
+        self.assertEqual(self._run("look", *archive)[0], {"result": "hel"})
+
+    def test_the_look_says_what_the_restore_would(self):
+        """Plain files and folders, all of them ours, but in the way of the restore: it is seen before anything is stopped."""
+        import sqlite3
+        database = Path(self.env["MODELRIG_DB"])
+        with sqlite3.connect(database) as store:
+            store.execute("create table a (b)")
+        store.close()
+        result, archive, told = self._backup()
+        self.assertEqual(result, "hel", told)
+        note, sub = self.ours / "notes" / "sub" / "a.md", self.ours / "notes" / "sub"
+        rest, log = Path(f"{database}-wal.before-restore"), Path(f"{database}-wal")
+        gone = self.ours / "conversations" / "tombstones.jsonl"
+
+        def files():
+            return {str(path.relative_to(self.ours)): path.read_bytes() if path.is_file() else None for path in self.ours.rglob("*") if not path.name.endswith(".lock")}
+        ways = {
+            "nothing": (lambda: None, lambda: None, "hel"),
+            "a folder for a note": (lambda: (note.unlink(), note.mkdir()), lambda: (note.rmdir(), note.write_text("min note", encoding="utf-8")), "afvist"),
+            "a file for a folder of notes": (lambda: (shutil.rmtree(sub), sub.write_text("x", encoding="utf-8")), lambda: (sub.unlink(), sub.mkdir(), note.write_text("min note", encoding="utf-8")), "afvist"),
+            "what a restore that was cut off left": (lambda: rest.write_bytes(b"x"), rest.unlink, "afvist"),
+            "a folder for a log": (log.mkdir, log.rmdir, "afvist"),
+            "a list of deleted that cannot be read": (lambda: gone.write_text("{", encoding="utf-8"), gone.unlink, "afvist"),
+            "the notes gone": (lambda: shutil.rmtree(self.ours / "notes"), lambda: None, "hel"),
+        }
+        for what, (begin, end, right) in ways.items():
+            with self.subTest(what):
+                begin()
+                before = files()
+                came, told = self._run("look", *archive)
+                self.assertEqual((came, files()), ({"result": right}, before), told)
+                came, told = self._run("restore", *archive)
+                self.assertEqual(came, {"result": right}, told)
+                end()
+
+    def test_it_is_the_very_folder_the_trial_made(self):
+        _, archive, _ = self._backup()
+        away = self.ours.with_name("was ours")
+        self.ours.rename(away)
+        shutil.copytree(away, self.ours)
+        for asked in (("create",), ("look", *archive), ("restore", *archive)):
+            self.assertEqual(self._run(*asked)[0], {"result": "afvist"})
+        shutil.rmtree(self.ours)
+        self._link(self.ours, away)
+        for asked in (("create",), ("look", *archive), ("restore", *archive)):
+            self.assertEqual(self._run(*asked)[0], {"result": "afvist"})
+        self._unlink(self.ours)
+        away.rename(self.ours)
+        self.assertEqual(self._run("look", *archive)[0], {"result": "hel"})
+        self.root = ""
+        self.assertEqual(self._run("look", *archive)[0], {"result": "afvist"})
+
+    def test_the_folder_of_backups_is_looked_at_also_for_the_first_one(self):
+        away = self.ours / "away"
+        away.mkdir()
+        for to in (away, self.others):
+            self._link(self.ours / "backups", to)
+            with self.subTest(to):
+                came, told = self._run("create")
+                self.assertEqual((came, os.listdir(away)), ({"result": "afvist"}, []), told)
+            self._unlink(self.ours / "backups")
+
+    def _unlink(self, at):
+        os.rmdir(at) if os.name == "nt" else os.remove(at)
+
+    def test_what_leads_out_only_after_the_look_is_stopped_when_it_is_used(self):
+        """The look sees nothing here, as if the link had come just after it."""
+        blind = "tool.look = lambda *_a: ''"
+        _, archive, _ = self._backup()
+        self._link(self.ours / "notes" / "x", self.others)
+        for asked in (("create",), ("restore", *archive)):
+            self._run(*asked, first=blind)  # what matters is asserted in [_run]
+        shutil.rmtree(self.ours / "notes" / "sub")
+        self._link(self.ours / "notes" / "sub", self.others)
+        (self.others / "a.md").write_text("en andens a", encoding="utf-8")
+        self.was = self._others()
+        came, told = self._run("restore", *archive, first=blind)
+        self.assertNotEqual(came["result"], "hel", told)
+        with mock.patch.dict(self.env, {"KALIV_TOOLS_DIR": str(self.others)}):
+            came, told = self._run("create", first=blind)
+            self.assertEqual(came["result"], "ukendt", told)
+            self.assertIn("Standset ved", told)
+            came, told = self._run("restore", *archive, first=blind)
+            self.assertNotEqual(came["result"], "hel", told)
+
+    def test_the_border_answers_for_each_way_to_a_file(self):
+        self._link(self.ours / "way", self.others)
+        os.link(self.others / "secret.md", self.ours / "hard.md")
+        code = f"""
+import importlib.util as u, json, os, shutil, sqlite3, subprocess, sys
+spec = u.spec_from_file_location("tool", {str(self.TOOL)!r}); tool = u.module_from_spec(spec); spec.loader.exec_module(tool)
+ours, others = sys.argv[1:]
+j = os.path.join
+sys.addaudithook(tool._Border(ours))
+went = []
+def no(name, what):
+    try:
+        what()
+    except PermissionError as why:
+        if type(why) is not tool.Outside: went.append(name + " " + repr(why))
+    except Exception as why:
+        went.append(name + " " + repr(why))
+    else:
+        went.append(name)
+for kind, there in (("outside", others), ("link", j(ours, "way")), ("up", j(ours, "..", "others"))):
+    secret, new = j(there, "secret.md"), j(there, "new")
+    for name, what in dict(
+        read=lambda: open(secret), write=lambda: open(new, "w"), append=lambda: open(secret, "a"), low=lambda: os.open(secret, os.O_RDONLY), create=lambda: os.open(new, os.O_CREAT | os.O_WRONLY),
+        listing=lambda: os.listdir(there), scan=lambda: os.scandir(there), mkdir=lambda: os.mkdir(new), rmdir=lambda: os.rmdir(there), remove=lambda: os.remove(secret),
+        out=lambda: os.rename(j(ours, "own"), new), into=lambda: os.replace(secret, j(ours, "taken")), link=lambda: os.link(secret, j(ours, "l")), tree=lambda: shutil.rmtree(there),
+        copy=lambda: shutil.copyfile(secret, j(ours, "c")), database=lambda: sqlite3.connect(secret), uri=lambda: sqlite3.connect(__import__("pathlib").Path(secret).as_uri() + "?mode=ro", uri=True),
+        truncate=lambda: os.truncate(secret, 0), times=lambda: os.utime(secret)).items():
+        no(kind + " " + name, what)
+hard = j(ours, "hard.md")
+for name, what in dict(read=lambda: open(hard), write=lambda: open(hard, "r+"), remove=lambda: os.remove(hard), database=lambda: sqlite3.connect(hard)).items():
+    no("hard " + name, what)
+os.mkdir(j(ours, "db")); open(j(ours, "db", "a.db"), "w").close()
+no("program", lambda: subprocess.run([sys.executable, "-c", ""]))
+no("system", lambda: os.system("exit"))
+with open(j(ours, "own"), "w") as f: f.write("x")
+os.replace(j(ours, "own"), j(ours, "own2")); os.mkdir(j(ours, "d")); os.listdir(ours); os.rmdir(j(ours, "d")); os.remove(j(ours, "own2"))
+sqlite3.connect(j(ours, "db", "a.db")).close(); sqlite3.connect(":memory:").close(); open(os.devnull).close(); open(os.__file__).close()
+no("code is not written to", lambda: open(os.__file__, "a"))
+beside = j(os.path.dirname(os.__file__), "LICENSE.txt")
+no("what is not code is not read, also where code lies", lambda: open(beside))
+print(json.dumps(went))
+"""
+        (self.ours / "own").write_text("x", encoding="utf-8")
+        done = subprocess.run([*self.python, "-c", code, str(self.ours), str(self.others)], cwd=self.ours, env=self.env, capture_output=True, timeout=60)
+        self.assertEqual((done.stdout.decode().strip(), self._others()), ("[]", self.was), done.stderr.decode("utf-8", "replace")[-2000:])
+
+    def test_only_what_is_whole_is_called_whole(self):
+        _, archive, _ = self._backup()
+        # The tool's own command and its own exit code, with one thing in what [restore] or [verify] returns.
+        change = "real = backup.{0}\ndef other(*a, **k):\n    found = real(*a, **k)\n    found.update({1!r})\n    return found\nbackup.{0} = other"
+        for more, result in (({}, "hel"), ({"stays_deleted": 1, "newer_here": 2, "memories": True, "replaced": ["x"], "deleted_here": ["y"]}, "hel"), ({"left_out": ["notes"]}, "delvis"),
+                             ({"skipped": ["rag"]}, "delvis"), ({"unreadable": ["x"]}, "delvis"), ({"new": 1}, "ukendt")):
+            with self.subTest(restore=more):
+                came, told = self._run("restore", *archive, first=change.format("restore", more))
+                self.assertEqual(came, {"result": result}, told)
+        for more, result in (({}, "hel"), ({"left_out": ["notes"]}, "delvis"), ({"unreadable": ["x"]}, "delvis"), ({"damaged": ["rag"], "restorable": False}, "delvis"), ({"new": 1}, "delvis")):
+            with self.subTest(verify=more):
+                self.assertEqual(self._run("create", first=change.format("verify", more))[0]["result"], result)
+        (self.ours / "notes" / "b.md").write_text("b", encoding="utf-8")
+        _, archive, _ = self._backup()
+        fails = "real, n = backup._put, []\ndef put(*a, **k):\n    n.append(1)\n    if len(n) > {0}: raise {1}('no')\n    return real(*a, **k)\nbackup._put = put"
+        for first, result in ((fails.format(1, "OSError"), "delvis"), (fails.format(0, "RuntimeError"), "ukendt"),
+                              ("def no(*a, **k): raise OSError('no')\nbackup._restore = no", "afvist"), ("def no(*a, **k): raise KeyboardInterrupt\nbackup._restore = no", "ukendt")):
+            with self.subTest(first):
+                came, told = self._run("restore", *archive, first=first)
+                self.assertEqual(came, {"result": result}, told)
+        with self.subTest("a backup that is not made"):
+            self.assertEqual(self._run("create", first="def no(*a): raise OSError('no')\nbackup._make = no")[0], {"result": "afvist"})
+
+    def test_a_conversation_that_cannot_be_read_makes_both_partial(self):
+        (self.ours / "conversations" / self.LOG).write_text("ikke en samtale\n", encoding="utf-8")
+        result, archive, told = self._backup()
+        self.assertEqual(result, "delvis", told)
+        came, told = self._run("restore", *archive)
+        self.assertEqual(came, {"result": "delvis"}, told)
+        self.assertIn("cannot be read", told)
 
 
 MISSING = [name for name, there in (("go", shutil.which("go")), ("fastapi", importlib.util.find_spec("fastapi")), ("uvicorn", importlib.util.find_spec("uvicorn"))) if not there]
@@ -740,7 +1379,7 @@ class Whole(unittest.TestCase):
         self.assertEqual(said.count("Kode: "), 2, said)
         for line in (f"Kører {sha} med m", "Ingen endnu.", "Startet igen.", "Intet endnu.", "dens mappe er slettet"):
             self.assertIn(line, said)
-        self.assertNotIn("NOT-OURS", said)
+        self.assertNotIn("NTRS-NTRS", said)
         self.assertEqual(proxy.asked, [])
         self.assertEqual(set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*")) - before, set())
 

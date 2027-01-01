@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from personal_memory_trial import REPO, Trial, build, check_checkout, clean_up, free_port, new_folder, take_out  # noqa: E402
+from personal_memory_trial import REPO, Trial, as_shown, build, check_checkout, clean_up, free_port, new_folder, take_out  # noqa: E402
 
 BIN = os.environ.get("MODELRIG_BIN", "/tmp/modelrig-server")
 SOURCE = REPO  # with KALIV_JOURNEY_SHA, both processes come from that commit instead, as at the rig
@@ -189,7 +189,7 @@ def main():
     real = Path(tempfile.mkdtemp(prefix="a-real-rig-"))
     (real / "devices.json").write_text("not yours")
     before = everything_in(real)
-    for name in ("KALIV_DATA_DIR", "LOCALAPPDATA", "XDG_DATA_HOME", "MODELRIG_CONVERSATIONS_DIR"):
+    for name in ("KALIV_DATA_DIR", "KALIV_TOOLS_DIR", "LOCALAPPDATA", "XDG_DATA_HOME", "MODELRIG_CONVERSATIONS_DIR"):
         os.environ[name] = str(real)
     for name in ("MODELRIG_DATA", "MODELRIG_DB", "KALIV_AGENT3_MEMORY_DB", "KALIV_AUDIT_DB", "KALIV_TOOLS_STATE", "KALIV_SCHEDULES_DB"):
         os.environ[name] = str(real / "devices.json")
@@ -356,9 +356,33 @@ def main():
             check(read()[0] == 403, "a device without access to conversations cannot read it")
             check(rig.grant(reader_id, what="conversations") == 200 and "Pjuske" in read()[1], "one with access to conversations can", read())
             check(rig.ask("POST", LIST, {"cursor": ""}, reader)[0] == 403, "although it has no access to memory")
+            same = "Hvad hedder min testkat?"  # one living memory and one question; only the access differs
+            check("Pjuske" in rig.say(tablet, same) and "Pjuske" not in rig.say(reader, same), "the same question reaches the model with the memory from one, and without it from the other")
+            assert rig.grant(reader_id) == 200
+            check("Pjuske" in rig.say(reader, same), "and with it from the other too, once it is given access")
+            assert rig.grant(reader_id, give=False) == 200
+            check("Pjuske" not in rig.say(reader, same) and "Pjuske" in rig.say(tablet, same), "but not when that is taken back")
+            may = {device: words for device, _, words in rig.devices()}
+            check(may[reader_id] == ["samtaler"] and may[tablet_id] == ["samtaler", "hukommelse"], "the prompt shows what each may use", may)
+            paired = rig.devices()
+            rig.begin_reading()
+            there = {ident: (title, messages) for ident, _, title, messages in rig.on_the_rig()}
+            check(there[told][0] == "Kat" and [role for role, _ in there[told][1]] == ["user", "assistant"] and "Pjuske" in there[told][1][1][1],
+                  "the prompt can show what the rig has: which conversation, the question and the answer", there)
+            check(rig.devices() == paired, "the script's own device is not one of those that are given access", rig.devices())
+            gone, begun = "7c0c2a52-3f3e-4b0b-9d62-1f6f5a1f7a12", len(there)
+            assert rig.ask("PUT", f"/api/v1/conversations/{gone}", {"title": "Kat"}, reader)[0] == 201
+            check((gone, 1, "Kat", []) in rig.on_the_rig(), "also one that is new, and has the same title")
+            assert rig.ask("DELETE", f"/api/v1/conversations/{gone}", token=reader)[0] == 200
+            check(gone not in (left := [one[0] for one in rig.on_the_rig()]) and told in left and len(left) == begun, "and not one that is deleted", left)
+            check(rig.grant(tablet_id, give=False) == 200 and rig.ask("GET", f"/api/v1/conversations/{told}/messages", token=tablet)[0] == 200
+                  and rig.ask("POST", LIST, {"cursor": ""}, tablet)[0] == 403, "taking memory from the tablet leaves it the conversations")
+            check(rig.grant(tablet_id) == 200 and rig.grant(tablet_id, give=False, what="conversations") == 200 and rig.ask("GET", f"/api/v1/conversations/{told}/messages", token=tablet)[0] == 403
+                  and rig.ask("POST", LIST, {"cursor": ""}, tablet)[0] == 200, "and taking the conversations leaves it memory")
             for cat in known("Pjuske"):
                 assert rig.ask("POST", FORGET, {"id": cat["id"], "version": cat["version"]}, watch)[0] == 200
             check(not known("Pjuske") and "Pjuske" in read()[1], "and it can also after the memory is forgotten, as the text says", read())
+            check("Pjuske" in as_shown(rig.on_the_rig(), told), "the prompt shows the old answer from the rig itself then", as_shown(rig.on_the_rig(), told))
             log = rig.written()
             check(all(w not in log for w in ("Solsikke", "Kornblomst", "Pjuske", "Boble", "Forgetbar", "Hurtig", first["id"], now["id"])), "no memory and no id is in the rig's log")
 
@@ -367,6 +391,51 @@ def main():
                 check(held(rig.env[store], lock), f"while it runs, a restore does not get the lock beside {store}")
             check(known_after := [m["value"] for m in rig.memories(watch)], "after one more restart the rig still remembers")
             check(not any("bar" in value for value in known_after), "but not what was forgotten or corrected", known_after)
+            rig.begin_reading()
+            check(sorted(one[0] for one in rig.on_the_rig()) == sorted([talk, told]), "and the deleted conversation is still gone", rig.on_the_rig())
+
+        print("a backup and a restore, on the trial's own files")
+        with Rig(folder, ollama) as rig:
+            assert rig.grant(tablet_id, what="conversations") == 200 and rig.grant(tablet_id) == 200
+            path, kept, dropped = "/api/v1/conversations", "5b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a21", "5b1d5f0e-6c0a-4d57-9a51-0d6c5c1f7a22"
+
+            def write(ident, number, text):
+                body = {"client_message_id": f"0a0f2f52-8f0a-4a7e-b3a5-55b1f6f1c{number}", "role": "user", "content": text}
+                return rig.ask("POST", f"{path}/{ident}/messages", body, tablet)[0]
+
+            for ident, number in ((kept, "101"), (dropped, "102")):
+                assert rig.ask("PUT", f"{path}/{ident}", {"title": "Test"}, tablet)[0] == 201 and write(ident, number, "før backuppen") == 201
+            rig.begin_reading()
+            memories = rig.memories_on_the_rig()
+            check(sorted(value for _, _, value in memories) == sorted(m["value"] for m in rig.memories(tablet)) and memories, "the prompt can show what the rig remembers", memories)
+            result, told = rig.back_up()
+            [name] = rig.backups
+            check(result == "hel" and "verified" in told and name in told and rig.backups[name] in told, "a backup is made while it runs, and it is said which", (result, told))
+            cat = next(m for m in rig.memories(tablet))
+            assert rig.ask("POST", FORGET, {"id": cat["id"], "version": cat["version"]}, tablet)[0] == 200
+            check(cat["id"] not in [ident for ident, *_ in rig.memories_on_the_rig()], "one that is forgotten is not on the rig")
+            assert rig.ask("DELETE", f"{path}/{dropped}", token=tablet)[0] == 200 and write(kept, "103", "efter backuppen") == 201
+            whole = [one for one in rig.on_the_rig() if one[0] == kept]
+            came, both = [], list(rig.processes)
+            rig.restore("kaliv-backup-another.tar.gz", lambda *what: came.append(what))
+            check(came.pop()[0] == "afvist" and rig.processes == both, "one that the trial has not made is refused, and nothing is stopped")
+            rig.restore(name, lambda *what: came.append(what))
+            [(result, told)] = came
+            check(result == "hel" and name in told and "stay so" in told and "kept as they are" in told, "it is put back, and says what is deleted since and what is newer here", (result, told))
+            check(rig.ask("GET", f"{path}/{dropped}", token=tablet)[0] == 410, "the conversation that was deleted stays deleted")
+            seen = rig.on_the_rig()
+            check([one for one in seen if one[0] == kept] == whole and [text for _, text in whole[0][3]] == ["før backuppen", "efter backuppen"] and dropped not in [one[0] for one in seen],
+                  "the other is just as it was before the restore, with what was said after the backup", seen)
+            check(rig.memories_on_the_rig() == memories and "NOTE" in told, "the memory that was forgotten is back, the same one, and a note says that it can be", rig.memories_on_the_rig())
+            both = list(rig.processes)
+            archive = Path(folder) / "backups" / name
+            archive.write_bytes(archive.read_bytes() + b"x")
+            came.clear()
+            rig.restore(name, lambda *what: came.append(what))
+            check(came[0][0] == "afvist" and "ikke den fil" in came[0][1] and rig.processes == both, "a file that is changed since is refused, and nothing is stopped", came)
+            rig.env["KALIV_TOOLS_DIR"] = str(real)
+            result, told = rig.back_up()
+            check(result == "afvist" and "uden for" in told and str(real) in told and len(rig.backups) == 1, "and with one folder that is not the trial's, nothing is done", (result, told))
 
         print("the switches are off, as they are by default")
         with Rig(folder, ollama, memory=False) as rig:
