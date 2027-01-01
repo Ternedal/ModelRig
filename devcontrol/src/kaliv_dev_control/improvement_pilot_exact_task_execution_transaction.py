@@ -299,7 +299,23 @@ def _live_registry():
             lock_payload,
         )
 
-    def get(receipt: Any) -> Mapping[str, Any] | None:
+    def observe(
+        receipt: Any,
+        below_is_live: Callable[[Any], bool] | None,
+        below_inputs: Callable[[Any], Mapping[str, Any] | None] | None,
+    ) -> Mapping[str, Any] | None:
+        """One look at this layer, with the layer below asked before, after or both.
+
+        A public lookup asks the layer below on both sides of its own checks. If the
+        layer below did the same for its own, the lookups would double per layer. So the
+        whole chain is walked twice instead: upwards, each layer after the one below it,
+        and then downwards, each layer before the one below it. Every check of a layer
+        still has a full check of everything below it both before and after.
+
+        The walk upwards answers yes or no and hands no object on. An object that only
+        the first walk held would otherwise still be alive for the second, and pass there
+        although its owner had let it go. What is returned comes from the second walk.
+        """
         entry = records.get(id(receipt))
         if entry is None:
             return None
@@ -318,27 +334,54 @@ def _live_registry():
             pid != os.getpid()
             or receipt_ref() is not receipt
             or reservation is None
-            or reservation.reservation_authenticated is not True
+            or (
+                below_is_live is not None
+                and below_is_live(reservation) is not True
+            )
             or receipt.sha256 != digest
             or _read_bound_file(final_path) != final_payload
             or _read_bound_file(lock_path) != lock_payload
         ):
             return None
-        inputs = prelaunch_boundary._get_live_prelaunch_reservation_inputs(reservation)
+        if below_inputs is None:
+            return None if below_is_live is None else MappingProxyType({})
+        inputs = below_inputs(reservation)
         if inputs is None:
             return None
         result = dict(inputs)
         result["prelaunch_reservation"] = reservation
         return MappingProxyType(result)
 
+    # The reservation is the bottom of the chain, and has one lookup for both walks.
+    def reservation_is_live(reservation: Any) -> bool:
+        return (
+            prelaunch_boundary._get_live_prelaunch_reservation_inputs(reservation)
+            is not None
+        )
+
+    def get(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(
+            receipt,
+            reservation_is_live,
+            prelaunch_boundary._get_live_prelaunch_reservation_inputs,
+        )
+
+    def upwards(receipt: Any) -> bool:
+        return observe(receipt, reservation_is_live, None) is not None
+
+    def downwards(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(receipt, None, prelaunch_boundary._get_live_prelaunch_reservation_inputs)
+
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=records.clear)
-    return mark, get
+    return mark, get, upwards, downwards
 
 
 (
     _mark_execution_transaction_authenticated,
     _get_live_execution_transaction_inputs,
+    _observe_live_upwards,
+    _observe_live_downwards,
 ) = _live_registry()
 
 

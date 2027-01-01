@@ -330,7 +330,12 @@ def _live_registry():
             lock_payload,
         )
 
-    def get(receipt: Any) -> Mapping[str, Any] | None:
+    def observe(
+        receipt: Any,
+        below_is_live: Callable[[Any], bool] | None,
+        below_inputs: Callable[[Any], Mapping[str, Any] | None] | None,
+    ) -> Mapping[str, Any] | None:
+        """One look at this layer; see the execution transaction for the two walks."""
         entry = records.get(id(receipt))
         if entry is None:
             return None
@@ -351,28 +356,46 @@ def _live_registry():
             or observation is None
             or receipt.sha256 != digest
             or receipt.remote_state_observation_sha256 != observation.sha256
-            or observation.observation_authenticated is not True
+            or (
+                below_is_live is not None
+                and below_is_live(observation) is not True
+            )
             or _read_bound_file(final_path) != final_payload
             or _read_bound_file(lock_path) != lock_payload
         ):
             return None
-        inputs = observation_boundary._get_live_remote_state_observation_inputs(
-            observation
-        )
+        if below_inputs is None:
+            return None if below_is_live is None else MappingProxyType({})
+        inputs = below_inputs(observation)
         if inputs is None:
             return None
         result = dict(inputs)
         result["remote_state_observation"] = observation
         return MappingProxyType(result)
 
+    def get(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(
+            receipt,
+            observation_boundary._observe_live_upwards,
+            observation_boundary._observe_live_downwards,
+        )
+
+    def upwards(receipt: Any) -> bool:
+        return observe(receipt, observation_boundary._observe_live_upwards, None) is not None
+
+    def downwards(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(receipt, None, observation_boundary._observe_live_downwards)
+
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=records.clear)
-    return mark, get
+    return mark, get, upwards, downwards
 
 
 (
     _mark_remote_publication_authorization_authenticated,
     _get_live_remote_publication_authorization_inputs,
+    _observe_live_upwards,
+    _observe_live_downwards,
 ) = _live_registry()
 
 
