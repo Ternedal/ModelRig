@@ -1,6 +1,7 @@
 """Where the persons are kept: with the rest of the rig's data, found again from any folder, and in the backup."""
 import asyncio
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -155,7 +156,7 @@ class Home(unittest.TestCase):
             self.assertEqual(os.listdir(self.data), [DEFAULT_STORE + ".writer.lock"])
         for folder in (self.repo, self.other):
             os.chdir(folder)
-            with mock.patch.object(migrate_data, "_candidate_dirs", return_value=[os.getcwd(), str(self.repo)]):
+            with mock.patch.object(migrate_data, "_known_dirs", return_value=[os.getcwd(), str(self.repo)]):
                 archive = backup.create(str(self.root / "backups"))
                 self.assertEqual(backup._read_manifest(archive)["left_out"], [DEFAULT_STORE])
                 self.assertEqual(backup.verify(archive)["left_out"], [DEFAULT_STORE])
@@ -197,7 +198,7 @@ class Home(unittest.TestCase):
 
     def test_one_in_another_folder_that_is_known_is_not_passed_over(self):
         who = self.choose(self.old, "Kaliv")
-        known = mock.patch.object(migrate_data, "_candidate_dirs", side_effect=lambda: [os.getcwd(), str(self.repo), str(self.root / "third")])
+        known = mock.patch.object(migrate_data, "_known_dirs", side_effect=lambda: [os.getcwd(), str(self.repo), str(self.root / "third")])
         known.start()
         self.addCleanup(known.stop)
         os.chdir(self.other)
@@ -227,6 +228,84 @@ class Home(unittest.TestCase):
         self.assertIn(str(third), said.output[0])
         self.assertEqual(self.chosen(), who)
 
+    def out_of_reach(self, folder):
+        """As a folder without leave to look into it, for root and on Windows too."""
+        real = os.stat
+
+        def stat(path, *args, **more):
+            if isinstance(path, (str, os.PathLike)) and Path(path).is_relative_to(folder) and Path(path) != folder:
+                raise PermissionError(13, "no", str(path))
+            return real(path, *args, **more)
+        return mock.patch("os.stat", side_effect=stat)
+
+    def test_a_known_folder_that_cannot_be_looked_into_is_not_an_empty_one(self):
+        desktop = self.root / "machine" / "Desktop"
+        old = desktop / "ModelRig" / DEFAULT_STORE
+        out = str(self.root / "backups")
+        self.start()  # nothing anywhere, and all of it can be seen
+        self.assertEqual(backup.main(["create", "--out", out]), 0)
+        old.parent.mkdir(parents=True)
+        self.start()
+        who = self.choose(old, "Kaliv")
+        with self.out_of_reach(desktop):
+            with self.assertRaisesRegex(person_registry.NotMoved, "ModelRig.*PermissionError"):
+                self.start()
+            archive = backup.create(out)
+            self.assertEqual(backup._read_manifest(archive)["left_out"], [DEFAULT_STORE])
+            self.assertEqual(backup.main(["create", "--out", out]), 1)
+            self.choose(self.root / "machine" / DEFAULT_STORE, "En, der kan ses")
+            self.assertEqual(migrate_data.run(True, False), 1)  # the one that is not seen can be the right one
+        self.assertFalse(self.home.exists())
+        (self.root / "machine" / DEFAULT_STORE).unlink()
+        self.assertEqual(migrate_data.run(True, False), 0)
+        self.start()
+        self.assertEqual(self.chosen(), who)
+        old.parent.mkdir(exist_ok=True)
+        with self.out_of_reach(desktop), self.assertLogs("app.person_api", "WARNING") as said:  # with one in its place it is only said
+            self.start()
+        self.assertIn(str(old), "".join(said.output))
+
+    def test_a_data_root_that_cannot_be_looked_into_is_not_an_empty_one(self):
+        self.choose(registry_path(), "Kaliv")
+        with self.out_of_reach(self.data):
+            with self.assertRaisesRegex(person_registry.NotMoved, "PermissionError"):
+                self.start()
+            with self.assertRaises(PermissionError):
+                backup.create(str(self.root / "backups"))
+            self.assertEqual(migrate_data.run(True, False), 1)
+            with mock.patch.dict(os.environ, {PERSONS_STORE_ENV: str(self.home)}), self.assertRaises(person_registry.NotMoved):
+                self.start()
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs a folder that is closed for who runs this")
+    def test_a_folder_that_really_is_closed(self):
+        folder = self.root / "machine" / "Desktop" / "ModelRig"
+        folder.mkdir(parents=True)
+        self.choose(folder / DEFAULT_STORE, "Kaliv")
+        self.addCleanup(folder.chmod, 0o700)
+        folder.chmod(0)
+        with self.assertRaisesRegex(person_registry.NotMoved, "ModelRig.*PermissionError"):
+            self.start()
+        self.assertEqual(backup._read_manifest(backup.create(str(self.root / "backups")))["left_out"], [DEFAULT_STORE])
+        self.assertEqual(migrate_data.run(True, False), 1)
+
+    def test_a_link_to_nothing_or_a_drive_that_is_gone_is_not_known_and_a_file_for_a_folder_is(self):
+        desktop = self.root / "machine" / "Desktop"
+        desktop.mkdir(parents=True)
+        (desktop / "ModelRig").write_text("a file", encoding="utf-8")
+        self.start()
+        if os.name == "nt":
+            gone = next(f"{letter}:\\" for letter in "ZYXWVUQ" if not os.path.exists(f"{letter}:\\"))
+            with mock.patch.object(migrate_data, "_known_dirs", return_value=[gone]), self.assertRaises(person_registry.NotMoved):
+                self.start()
+        for name, to in ((desktop / DEFAULT_STORE, self.root / "gone.json"), (desktop / "modelrig-new", self.root / "gone")):
+            try:
+                os.symlink(to, name, target_is_directory=name.suffix != ".json")
+            except OSError:
+                self.skipTest("no right to make a link here")
+            with self.subTest(name.name), self.assertRaises(person_registry.NotMoved):
+                self.start()
+            name.unlink()
+
     def test_the_tool_moves_it_too(self):
         who = self.choose(self.old, "Kaliv")
         before = self.old.read_bytes()
@@ -249,23 +328,30 @@ class Home(unittest.TestCase):
             os.symlink(real, alias)
         except OSError:
             self.skipTest("no right to make a link here")
-        app = FastAPI()
-        app.include_router(build_person_router())
-        api = TestClient(app)
         with mock.patch.dict(os.environ, {PERSONS_STORE_ENV: str(alias)}):
             a = self.choose(registry_path(), "A")
             self.assertTrue(alias.is_symlink() and real.is_file())
             archive = backup.create(str(self.root / "backups"))
             b = self.choose(registry_path(), "B")
+            # However a caller gets to it: by the place, or with a registry it has opened.
+            held = [PersonRegistry(alias), PersonRegistry.open_whole(alias)]
+            apis = []
+            for registry in (None, *held):
+                app = FastAPI()
+                app.include_router(build_person_router(registry))
+                apis.append(TestClient(app))
             plan, codes = backup._plan, []
 
             def meanwhile(*args, **more):  # the restore has its locks now
                 with mock.patch.object(person_registry, "LOCK_WAIT", 0.1):
-                    codes.append(api.post("/persons/select", json={"person_id": b}).status_code)
+                    codes.extend(api.post("/persons/select", json={"person_id": b}).status_code for api in apis)
+                    for registry in held:
+                        self.assertRaises(person_registry.Busy, registry.select, b)
                 return plan(*args, **more)
             with mock.patch.object(backup, "_plan", side_effect=meanwhile):
                 backup.restore(archive, force=True)
-            self.assertEqual((codes, api.get("/persons").json()["selected_person_id"], self.chosen(real)), ([503], a, a))
+            self.assertEqual((codes, [api.get("/persons").json()["selected_person_id"] for api in apis]), ([503] * 3, [a] * 3))
+            self.assertEqual((self.chosen(real), self.chosen(alias), PersonRegistry.open_whole(alias).selected_person_id), (a, a, a))
             self.assertEqual((alias.is_symlink(), sorted(os.listdir(real.parent))), (True, ["registry.json", "registry.json.writer.lock"]))
 
     def test_the_worker_speaks_as_who_is_restored_also_with_the_same_time_on_the_file(self):
@@ -362,6 +448,39 @@ class Home(unittest.TestCase):
                     for ask in (backup.would_restore, backup.restore):
                         with self.assertRaisesRegex(ValueError, "belongs to"):
                             ask(archive, force=True)
+
+    def test_it_is_the_same_while_the_folder_it_leads_to_is_not_made_yet(self):
+        """What the plan says and what the restore does: the restore makes that folder before it looks."""
+        who = self.choose(registry_path(), "Kaliv")
+        notes, place = self.root / "notes", self.root / "place"
+        notes.mkdir()
+        for links in (1, 2):  # the link leads there itself, or by way of another
+            for name, where, refused in (("persondir.tmp", place, False), ("persondir.writer.lock", place, False), ("between.tmp", place, False),
+                                         ("persondir", place, True), ("persons.json.tmp", self.root / "real", True), ("persons.json.writer.lock", self.root / "real", True)):
+                for folder in (place, self.root / "real"):
+                    shutil.rmtree(folder, ignore_errors=True)
+                place.mkdir()
+                try:
+                    os.symlink(self.root / "real" if links == 1 else place / "between", place / "persondir", target_is_directory=True)
+                    if links == 2:
+                        os.symlink(self.root / "real", place / "between", target_is_directory=True)
+                except OSError:
+                    self.skipTest("no right to make a link here")
+                for old in notes.iterdir():
+                    old.unlink()
+                (notes / name).write_text("min note", encoding="utf-8")
+                archive = backup.create(str(self.root / "backups"))
+                with self.subTest(f"{name}, {links}"), mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(where), PERSONS_STORE_ENV: str(place / "persondir" / "persons.json")}):
+                    self.assertFalse((self.root / "real").exists())
+                    if refused:
+                        for ask in (backup.would_restore, backup.restore):
+                            with self.assertRaisesRegex(ValueError, "belongs to"):
+                                ask(archive, force=True)
+                        continue
+                    backup.would_restore(archive, force=True)
+                    self.assertFalse((self.root / "real").exists())
+                    backup.restore(archive, force=True)
+                    self.assertEqual(((place / name).read_text(encoding="utf-8"), self.chosen(self.root / "real" / "persons.json")), ("min note", who))
 
     def test_no_note_is_put_where_the_registry_has_its_own_names(self):
         self.choose(registry_path(), "Kaliv")

@@ -252,7 +252,9 @@ def _is_there(item: Item) -> bool:
         if dead:
             raise FileNotFoundError(f"{item.path} is set for {item.key}, and {dead} is a link to nothing") from None
         above = next((str(folder) for folder in Path(os.path.realpath(item.path)).parents if os.path.lexists(folder)), "")
-        if above and not os.path.isdir(above):
+        if not above:
+            raise FileNotFoundError(f"{item.path} is set for {item.key}, and its drive is not there") from None
+        if not os.path.isdir(above):
             raise NotADirectoryError(f"{item.path} is set for {item.key}, and {above} is a file") from None
         return False
 
@@ -939,7 +941,7 @@ def _why_left_out(what: str) -> str:
     if "/" in what:
         return "it is a link to another folder, which is not gone into, or another name of a file that belongs to the conversations"
     if what == PERSONS_KEY:
-        return ("there is a registry of persons in the folder an older version was started from, and none in the data root"
+        return ("there is a registry of persons where an older version was started from, or a place there that cannot be looked at, and none in the data root"
                 + "".join(f" ({path})" for path in unmoved()) + ". Start this version once from there, or run app.migrate_data --apply, and make a new backup")
     return "the database is missing or empty, and there is a log of it with something in it. That can be all there is left: copy both before you do anything else"
 
@@ -1145,20 +1147,22 @@ def _names_beside(item: Item) -> tuple[str, ...]:
     return ("", *_BESIDE, *(beside + _AWAY for beside in _BESIDE))
 
 
-def _way_to(path: str) -> set[str]:
+def _way_to(path: str) -> dict[str, bool]:
     """Every name on the way to a file that is a link, and the file it ends with: if one of them became
-    something else, the path would no longer lead there. A name is given by the real folder it is in."""
-    on_the_way: set[str] = set()
-    todo = [_unfolded(path)]
+    something else, the path would no longer lead there. A name is given by the real folder it is in. With each
+    whether it stands for the file itself, or for a folder on the way: by where it is in the path, since what it leads
+    to need not be made yet."""
+    on_the_way: dict[str, bool] = {}
+    todo = [(_unfolded(path), True)]
     while todo:
-        name = todo.pop()
+        name, the_file = todo.pop()
         part = Path(name)
         for step in (*reversed(part.parents), part):
             here = os.path.join(os.path.realpath(step.parent), step.name)
             if step.name not in ("", "..") and os.path.lexists(step) and _leads_elsewhere(str(step)) and here not in on_the_way:
-                on_the_way.add(here)
-                todo.append(os.path.join(os.path.dirname(here), os.readlink(step)))
-    return {*on_the_way, os.path.realpath(path)}
+                on_the_way[here] = the_file and step == part
+                todo.append((os.path.join(os.path.dirname(here), os.readlink(step)), on_the_way[here]))
+    return {**on_the_way, os.path.realpath(path): True}
 
 
 def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
@@ -1170,10 +1174,10 @@ def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
         places.setdefault(os.path.normcase(path), set()).add(what)
 
     for item in items():
-        for way in _way_to(item.path):
+        for way, the_file in _way_to(item.path).items():
             if item.kind == "file":
                 # A folder on the way is only itself: nothing of ours is written beside it. ".tmp" is what each of those that are no database is written as, before it takes its name.
-                for beside in (*_names_beside(item), *_LOCKS.values(), *(() if item.database else (".tmp",))) if not os.path.isdir(way) else ("",):
+                for beside in (*_names_beside(item), *_LOCKS.values(), *(() if item.database else (".tmp",))) if the_file else ("",):
                     reserve(way + beside, item.key)
             elif way != targets[item.key].path:
                 reserve(way, item.key)
@@ -1181,8 +1185,8 @@ def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
         for way in _way_to(path):  # it can be a link itself, and what it leads to is what the backend reads
             reserve(way, f"{CONVERSATIONS_KEY}/{os.path.basename(path)}")
     for own in (_folders_file(), _alone_file()):
-        for way in _way_to(own):
-            for beside in ("", ".tmp", *_LOCKS.values()) if not os.path.isdir(way) else ("",):
+        for way, the_file in _way_to(own).items():
+            for beside in ("", ".tmp", *_LOCKS.values()) if the_file else ("",):
                 reserve(way + beside, "Kaliv's own list or lock")
     return places
 

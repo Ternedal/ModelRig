@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, NotMoved, TwoRegistries, old_ones, registry_path, take_home, unmoved
+from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, NotMoved, TwoRegistries, old_ones, registry_path, take_home, unmoved, unseen
 
 __all__ = ["PERSONS_STORE_ENV", "build_person_router", "compose_person_store_lifespan", "registry_path"]
 log = logging.getLogger(__name__)
@@ -40,10 +40,12 @@ def compose_person_store_lifespan(inner_lifespan: Callable[[Any], Any]) -> Calla
         # One in another folder is not taken by itself: it may be another rig's, or there may be several. But nobody may be
         # told that there are no persons, or make new ones, while they lie there.
         if missed := unmoved():
-            raise NotMoved("there are persons from an older version in " + ", ".join(missed) + ", and none in the data root. Put the right one there with "
-                           f"python -m app.migrate_data --apply, or set KALIV_PERSONS_STORE to the one that is to be used")
+            raise NotMoved("there are persons from an older version, or there can be, in " + ", ".join(missed) + ", and none are seen in the data root. Give access to "
+                           "what cannot be looked at, and put the right one there with python -m app.migrate_data --apply, or set KALIV_PERSONS_STORE to the one that is to be used")
         for old in old_ones():
             log.error("%s is from an older version, and is not used. One that is started there would use it", old)
+        for place in unseen():
+            log.warning("there can be persons from an older version in %s. The ones in the data root are used", place)
         async with inner_lifespan(app) as state:
             yield state
 
@@ -61,7 +63,7 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
     def reg() -> PersonRegistry:
         # Read for each call: route construction stays side-effect free, and
         # what is answered is what is in the file, also after a restore.
-        return registry or PersonRegistry(registry_path())
+        return PersonRegistry(registry_path() if registry is None else registry.path)
 
     async def body_of(request: Request) -> dict[str, Any]:
         try:

@@ -36,8 +36,8 @@ DATA_FILES = [
 ]
 
 
-def _candidate_dirs() -> list[str]:
-    """Directories a previous launch may have written relative data into, this checkout among them."""
+def _known_dirs() -> list[str]:
+    """Directories a previous launch may have written relative data into, this checkout among them, whether they are there or not."""
     home = os.path.expanduser("~")
     dirs = [
         os.getcwd(),
@@ -50,14 +50,19 @@ def _candidate_dirs() -> list[str]:
         os.path.join(home, "Desktop", "modelrig-monorepo"),
         home,
     ]
-    # de-dup while preserving order, keep only existing dirs
+    # de-dup while preserving order
     seen, out = set(), []
     for d in dirs:
         rd = os.path.realpath(d)
-        if rd not in seen and os.path.isdir(rd):
+        if rd not in seen:
             seen.add(rd)
             out.append(d)
     return out
+
+
+def _candidate_dirs() -> list[str]:
+    """Those that are there."""
+    return [d for d in _known_dirs() if os.path.isdir(d)]
 
 
 def find() -> list[tuple[str, str]]:
@@ -79,26 +84,32 @@ def _persons(apply: bool, keep: bool) -> int:
     """The persons, by another rule than the rest: which file is newer says nothing of which has the right ones. So one that
     is in the data root is never replaced, and of several that differ none is chosen. Returns how many there are that a
     person has to see to."""
-    from .person_registry import PERSONS_STORE_ENV, TwoRegistries, old_ones, publish, registry_path
+    from .person_registry import PERSONS_STORE_ENV, TwoRegistries, old_ones, publish, registry_path, unmoved, unseen
 
     home, old = registry_path(), {}
     if os.getenv(PERSONS_STORE_ENV):
         return 0
+    not_seen = unseen() + [place for place in unmoved() if place.startswith(f"{home} (")]
     for src in old_ones():
-        with open(src, "rb") as file:
-            old[src] = file.read()
+        try:
+            with open(src, "rb") as file:
+                old[src] = file.read()
+        except OSError as why:
+            not_seen.append(f"{src} (cannot be read: {type(why).__name__})")
+    for place in not_seen:
+        print(f"  NOT SEEN  {place}\n        (there can be persons here. Give access to it, and run this again)")
     right = None  # what is in the root, or is to be
     if os.path.exists(home):
         with open(home, "rb") as file:
             right = file.read()
-    elif len(set(old.values())) == 1:
+    elif len(set(old.values())) == 1 and not not_seen:
         right = next(iter(old.values()))
-    left = 0
+    left = len(not_seen)
     for src, content in old.items():
         if content != right:
             left += 1
             print(f"  CONFLICT  {src}\n        " + ("(other persons, or another choice, are in the root. Neither is changed: decide which is right, and move the other away)" if right is not None
-                  else "(there are several, they differ, and none is in the root. None is taken: decide which is right, and move the others away)"))
+                  else "(there are several that differ, or places that cannot be looked at, and none is in the root. None is taken: see to the others first, and decide which is right)"))
             continue
         print(f"  {'COPY' if keep else 'MOVE'}  {src}\n     -> {home}{' (the same is there already)' if os.path.exists(home) else ''}")
         if keep:

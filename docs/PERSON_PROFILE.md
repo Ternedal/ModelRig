@@ -99,6 +99,7 @@ Før lå filen i den mappe, workeren blev startet fra. Når den nye starter:
 | En fil i den mappe, den startes fra, og ingen i datamappen | Den flyttes til datamappen, og den gamle får navnet `persons-registry.json.moved-to-the-data-root`. Kan den gamle ikke få det navn, starter workeren ikke |
 | Ingen dér, men en i en anden kendt mappe (checkoutet, hjemmemappen, `Desktop` og de ModelRig-mapper, der plejer at ligge der) | Workeren starter ikke, og siger hvor. Kør `python -m app.migrate_data --apply` |
 | En i datamappen og en anden et af de steder | Den i datamappen bruges og erstattes aldrig. Den gamle røres ikke, og det står i loggen ved hver start |
+| Ingen i datamappen, og en af de kendte mapper eller datamappen selv kan ikke undersøges (ingen adgang, et link til ingenting, et drev der er væk) | Workeren starter ikke, og siger hvor. Giv adgang, og start igen. En backup siger, at personerne mangler i den, eller bliver ikke lavet |
 
 Den starter ikke, fordi den ellers ville sige, at der ingen personer er, og lade
 nye blive lavet ved siden af. `app.migrate_data` vælger aldrig mellem filer, der

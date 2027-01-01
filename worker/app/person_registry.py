@@ -101,7 +101,7 @@ def take_home() -> bool:
     True if it was done. An error if it was not done to the end, also if only the new name is missing; what is in the data
     root is then whole, and the next start goes on from there."""
     old = Path(os.path.abspath(DEFAULT_STORE))
-    if os.getenv(PERSONS_STORE_ENV) or not old.is_file() or os.path.realpath(old) == os.path.realpath(registry_path()):
+    if os.getenv(PERSONS_STORE_ENV) or str(old) not in old_ones() or os.path.realpath(old) == os.path.realpath(registry_path()):
         return False
     came = publish(old)
     aside, n = old.with_name(old.name + MOVED), 1
@@ -116,20 +116,60 @@ def take_home() -> bool:
     return came
 
 
+def _look(path: str) -> bool:
+    """Whether there is something. An error if that cannot be known: out of reach is not the same as nothing. By the rule
+    the backup has for all it takes."""
+    from .backup import PERSONS_KEY, Item, _is_there
+
+    return _is_there(Item(PERSONS_KEY, path, "file", required=False))
+
+
+def _from_before() -> tuple[list[str], list[str]]:
+    """What a worker is known to have used before: the registries that are there, and the places that could not be looked at."""
+    from .migrate_data import _known_dirs
+
+    old: list[str] = []
+    unseen: list[str] = []
+    if os.getenv(PERSONS_STORE_ENV):
+        return old, unseen
+    home = os.path.realpath(registry_path())
+    for path in (os.path.join(folder, DEFAULT_STORE) for folder in _known_dirs()):
+        if os.path.realpath(path) == home:
+            continue
+        try:
+            if _look(path):
+                if os.path.isfile(path):
+                    old.append(path)
+            elif os.path.lexists(path):
+                unseen.append(f"{path} (a link to nothing)")
+        except NotADirectoryError:
+            pass  # one of the folders is a file: then there is nothing in it
+        except OSError as why:
+            unseen.append(f"{path} (cannot be looked at: {type(why).__name__})")
+    return old, unseen
+
+
 def old_ones() -> list[str]:
     """Registries from before that are still in a folder a worker is known to have been started from. An empty list is no
     proof: it can have been started from anywhere."""
-    from .migrate_data import _candidate_dirs
+    return _from_before()[0]
 
-    home = os.path.realpath(registry_path())
-    if os.getenv(PERSONS_STORE_ENV):
-        return []
-    return [path for path in (os.path.join(folder, DEFAULT_STORE) for folder in _candidate_dirs()) if os.path.isfile(path) and os.path.realpath(path) != home]
+
+def unseen() -> list[str]:
+    """Where there can be one, and nobody can tell, each with why."""
+    return _from_before()[1]
 
 
 def unmoved() -> list[str]:
-    """Those, while there is none in its place."""
-    return [] if os.path.exists(registry_path()) else old_ones()
+    """Where there are persons, or can be, while none are known to be in their place."""
+    home = registry_path()
+    try:
+        if _look(home):
+            return []
+    except OSError as why:
+        return [f"{home} (cannot be looked at: {type(why).__name__})"]
+    old, not_seen = _from_before()
+    return old + not_seen
 
 
 class RegistryError(Exception):
@@ -319,9 +359,16 @@ class PersonRegistry:
 
     def _load(self) -> None:
         self._persons, self._selected = {}, None
-        if not self._path.exists():
+        try:
+            content = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:  # and nothing else: one that cannot be read is not an empty one
             return
-        self._take(json.loads(self._path.read_text(encoding="utf-8")))
+        self._take(json.loads(content))
+
+    @property
+    def path(self) -> Path:
+        """The file itself, also if it was asked for by a link."""
+        return self._path
 
     @classmethod
     def open_whole(cls, path: str | os.PathLike[str]) -> "PersonRegistry":
@@ -331,10 +378,11 @@ class PersonRegistry:
         choice the file does not hold becomes no choice. That is right for a turn that must
         go on, and wrong for a caller that has to tell nobody chosen from not known. The
         file is read once, so what is checked is what is used."""
-        doc = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_each_name_once)
+        itself = Path(os.path.realpath(path))  # as in the constructor: what is read, locked and written is one file
+        doc = json.loads(itself.read_text(encoding="utf-8"), object_pairs_hook=_each_name_once)
         _require_whole(doc)
         registry = cls.__new__(cls)
-        registry._path = Path(path)
+        registry._path = itself
         registry._lock = threading.RLock()
         registry._persons = {}
         registry._selected = None
