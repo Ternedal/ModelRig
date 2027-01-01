@@ -631,6 +631,7 @@ class Home(unittest.TestCase):
         self.choose(self.old, "Gammel")  # and it is not settled by putting another one there
         with self.assertRaises(person_registry.NotMoved):
             self.start()
+        self.assertRaises(OSError, person_registry.publish, self.old)
         self.assertEqual((migrate_data.run(True, False), gone.exists(), self.old.exists()), (1, False, True))
 
     def test_the_plan_sees_a_lock_that_cannot_be_one(self):
@@ -667,6 +668,17 @@ class Home(unittest.TestCase):
         before = one.read_bytes()
         held.create_person("C")
         self.assertEqual((one.read_bytes(), held.selected_person_id, len(PersonRegistry(two).list_persons())), (before, b, 2))
+        # While it waits for the lock: then it has that of another file, and nothing is written.
+        files, real = (one.read_bytes(), two.read_bytes()), one_writer.hold
+
+        def then(store, **more):
+            lock = real(store, **more)
+            self.home.unlink()
+            self.link(self.home, one)
+            return lock
+        with mock.patch.object(one_writer, "hold", then), self.assertRaises(person_registry.Unreadable):
+            held.create_person("D")
+        self.assertEqual((one.read_bytes(), two.read_bytes()), files)
 
     def test_the_rule_for_names_is_the_systems_own(self):
         """Many small trees with links, and names made at random: what the rule answers is asked of the system."""
