@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory() as temp:
         "a version that is not one": lambda d: d.update(version="../2"),
         "a version that is a number": lambda d: d.update(version=2),
         "a wrong size": lambda d: d["files"]["android"].update(bytes=1),
-        "files that are a list": lambda d: d.update(files=[]),
+        "files that are a list of the names": lambda d: d.update(files=["android", "windows"]),
         "an app that is text": lambda d: d["files"].update(android="x"),
     }.items():
         check(refused(lambda: kit.check(fresh(manifest=change), A)), f"a manifest with {what} is refused")
