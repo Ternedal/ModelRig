@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -163,30 +164,139 @@ with tempfile.TemporaryDirectory() as temp:
     (repo / "new.py").unlink()
     kit.ROOT = real_root
 
-    def version(command, text):
-        answers[command] = text
-        return kit.look_version(command, r'version "(\d+(?:\.\d+)?)', (21,), "fix")[0]
+    # Java, for real: the variable that wins over the command line is set, and must not get through.
+    def kit_says_no(call, part=""):
+        try:
+            call()
+        except kit.KitError as why:
+            return part in str(why)
+        return False
 
-    java = ("java", "-version")
-    check(version(java, 'openjdk version "21.0.5" 2024-10-15'), "Java 21 is enough")
-    check(version(java, 'openjdk version "21" 2023-09-19'), "Java 21 without a minor number is enough")
-    check(not version(java, None), "no Java is not ready")
-    check(not version(java, 'java version "1.8.0_401"'), "Java 8, which calls itself 1.8, is not")
+    daily, before = temp / "daily", dict(os.environ)
+    (daily / ".modelrig").mkdir(parents=True)
+    (daily / ".modelrig" / "modelrig.db").write_bytes(b"mine")
+    if shutil.which("java") and shutil.which("javac") and shutil.which("jar"):
+        os.environ.update({name: f"-Duser.home={daily}" for name in ("_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")})
+        os.environ.update(MODELRIG_LOCAL_URL="http://daily", OLLAMA_API_KEY="k", KALIV_X="1")
+        plain = subprocess.run([shutil.which("java"), f"-Duser.home={temp}", "-XshowSettings:properties", "-version"], capture_output=True, text=True).stderr
+        check(f"user.home = {daily}" in plain, "a plain java -Duser.home goes to the daily folder when _JAVA_OPTIONS says so")
+        # A small app that does what ours does: it opens a file in user.home at once, and tells what it was given.
+        source = temp / "App.java"
+        source.write_text("""public class App { public static void main(String[] a) throws Exception {
+            var home = java.nio.file.Path.of(System.getProperty("user.home"), ".modelrig");
+            java.nio.file.Files.createDirectories(home);
+            java.nio.file.Files.writeString(home.resolve("modelrig.db"), String.join(",", new java.util.TreeSet<>(System.getenv().keySet())));
+            System.exit(7); } }""", encoding="utf-8")
+        for command in (["javac", "-d", str(temp / "classes"), str(source)],
+                        ["jar", "--create", "--file", str(temp / "app.jar"), "--main-class", "App", "-C", str(temp / "classes"), "."]):
+            subprocess.run([shutil.which(command[0]), *command[1:]], check=True, capture_output=True, env=trial.surroundings())
+        kit.write(temp / "javakit", A, "2.0.24", "77", {**built, "windows": temp / "app.jar"})
+        try:
+            version_ok = kit.look_java()[0]
+        except kit.KitError as why:
+            version_ok = "for gammel" in str(why) and not MUST_RUN
+        check(version_ok, "the Java here is looked at by its own word")
+        own = temp / "pc data"
+        code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(own))
+        if code != 7 and not MUST_RUN and "for gammel" in text:
+            print("  (the Java here is older than 21: the start is not tried)")
+        else:
+            given = (own / ".modelrig" / "modelrig.db").read_text() if (own / ".modelrig").is_dir() else "nothing"
+            check(code == 7 and given != "nothing", f"the app runs with its data in the folder it was given {code} {text}")
+            check(not re.search("JAVA|MODELRIG|KALIV|OLLAMA", given), f"it is given no option, address or key: {given[:60]}")
+            check(run("pc", str(temp / "javakit"), "--sha", A, "--data", str(own))[0] == 7, "it can be started again on the same data")
+        check((daily / ".modelrig" / "modelrig.db").read_bytes() == b"mine", "the daily data is as it was")
+        code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(daily))
+        check(code == 1 and "ikke lavet af prøven" in text and (daily / ".modelrig" / "modelrig.db").read_bytes() == b"mine", "a folder that is there already is refused")
+        check(run("pc", str(temp / "javakit"), "--sha", B, "--data", str(temp / "other"))[0] == 1 and not (temp / "other").exists(), "another SHA's kit is not started")
+        real_env, kit.java_env = kit.java_env, lambda: {**trial.surroundings(), "_JAVA_OPTIONS": f"-Duser.home={daily}"}
+        code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(temp / "fresh"))
+        check(code == 1 and ("hjemmemappe" in text or "for gammel" in text) and not (temp / "fresh").exists(), "should an option get through, the JVM's own word stops it before the app")
+        kit.java_env = real_env
+        os.environ.clear()
+        os.environ.update(before)
+    else:
+        check(not MUST_RUN, "no JDK on this machine: the start of the Windows app is not tried")
 
-    phones, apps = ("adb", "devices"), ("adb", "-s", "R5", "shell", "pm", "list", "packages")
-    answers[apps] = "package:android\r\npackage:dk.ternedal.modelrig.a425f\r\n"
-    for text, want in (("List of devices attached\nR5\tdevice\n\n", True), ("List of devices attached\n\n", False), (None, False),
-                       ("List of devices attached\nR5\tunauthorized\n", False),
-                       ("List of devices attached\nR5\tdevice\nR6\tdevice\n", False),
-                       ("List of devices attached\nR5\tdevice\nR6\toffline\n", False)):
+    def java_says(text, code=0):
+        kit.subprocess = type("Sub", (), {"run": staticmethod(lambda *a, **k: subprocess.CompletedProcess(a, code, "", text)), "DEVNULL": None})
+        real_which, kit.shutil.which = kit.shutil.which, lambda name: name
+        try:
+            return kit.look_java()[0]
+        except kit.KitError:
+            return False
+        finally:
+            kit.subprocess, kit.shutil.which = subprocess, real_which
+
+    home = f"    user.home = {kit.ROOT / 'ikke-en-mappe'}\n"
+    for version, want in (("21", True), ("25", True), ("17", False), ("1.8", False)):
+        check(java_says(f"    java.specification.version = {version}\n{home}") is want, f"Java {version} is {'enough' if want else 'too old'}")
+    check(not java_says(home) and not java_says(f"    java.specification.version = 21\n{home}", 1) and not java_says("    java.specification.version = 21\n"),
+          "a Java that does not say its version or its home, or fails, is not ready")
+
+    # The phone: every profile has to answer in full, and none may have Kaliv or its data.
+    phones = ("adb", "devices")
+
+    def asks(*ask):
+        return ("adb", "-s", "R5", "shell", "pm", "list", *ask)
+
+    def phone_says(users="Users:\n\tUserInfo{0:Ejer:c13} running\n", **apps):
+        for key in [key for key in answers if key[0] == "adb"]:
+            del answers[key]
+        answers[phones] = "List of devices attached\nR5\tdevice\n\n"
+        answers[asks("users")] = users
+        for user in ("0", "10"):
+            answers[asks("packages", "-u", "--user", user)] = apps.get("u" + user, "package:android\r\npackage:dk.ternedal.modelrig.a425f\r\n")
+
+    def phone_ready():
+        try:
+            return kit.look_phone()[0]
+        except kit.KitError:
+            return False
+
+    two = "Users:\n\tUserInfo{0:Ejer:c13} running\n\tUserInfo{10:Arbejde {x}:30} running\n"
+    phone_says()
+    check(phone_ready(), "one phone without Kaliv is ready")
+    for text in ("List of devices attached\n\n", None, "List of devices attached\nR5\tunauthorized\n", "List of devices attached\nR5\tdevice\nR6\tdevice\n",
+                 "List of devices attached\nR5\tdevice\nR6\toffline\n"):
         answers[phones] = text
-        check(kit.look_phone()[0] is want, f"adb {text!r} is {'ready' if want else 'not ready'}")
-    answers[phones] = "x\nR5\tdevice\n"
-    for text, part in (("package:android\r\npackage:dk.ternedal.modelrig\r\n", "i forvejen"), (None, "svarer ikke"), ("", "svarer ikke")):
-        answers[apps] = text
-        good_phone, why = kit.look_phone()
-        check(not good_phone and part in why, f"a phone whose apps are {text!r} is not ready: {why}")
-    answers[apps] = "package:android\n"
+        check(not phone_ready(), f"adb {text!r} is not ready")
+    phone_says(two)
+    check(phone_ready(), "two profiles that both answer, without Kaliv, are ready")
+    mine = "package:android\npackage:dk.ternedal.modelrig\n"
+    for what, says in {"Kaliv in the first profile": {"u0": mine}, "Kaliv in the other profile": {"u10": mine},
+                       "a profile that may not be seen": {"u10": "Error: Cannot access user 10\npackage:android\n"},
+                       "a profile with a line that is no app": {"u0": "package:android\nwarning\n"},
+                       "a profile that does not answer": {"u10": None}, "an empty list": {"u10": ""},
+                       "a list without android": {"u0": "package:a.b\n"}}.items():
+        phone_says(two, **says)
+        check(not phone_ready(), f"{what}: not ready")
+    for users in (None, "", "Users:\n", "Users:\n\tUserInfo{10:x:30} running\n", "Users:\n\tUserInfo{0:x:13} running\nError: no\n", "\tUserInfo{0:x:13}\n"):
+        phone_says(users)
+        check(not phone_ready(), f"the profiles {users!r} are not ready")
+
+    def install(answer, **says):
+        phone_says(two, **says)
+        tried: list[tuple[str, ...]] = []
+
+        def play(*command, timeout=30):
+            if "install" in command:
+                tried.append(command)
+                return answer
+            return answers.get(command)
+
+        kit.said = play
+        code, _ = run("phone", str(good), "--sha", A)
+        return code, tried
+
+    code, tried = install("Performing Streamed Install\nSuccess\n")
+    check(code == 0 and tried == [("adb", "-s", "R5", "install", "-R", "--user", "0", str((good / apk).absolute()))],
+          "the kit's app is put on the phone that was looked at, and may not replace another")
+    check(install(None)[0] == 1 and install("Failure [INSTALL_FAILED_ALREADY_EXISTS]\n")[0] == 1, "a phone that refuses is a stop")
+    code, tried = install("Success\n", u10=mine)
+    check(code == 1 and not tried, "with Kaliv in a profile, nothing is installed")
+    kit.said = lambda *command: answers.get(command)
+    phone_says()
     gradle = code_of(ROOT / "android/app/build.gradle.kts")
     check(f'applicationId = "{kit.APP}"' in gradle, "the app looked for is the one that is built")
 
@@ -349,9 +459,8 @@ with tempfile.TemporaryDirectory() as temp:
     kit.speak = real_speak
 
     # ready() as a whole: 0 only when every line is OK.
-    names = ("look_checkout", "look_packages", "look_model", "look_port", "look_start")
+    names = ("look_checkout", "look_packages", "look_java", "look_model", "look_phone", "look_port", "look_start")
     real = {name: getattr(kit, name) for name in names}
-    answers.update({java: 'version "21.0.1"', phones: "x\nR5\tdevice\n"})
     lines: list[str] = []
     started: list[int] = []
 
@@ -373,19 +482,14 @@ with tempfile.TemporaryDirectory() as temp:
     check(kit.ready(A, "m", good, say=lines.append) == 0 and lines[-1] == "Klar til prøven." and started, "everything there: ready, and it was started")
     check(kit.ready(A, "m", None, say=lines.append) == 1, "without the kit: not ready")
     for name in names:
-        for why in (trial.Refused("nej"), RuntimeError("?")):
+        for why, said_why in ((trial.Refused("nej"), ": nej"), (kit.KitError("nej"), ": nej"), (RuntimeError("?"), "(RuntimeError: ?)")):
             rig(**{name: no(why)})
-            check(kit.ready(A, "m", good, say=lines.append) == 1 and "Klar til prøven." not in lines and not started,
-                  f"{name} that ends in {type(why).__name__}: not ready, and nothing is started")
-            check(any(line.startswith(f"MANGLER {kit.START}") for line in lines)
-                  and any(line.endswith(": nej" if type(why) is trial.Refused else "(RuntimeError: ?)") for line in lines),
-                  f"{name}: the reason is said, and that the start is missing")
+            check(kit.ready(A, "m", good, say=lines.append) == 1 and "Klar til prøven." not in lines and any(line.endswith(said_why) for line in lines),
+                  f"{name} that ends in {type(why).__name__}: not ready, and it says why")
+            check(name in ("look_java", "look_phone") and started or not started and any(line.startswith(f"MANGLER {kit.START}") for line in lines),
+                  f"{name}: the trial is {'still tried' if name in ('look_java', 'look_phone') else 'not started'}")
     rig(look_port=lambda port: (port != 8099, "x"))
     check(kit.ready(A, "m", good, say=lines.append) == 1 and started, "the appliance's port alone does not keep the start from being tried")
-    rig()
-    answers[phones] = None
-    check(kit.ready(A, "m", good, say=lines.append) == 1, "one thing missing: not ready")
-    answers[phones] = "x\nR5\tdevice\n"
     rig(look_model=lambda name: (name != kit.EMBED, "x"))
     check(kit.ready(A, "m", good, say=lines.append) == 0, "the documents' model is not asked for without --documents")
     check(kit.ready(A, "m", good, documents=True, say=lines.append) == 1, "with --documents it is")
@@ -463,10 +567,12 @@ check("name: kaliv-trial-kit-${{ needs.which.outputs.sha }}" in code, "the artef
 # --- the page's commands fit the tools ----------------------------------------------------
 page = code_of(ROOT / "docs/RIGDAG_UNIFIED.md")
 used = re.findall(r"trial_kit\.py (.+)", page)
-words = [{"$Sha": A, "$Model": "no-such-model", "$Dag\\kit": "x"}.get(w.strip('"'), w) for w in "".join(used).split()]
-check(len(used) == 1 and "$" not in "".join(words) and run(*words)[0] == 1, "the page's ready command is one the tool takes")
-check("adb install $Apk" in page and "adb install -" not in page, "the page never puts the trial's app on top of another")
-check('"-Duser.home=$Pc" -jar' in page and len(re.findall(r"^\s*(?:&\s+)?java ", page, re.M)) == 1, "the page starts the Windows app with data of its own, and in no other way")
+check([one.split()[0] for one in used] == ["ready", "phone", "pc"], "the page uses ready, phone and pc")
+for one in used:
+    words = [{"$Sha": A, "$Model": "no-such-model", "$Dag\\kit": "x", "$Dag\\pc": "y"}.get(w.strip('"'), w) for w in one.split()]
+    check("$" not in "".join(words) and run(*words)[0] == 1, f"the page's {words[0]} command is one the tool takes")
+blocks = "\n".join(re.findall(r"```powershell\n(.*?)```", page, re.S))
+check(not re.search(r"^\s*(?:&\s+)?(?:adb|java)\b|-jar", blocks, re.M), "the page installs and starts nothing past the tool")
 check("-f sha=$Sha" in page and '"kaliv-trial-kit-$Sha"' in page, "the page asks for and fetches that SHA's kit")
 for path in set(re.findall(r"`(docs/[\w.]+\.md)`", page)):
     check((ROOT / path).is_file(), f"{path} is there")

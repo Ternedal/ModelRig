@@ -76,42 +76,29 @@ prøven starter ikke med andet. Pakkerne til tale fylder meget; springes talen o
 **Dine egne samtaler holdes helt udenfor.** Prøven ændrer parring og indstillinger i apperne, og at lægge den gamle
 udgave tilbage gendanner dem ikke. Derfor:
 
-- **Telefon og tablet:** en enhed uden din daglige Kaliv. Installér ikke oven i den, og afinstallér den ikke. Har du
-  ingen anden enhed, er telefonens trin IKKE PRØVET.
+- **Telefon og tablet:** en enhed uden din daglige Kaliv, heller ikke i en arbejdsprofil eller sikker mappe. Afinstallér
+  ikke den daglige for at komme videre. Har du ingen anden enhed, er telefonens trin IKKE PRØVET.
 - **Pc:** luk den daglige Kaliv. Prøvens app startes med sin egen mappe til data.
+- **Brug kun de to kommandoer her.** De kontrollerer først og stopper, hvis noget ikke kan ses. Installér ikke med
+  `adb`, og start ikke jar-filen selv.
 
-Sæt testtelefonen til, og kør `ready` igen. Fortsæt kun, når der står "Klar til prøven." Telefonen:
-
-```powershell
-& {
-  $ErrorActionPreference = "Stop"
-  $Apk = @(Get-ChildItem "$Dag\kit" -Filter *.apk)
-  if ($Apk.Count -ne 1) { throw "der er ikke netop en APK i kittet" }
-  $Apps = @(adb shell pm list packages)
-  if ($LASTEXITCODE -ne 0) { throw "telefonen svarer ikke" }
-  $Apps = @($Apps | ForEach-Object { $_.Trim() })
-  if ($Apps -notcontains "package:android") { throw "telefonen svarer ikke, hvilke apps den har" }
-  if ($Apps -contains "package:dk.ternedal.modelrig") { throw "telefonen har Kaliv i forvejen: brug en anden enhed" }
-  adb install $Apk[0].FullName
-  if ($LASTEXITCODE -ne 0) { throw "telefonen tog ikke imod appen" }
-}
-```
-
-Pc'en. Samme blok bruges, hver gang prøvens app skal startes:
+Sæt testenheden til, og kør `ready` igen. Fortsæt kun, når der står "Klar til prøven." Læg så appen på enheden. Med en
+tablet også: tag telefonen fra, sæt tabletten til, og kør samme blok.
 
 ```powershell
-& {
-  $ErrorActionPreference = "Stop"
-  $Jar = @(Get-ChildItem "$Dag\kit" -Filter *.jar)
-  if ($Jar.Count -ne 1) { throw "der er ikke netop en jar-fil i kittet" }
-  $Pc = "$Dag\pc"
-  New-Item -ItemType Directory -Force $Pc | Out-Null
-  Get-ChildItem Env: | Where-Object Name -match '^(MODELRIG|KALIV|ALVA)_' | ForEach-Object { Remove-Item "Env:$($_.Name)" }
-  java "-Duser.home=$Pc" -jar $Jar[0].FullName
-}
+cd "$Dag\kode"
+& "$Dag\python\Scripts\python.exe" -I scripts\trial_kit.py phone "$Dag\kit" --sha $Sha
 ```
 
-Første gang skal appen være **tom og ikke parret**. Ser du en af dine egne samtaler, så luk den og stop.
+Pc'en, i sit eget vindue med `$Sha` og `$Dag` sat. Samme blok bruges, hver gang prøvens app skal startes:
+
+```powershell
+cd "$Dag\kode"
+& "$Dag\python\Scripts\python.exe" -I scripts\trial_kit.py pc "$Dag\kit" --sha $Sha --data "$Dag\pc"
+```
+
+Første gang skal appen være **tom og ikke parret**. Er den ikke det, så luk den og stop. Når appen først er på
+testenheden, siger `ready` MANGLER til telefonen; det er, som det skal være.
 
 | # | Prøve | Kriterium | Hvor |
 |---|---|---|---|
@@ -134,5 +121,7 @@ prøven skriver `STOPPET`. Skriv SHA og trin på #2275. Ret intet på riggen: en
 
 ## 4. Tilbage igen
 
-Prøven skriver kun i sin egen mappe og ændrer ikke riggens data. Den daglige telefon og pc-app er ikke rørt. Når
-resultatet er skrevet ned, fjernes worktree'et med `git -C $Repo worktree remove "$Dag\kode"`, og resten af `$Dag` kan slettes.
+Prøven ændrer ikke riggens samtaler, minder eller indstillinger; dens egne ligger i dens egen mappe. Stemmen og
+talegenkendelsen er undtaget: de hentes til riggens fælles mapper og bliver liggende. Den daglige telefon og pc-app er
+ikke rørt. Når resultatet er skrevet ned, fjernes worktree'et med `git -C $Repo worktree remove "$Dag\kode"`, og
+resten af `$Dag` kan slettes.

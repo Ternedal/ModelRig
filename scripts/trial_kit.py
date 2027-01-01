@@ -3,6 +3,8 @@
 
     python -I scripts/trial_kit.py check <folder> --sha <full SHA>
     python -I scripts/trial_kit.py ready --sha <full SHA> --model <Ollama model> --kit <folder> --documents --speech
+    python -I scripts/trial_kit.py phone <folder> --sha <full SHA>
+    python -I scripts/trial_kit.py pc <folder> --sha <full SHA> --data <folder for the app's data>
 
 ``check`` says whether the folder is the kit the workflow ``trial-kit`` built from that
 commit, whole and unchanged. ``ready`` looks at this machine and says what is missing for
@@ -10,6 +12,9 @@ the trial in docs/RIGDAG_UNIFIED.md. What the trial itself demands is asked of t
 script, scripts/personal_memory_trial.py, and not of a copy here; last, ``ready`` runs the trial
 itself to its prompt and stops it, in the trial's own folder, which the trial deletes. Nothing else
 is written. Neither is evidence, and a kit is not signed: the sums show a damaged or mixed folder, not who made it.
+
+``phone`` and ``pc`` put the kit's apps to use without touching the daily ones' data: the phone must not
+have Kaliv in any profile, and the Windows app gets a home folder of its own, which is asked of the JVM first.
 
 ``write`` is for the workflow.
 """
@@ -128,14 +133,14 @@ def load_trial() -> None:
         _spec.loader.exec_module(trial)
 
 
-def said(*command: str) -> str | None:
+def said(*command: str, timeout: int = 30) -> str | None:
     """What a program says about itself, or None when it is not there or does not answer."""
     found = shutil.which(command[0])
     if found is None:
         return None
     try:
         done = subprocess.run([found, *command[1:]], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=30, cwd=ROOT)
+                              errors="replace", timeout=timeout, cwd=ROOT)
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout + done.stderr if done.returncode == 0 else None
@@ -146,14 +151,51 @@ def look_checkout(sha: str) -> tuple[bool, str]:
     return True, f"ren og på {sha[:10]}"
 
 
-def look_version(command: tuple[str, ...], pattern: str, least: tuple[int, ...], fix: str) -> tuple[bool, str]:
-    text = said(*command)
-    found = re.search(pattern, text or "")
-    if not found:
-        return False, f"findes ikke eller svarer ikke: {fix}"
-    have = tuple(int(part) for part in found[1].split(".")[:2])
-    shown = ".".join(map(str, have))
-    return (True, shown) if have >= least else (False, f"{shown} er for gammel: {fix}")
+def java_at(home: Path) -> list[str]:
+    """The command that starts Java with [home] as its home folder, when the JVM itself says that it does.
+
+    The variable _JAVA_OPTIONS wins over the command line, so neither is believed. [java_env] lets none of Java's
+    variables through, and the JVM is asked before any app of ours opens a file."""
+    java = shutil.which("java")
+    if java is None:
+        raise KitError("Java findes ikke: installér Java 21 eller nyere")
+    command = [java, f"-Duser.home={home}"]
+    done = subprocess.run([*command, "-XshowSettings:properties", "-version"], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=60, env=java_env(), stdin=subprocess.DEVNULL)
+    told = dict(re.findall(r"^ {4}(\S+) = (.*?)\r?$", done.stderr, re.M))
+    version = told.get("java.specification.version", "")
+    if done.returncode != 0 or not version:
+        raise KitError("Java svarer ikke, som den skal")
+    if not version.isdigit() or int(version) < 21:
+        raise KitError(f"Java {version} er for gammel: installér Java 21 eller nyere")
+    if told.get("user.home") != str(home):
+        raise KitError(f"Java vil bruge {told.get('user.home')} som hjemmemappe og ikke {home}")
+    return command
+
+
+def java_env() -> dict[str, str]:
+    """What a program needs to run at all, by the trial's own list: no option for Java, no address, no key."""
+    load_trial()
+    return trial.surroundings()
+
+
+def look_java() -> tuple[bool, str]:
+    java_at(ROOT / "ikke-en-mappe")
+    return True, "Java 21 eller nyere, og den bruger den hjemmemappe, den får"
+
+
+def start_pc(folder: Path, sha: str, data: Path) -> int:
+    """The kit's Windows app on data of its own, until it is closed."""
+    jar = folder / check(folder, sha)["files"]["windows"]["name"]
+    data = data.absolute()
+    mark = data / "KALIV-PROEVE.txt"
+    if data.is_symlink() or (data.exists() and not mark.is_file()):
+        raise KitError(f"{data} er der i forvejen og er ikke lavet af prøven")
+    command = java_at(data)
+    data.mkdir(parents=True, exist_ok=True)
+    mark.write_text("Data fra en prøve af Kaliv. Mappen kan slettes.\n", encoding="utf-8")
+    print(f"Starter prøvens app med data i {data}. Første gang skal den være tom og ikke parret.", flush=True)
+    return subprocess.run([*command, "-jar", str(jar.absolute())], env=java_env(), cwd=data, stdin=subprocess.DEVNULL).returncode
 
 
 def look_packages(name: str) -> tuple[bool, str]:
@@ -247,21 +289,49 @@ def look_start(sha: str, model: str, speech: bool = False) -> tuple[bool, str]:
     return True, "bygget, startet, klar ved prompten og stoppet igen" + (", og den kunne tale og høre" if speech else "")
 
 
-def look_phone() -> tuple[bool, str]:
-    """One phone, and without Kaliv: the trial changes the app's pairing and settings, and an older APK put
-    back does not bring them back. So the trial never goes on top of an app that somebody uses."""
+def one_phone() -> str:
+    """The one device that is connected, when no profile on it has Kaliv, or has kept data from it.
+
+    The trial changes the app's pairing and settings, and an older APK put back does not bring them back. So every
+    profile has to answer, with a whole list and nothing else: what cannot be read may be the daily app."""
     text = said("adb", "devices")
     if text is None:
-        return False, "adb findes ikke: installér platform-tools"
-    found = re.findall(r"^(\S+)\t(\S+)$", text, re.M)
+        raise KitError("adb findes ikke eller svarer ikke: installér platform-tools")
+    found = re.findall(r"^(\S+)\t(\S+)\s*$", text, re.M)
     if [state for _, state in found] != ["device"]:
-        return False, "adb ser " + (", ".join(f"{serial} ({state})" for serial, state in found) or "ingen telefon") + "; der skal være netop én"
-    there = {line.strip() for line in (said("adb", "-s", found[0][0], "shell", "pm", "list", "packages") or "").splitlines()}
-    if "package:android" not in there:  # every phone has it: without it this is no list
-        return False, "telefonen svarer ikke, hvilke apps den har"
-    if f"package:{APP}" in there:
-        return False, "telefonen har Kaliv i forvejen. Brug en enhed uden, og installér ikke oven i den"
-    return True, "én telefon er klar, og den har ikke Kaliv"
+        raise KitError("adb ser " + (", ".join(f"{serial} ({state})" for serial, state in found) or "ingen enhed") + "; der skal være netop én")
+    serial = found[0][0]
+
+    def lines(*ask: str) -> list[str]:
+        return [line.strip() for line in (said("adb", "-s", serial, "shell", "pm", "list", *ask) or "").splitlines() if line.strip()]
+
+    head, *rest = lines("users") or [""]
+    users = [re.fullmatch(r"UserInfo\{(\d+):.*\}(?: running)?", line) for line in rest]
+    if head != "Users:" or not users or not all(users) or "0" not in [user[1] for user in users]:
+        raise KitError("enheden siger ikke klart, hvilke brugerprofiler den har")
+    for user in (user[1] for user in users):
+        apps = lines("packages", "-u", "--user", user)  # -u: also those that are gone, but left their data
+        if "package:android" not in apps or not all(re.fullmatch(r"package:[\w.]+", app) for app in apps):
+            raise KitError(f"enheden viser ikke alle apps i profil {user}, så Kaliv kan være der. Brug en enhed uden den profil")
+        if f"package:{APP}" in apps:
+            raise KitError(f"enheden har Kaliv eller dens data i forvejen (profil {user}). Brug en anden enhed")
+    return serial
+
+
+def look_phone() -> tuple[bool, str]:
+    one_phone()
+    return True, "én enhed er klar, og ingen profil på den har Kaliv"
+
+
+def put_on_phone(folder: Path, sha: str) -> None:
+    """The kit's app on the device that was looked at, and never in place of another: -R forbids it, which the
+    installer else does by itself. An Android that does not know -R refuses the whole command."""
+    apk = folder / check(folder, sha)["files"]["android"]["name"]
+    serial = one_phone()
+    done = said("adb", "-s", serial, "install", "-R", "--user", "0", str(apk.absolute()), timeout=600)
+    if done is None or not re.search(r"^Success\s*$", done, re.M):
+        raise KitError("enheden tog ikke imod appen. Installér den ikke på en anden måde")
+    print("Prøvens app er på enheden.")
 
 
 def ready(sha: str, model: str, kit: Path | None, documents: bool = False, speech: bool = False, say=print) -> int:
@@ -277,7 +347,7 @@ def ready(sha: str, model: str, kit: Path | None, documents: bool = False, speec
         ("Kittet", look_kit),
         ("Checkout", lambda: look_checkout(sha)),
         ("Workerens pakker", lambda: look_packages("requirements.txt")),
-        ("Java til Windows-appen", lambda: look_version(("java", "-version"), r'version "(\d+(?:\.\d+)?)', (21,), "installér Java 21 eller nyere")),
+        ("Java til Windows-appen", look_java),
         ("Modellen", lambda: look_model(model)),
         ("Telefonen", look_phone),
         *([("Modellen til dokumenter", lambda: look_model(EMBED))] if documents else []),
@@ -290,7 +360,7 @@ def ready(sha: str, model: str, kit: Path | None, documents: bool = False, speec
     def line(name: str, look) -> None:
         try:
             good, text = look()
-        except trial.Refused as why:
+        except (trial.Refused, KitError) as why:
             good, text = False, str(why)
         except Exception as why:  # what could not be looked at is not there
             good, text = False, f"kunne ikke kontrolleres ({type(why).__name__}: {why})"
@@ -324,6 +394,12 @@ def main(argv: list[str] | None = None) -> int:
     two.add_argument("--kit", type=Path)
     two.add_argument("--documents", action="store_true", help="også det, trinnene med dokumenter kræver")
     two.add_argument("--speech", action="store_true", help="også det, trinnene med tale kræver")
+    phone = does.add_parser("phone", help="læg kittets app på en enhed, der ikke har Kaliv")
+    pc = does.add_parser("pc", help="start kittets Windows-app med sin egen mappe til data")
+    for command in (phone, pc):
+        command.add_argument("folder", type=Path)
+        command.add_argument("--sha", type=full_sha, required=True)
+    pc.add_argument("--data", type=Path, required=True)
     three = does.add_parser("write", help="til workflowet trial-kit")
     three.add_argument("--sha", type=full_sha, required=True)
     for name in ("version", "run"):
@@ -334,11 +410,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.does == "ready":
             return ready(args.sha, args.model, args.kit, args.documents, args.speech)
+        if args.does == "pc":
+            return start_pc(args.folder, args.sha, args.data)
+        if args.does == "phone":
+            put_on_phone(args.folder, args.sha)
+            return 0
         if args.does == "write":
             kit = write(args.out, args.sha, args.version, args.run, {"android": args.apk, "windows": args.jar})
         else:
             kit = check(args.folder, args.sha)
-    except (KitError, OSError) as exc:
+    except (KitError, OSError, subprocess.SubprocessError) as exc:
         print(f"STOP: {exc}", file=sys.stderr)
         return 1
     print(f"Kittet er helt: {kit['version']} fra {kit['commit']}, kørsel {kit['run']}.")

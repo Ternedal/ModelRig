@@ -141,6 +141,35 @@ jobs:
           path: built/windows.jar
           if-no-files-found: error
           retention-days: 1
+      # The app itself, as the page starts it, in a window that points Java and the app at the daily data.
+      - name: The app keeps to its own data
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          SHA: ${{ needs.which.outputs.sha }}
+          VERSION: ${{ needs.which.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Try = "$env:RUNNER_TEMP\try"
+          New-Item -ItemType Directory "$Try\daily" | Out-Null
+          Set-Content "$Try\no.apk" "not an app"
+          python -I scripts\trial_kit.py write --sha $env:SHA --version $env:VERSION --run 1 --apk "$Try\no.apk" --jar built\windows.jar --out "$Try\kit"
+          if ($LASTEXITCODE -ne 0) { throw "no kit" }
+          if (Test-Path "$HOME\.modelrig") { throw "this machine has daily data already" }
+          $env:_JAVA_OPTIONS = "-Duser.home=$Try\daily"
+          $env:JAVA_TOOL_OPTIONS = $env:_JAVA_OPTIONS
+          $App = Start-Process python -PassThru -NoNewWindow -ArgumentList "-I scripts\trial_kit.py pc $Try\kit --sha $env:SHA --data $Try\pc"
+          $Until = (Get-Date).AddSeconds(90)
+          while (-not (Test-Path "$Try\pc\.modelrig\modelrig.db") -and -not $App.HasExited -and (Get-Date) -lt $Until) { Start-Sleep 1 }
+          Start-Sleep 10
+          $Ran = -not $App.HasExited
+          taskkill /PID $App.Id /T /F
+          Get-ChildItem -Recurse -Force "$Try\pc" | Select-Object -ExpandProperty FullName
+          if (-not (Test-Path "$Try\pc\.modelrig\modelrig.db")) { throw "the app opened no data in its own folder" }
+          if (-not $Ran) { throw "the app did not stay open" }
+          if (Get-ChildItem -Force "$Try\daily") { throw "the app wrote where _JAVA_OPTIONS points" }
+          if (Test-Path "$HOME\.modelrig") { throw "the app wrote in the daily home" }
+          exit 0
 
   kit:
     needs: [which, android, windows]
@@ -189,6 +218,10 @@ jobs:
         with:
           go-version: "1.23"
           cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
       - name: The tool's tests, with the trial itself
         shell: pwsh
         env:
