@@ -6,9 +6,9 @@ Aflæst fra appens OpenAPI-overflade, ikke fra importgrafer eller grep.
 En importgraf beviser at et *modul* kan nås; den siger intet om hvorvidt
 en *rute* serveres. En router kan bygges og aldrig inkluderes.
 
-- **Host-overflade (Agent 3 slukket): 69 ruter**
+- **Host-overflade (Agent 3 slukket): 70 ruter**
 - **Agent 3 tilføjer, når `KALIV_AGENT3_ENABLED=1`: 29 ruter**
-- I alt tændt: 98
+- I alt tændt: 99
 
 ## Dormans-invariant
 
@@ -42,6 +42,7 @@ host-ruter, fx Consciousness Core-status, kan eksistere uden Agent 3.
 - `/internal/ollama-egress/admission`
 - `/persons`
 - `/persons/active`
+- `/persons/active/prompt`
 - `/persons/select`
 - `/persons/{person_id}`
 - `/persons/{person_id}/activate`

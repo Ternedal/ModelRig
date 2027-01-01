@@ -74,6 +74,22 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
         bindings = reg().active_bindings()
         return {"selected_person_id": reg().selected_person_id, "active": bindings}
 
+    @router.get("/active/prompt")
+    def active_prompt() -> dict[str, Any]:
+        """The chosen person as the model is told it, for the backend's plain chat (U4-P2b),
+        which does not pass through the worker. The same text, from the same function, as the
+        turns the worker runs itself. The backend does not forward this route to clients.
+
+        Both null: nobody is chosen. A registry that cannot be read is not that, and is 503."""
+        from . import person_runtime  # it reads registry_path from here
+
+        try:
+            chosen = person_runtime.read_chosen_person()
+        except Exception:
+            raise HTTPException(status_code=503, detail="the person registry could not be read") from None
+        system, person = chosen or (None, None)
+        return {"system": system, "person": person}
+
     @router.post("/select")
     async def select(request: Request) -> dict[str, Any]:
         data = await body_of(request)
