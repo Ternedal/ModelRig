@@ -112,6 +112,12 @@ ikke fundet.
 filen i datamappen, *før* den startes. Ellers finder den ingen personer, og dem,
 der laves i den, bliver en fil nummer to. Variablen kan blive stående i den nye.
 
+Stien må gerne være et link, og alle bruger så den samme fil bag det. Peger
+linket på ingenting, starter workeren ikke. Har filen mere end ét navn (et hårdt
+link), kan personerne læses, men ikke ændres eller gendannes, før der kun er ét:
+ellers ville de to navne blive til to registre. Et register, der ikke kan læses,
+giver `503` og ikke "ingen personer".
+
 Registret er med i riggens backup. En backup lavet af denne version eller en
 senere kan ikke gendannes af en ældre, der ikke kender filen: den afviser. En
 persons krop og stemme (BodyRig- og VoiceRig-filer) er ikke i backuppen.

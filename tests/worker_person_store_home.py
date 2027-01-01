@@ -3,6 +3,7 @@ import asyncio
 import os
 import shutil
 import sys
+import tarfile
 import tempfile
 import unittest
 from contextlib import asynccontextmanager
@@ -361,20 +362,11 @@ class Home(unittest.TestCase):
             self.assertEqual((alias.is_symlink(), sorted(os.listdir(real.parent))), (True, ["registry.json", "registry.json.writer.lock"]))
 
     def test_the_worker_speaks_as_who_is_restored_also_with_the_same_time_on_the_file(self):
-        def with_text(name):
-            registry = PersonRegistry(registry_path())
-            who = registry.create_person(name).person_id
-            parts = dict(body=registry.add_body_revision(who, f"body-{name}").id, voice=registry.add_voice_revision(who, f"{name}.mrvoice").id,
-                         personality=registry.add_personality_revision(who, system_instructions=f"Du er {name}.", default_language="da").id)
-            revision = registry.propose_person_revision(who, **parts, reviewer="Anders", review=dict.fromkeys(person_registry.REVIEW_CHECKS, True))
-            registry.activate(who, revision.id)
-            registry.select(who)
-
         def told():
             return person_runtime.resolve_system_prompt("klientens")[0].split("\n")[0], person_runtime.active_voice_source(), person_runtime.read_chosen_person()[0].split("\n")[0]
-        with_text("A")
+        self.with_text("A")
         archive = backup.create(str(self.root / "backups"))
-        with_text("B")
+        self.with_text("B")
         self.assertEqual(told(), ("Du er B.", "B.mrvoice", "Du er B."))
         was = self.home.stat()
         backup.restore(archive, force=True)
@@ -487,6 +479,237 @@ class Home(unittest.TestCase):
                     self.assertFalse((self.root / "real").exists())
                     backup.restore(archive, force=True)
                     self.assertEqual(((place / name).read_text(encoding="utf-8"), self.chosen(self.root / "real" / "persons.json")), ("min note", who))
+
+    def link(self, name, to, folder=False):
+        try:
+            os.symlink(to, name, target_is_directory=folder)
+        except OSError:
+            self.skipTest("no right to make a link here")
+
+    def everybody(self):
+        """Who each of those that read the registry says is chosen: the person, or that it cannot be told."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.person_api import build_person_router
+        app = FastAPI()
+        app.include_router(build_person_router())
+        api = TestClient(app)
+        said = {}
+        for name, ask in (("lenient", lambda: PersonRegistry(registry_path()).selected_person_id), ("strict", lambda: PersonRegistry.open_whole(registry_path()).selected_person_id)):
+            try:
+                said[name] = ask()
+            except (OSError, ValueError):
+                said[name] = "?"
+        said["turns"] = (person_runtime.active_person() or {}).get("person_id", "?")
+        for name, path in (("api", "/persons"), ("active", "/persons/active"), ("chat", "/persons/active/prompt")):
+            answer = api.get(path)
+            said[name] = "?" if answer.status_code == 503 else answer.json()["person"]["person_id"] if name == "chat" else answer.json()["selected_person_id"]
+        return set(said.values())
+
+    def with_text(self, name, path=None):
+        registry = PersonRegistry(path or registry_path())
+        who = registry.create_person(name).person_id
+        parts = dict(body=registry.add_body_revision(who, f"body-{name}").id, voice=registry.add_voice_revision(who, f"{name}.mrvoice").id,
+                     personality=registry.add_personality_revision(who, system_instructions=f"Du er {name}.", default_language="da").id)
+        registry.activate(who, registry.propose_person_revision(who, **parts, reviewer="Anders", review=dict.fromkeys(person_registry.REVIEW_CHECKS, True)).id)
+        registry.select(who)
+        return who
+
+    def test_all_have_one_answer_to_where_a_name_leads(self):
+        """The turns, the plain chat, the start, the backup and the restore: the person, or none of them."""
+        real = self.data / "real.json"
+        who = self.with_text("A", real)
+        (self.data / "is").mkdir()
+        ways = {"straight": ("real.json", True), "back out of one that is there": ("is/../real.json", True), "out of one that is not": ("absent/../real.json", os.name == "nt"),
+                "to nothing": ("gone.json", False), "in a ring": ("alias.json", False)}
+        for name, (to, leads) in ways.items():
+            alias = self.data / "alias.json"
+            alias.unlink(missing_ok=True)
+            self.link(alias, to.replace("/", os.sep))
+            with self.subTest(name), mock.patch.dict(os.environ, {PERSONS_STORE_ENV: str(alias)}):
+                leads = leads or (name == "out of one that is not" and os.path.exists(alias))  # the system itself is who knows
+                if leads:
+                    self.assertEqual(self.everybody(), {who})
+                    self.start()
+                    archive = backup.create(str(self.root / "backups"))
+                    self.assertEqual((backup.verify(archive)["restorable"], backup._read_manifest(archive)["left_out"]), (True, []))
+                    self.assertIn(DEFAULT_STORE, backup._read_manifest(archive)["files"])
+                    backup.restore(archive, force=True)
+                    self.assertEqual(self.everybody(), {who})
+                    continue
+                self.assertEqual(self.everybody() - {None}, {"?"})
+                self.assertNotIn(who, self.everybody())
+                with self.assertRaises(person_registry.NotMoved):
+                    self.start()
+                self.assertEqual(backup.main(["create", "--out", str(self.root / "backups")]), 1)
+
+    def test_a_restore_that_nobody_could_find_again_is_refused(self):
+        self.choose(registry_path(), "Kaliv")
+        archive = backup.create(str(self.root / "backups"))
+        target, real = self.root / "target", self.root / "real"
+        target.mkdir()
+        self.link(target / "link", self.root / "real" / "nested", folder=True)
+        place = os.path.join(str(target / "link"), "..", "persons.json")
+        with mock.patch.dict(os.environ, {PERSONS_STORE_ENV: place}):
+            if os.name != "nt":  # there the name is made shorter before anybody looks, and it is target\\persons.json
+                for ask in (backup.would_restore, backup.restore):
+                    with self.assertRaisesRegex(OSError, "leads back"):
+                        ask(archive, force=True)
+                self.assertFalse(real.exists())
+            (real / "nested").mkdir(parents=True)
+            for ask in (backup.would_restore, backup.restore):
+                ask(archive, force=True)
+            self.assertTrue(os.path.isfile(place))
+            self.start()
+            self.assertEqual(backup.main(["create", "--out", str(self.root / "backups")]), 0)
+
+    def test_a_note_is_not_put_where_a_folder_is_to_be_made_nor_a_folder_where_a_file_is(self):
+        """For the registry or its lock, whether it is in the archive or not."""
+        notes, target = self.root / "notes", self.root / "target"
+        for persons in (True, False):
+            for name, place in (("real", "real/persons.json"), ("real", "real/deep/persons.json"), ("persons.json.writer.lock/note", "persons.json"), ("persons.json/note", "persons.json")):
+                for folder in (notes, target, self.data):
+                    shutil.rmtree(folder, ignore_errors=True)
+                if persons:
+                    self.choose(self.home, "Kaliv")
+                (notes / name).parent.mkdir(parents=True)
+                (notes / name).write_text("min note", encoding="utf-8")
+                archive = backup.create(str(self.root / "backups"))
+                target.mkdir()
+                with self.subTest(f"{name}, {place}, {persons}"), mock.patch.dict(os.environ, {PERSONS_STORE_ENV: str(target / place), "KALIV_TOOLS_DIR": str(target)}):
+                    for ask in (backup.would_restore, backup.restore):
+                        with self.assertRaises((ValueError, IsADirectoryError)):
+                            ask(archive, force=True)
+                    self.assertFalse((target / name).is_file())
+
+    def test_a_registry_with_two_names_is_not_made_into_two(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.person_api import build_person_router
+        a = self.choose(registry_path(), "A")
+        archive = backup.create(str(self.root / "backups"))
+        b = self.choose(registry_path(), "B")
+        other = self.data / "other.json"
+        os.link(self.home, other)
+        before, plan, codes = self.home.read_bytes(), backup._plan, []
+        held = [PersonRegistry(other), PersonRegistry.open_whole(other), PersonRegistry(self.home)]
+
+        def ask():
+            for registry in held:
+                app = FastAPI()
+                app.include_router(build_person_router(registry))
+                codes.append(TestClient(app).post("/persons/select", json={"person_id": b}).status_code)
+
+        def meanwhile(*args, **more):
+            with mock.patch.object(person_registry, "LOCK_WAIT", 0.1):
+                ask()
+            return plan(*args, **more)
+        with mock.patch.object(backup, "_plan", side_effect=meanwhile), self.assertRaises(FileExistsError):
+            backup.restore(archive, force=True)
+        self.assertEqual(codes, [409, 409, 503])
+        ask()
+        self.assertEqual(codes[3:], [409] * 3)
+        self.assertEqual((self.home.read_bytes(), other.read_bytes(), os.path.samefile(self.home, other)), (before, before, True))
+        other.unlink()
+        backup.restore(archive, force=True)
+        self.assertEqual(self.chosen(), a)
+        PersonRegistry(self.home).create_person("C")
+
+    @unittest.skipIf(os.name == "nt", "there it gets its name without a second one")
+    def test_a_publishing_that_was_cut_off_leaves_no_second_name(self):
+        who = self.choose(self.old, "Kaliv")
+        with mock.patch("app.person_registry.os.remove", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            take_home()
+        self.assertEqual(self.home.stat().st_nlink, 2)
+        self.start()
+        self.assertEqual((self.home.stat().st_nlink, self.chosen()), (1, who))
+
+    def test_a_registry_that_is_held_is_of_one_moment(self):
+        import json
+        import threading
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.person_api import build_person_router
+        b, a = self.with_text("B"), self.with_text("A")
+        held, whole = PersonRegistry.open_whole(registry_path()), json.loads(self.home.read_text(encoding="utf-8"))
+        before = held.as_it_is()
+        wrong = ({**whole, "schema": "another"}, {**whole, "persons": [whole["persons"][0], {}]}, {**whole, "persons": [whole["persons"][0], {**whole["persons"][1], "body_revisions": [{"no": 1}]}]}, [])
+        for doc in wrong:
+            self.home.write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaises(Exception):
+                held.read_again()
+            self.assertEqual(held.as_it_is(), before)
+        self.home.write_text(json.dumps(whole), encoding="utf-8")
+        with mock.patch("app.person_registry.os.replace", side_effect=OSError("full")), self.assertRaises(OSError):
+            held.select(b)  # what was not written is not so
+        self.assertEqual(held.as_it_is(), before)
+        app = FastAPI()
+        app.include_router(build_person_router(held))
+        answers, real, changed = [], PersonRegistry.active_bindings, []
+
+        def select():
+            answers.append(TestClient(app).post("/persons/select", json={"person_id": b}).status_code)
+
+        def slow(registry):  # somebody else chooses between the one reading and the other
+            if not changed:
+                changed.append(threading.Thread(target=select))
+                changed[0].start()
+                changed[0].join(0.5)
+            return real(registry)
+        with mock.patch.object(PersonRegistry, "active_bindings", slow):
+            seen = TestClient(app).get("/persons/active").json()
+        changed[0].join(20)
+        self.assertEqual((seen["selected_person_id"], seen["active"]["person_id"], answers), (a, a, [200]))
+        self.assertEqual(held.as_it_is()[2]["person_id"], b)
+
+    def test_one_that_is_damaged_does_not_take_the_place_of_one_that_works(self):
+        import json
+        who = self.with_text("A")
+        whole, out = self.home.read_bytes(), str(self.root / "backups")
+        doc = json.loads(whole)
+        (self.root / "notes").mkdir()
+        (self.root / "notes" / "n.md").write_text("min note", encoding="utf-8")
+        for bad in (b"{", b"", whole[:-20], json.dumps({**doc, "selected_person_id": "person-" + "0" * 32}).encode(), json.dumps({**doc, "persons": [{}]}).encode()):
+            with self.subTest(bad[:30]):
+                self.home.write_bytes(bad)
+                self.assertEqual(backup.main(["create", "--out", out]), 1)
+                archive = backup.create(out)
+                with tarfile.open(archive) as tar:
+                    self.assertEqual(tar.extractfile(f"data/{DEFAULT_STORE}").read(), bad)  # all there is can be what somebody needs
+                self.home.write_bytes(whole)
+                # Also if the archive does not say so itself, as one from before this was looked at.
+                with mock.patch.object(person_registry, "damage", return_value=""):
+                    self.home.write_bytes(bad)
+                    silent = backup.create(out)
+                    self.home.write_bytes(whole)
+                self.assertNotIn("damaged", backup._read_manifest(silent)["files"][DEFAULT_STORE])
+                for one in (archive, silent):
+                    told = backup.verify(one)
+                    self.assertEqual((told["ok"], told["restorable"], told["damaged"]), (True, False, [DEFAULT_STORE]))
+                    for ask in (backup.would_restore, backup.restore):
+                        with self.assertRaisesRegex(ValueError, "damaged in the backup"):
+                            ask(one, force=True)
+                    self.assertEqual(backup.restore(one, force=True, skip_damaged=True)["skipped"], [DEFAULT_STORE])
+                    self.assertEqual((self.home.read_bytes(), self.chosen()), (whole, who))
+
+    def test_what_is_put_in_the_backup_is_what_was_looked_at(self):
+        """Also if somebody chooses another while it is made."""
+        a, b = self.with_text("A"), self.with_text("B")
+        add = tarfile.TarFile.add
+
+        def then(tar, name, arcname=None, **more):
+            if arcname == f"data/{DEFAULT_STORE}":
+                PersonRegistry(registry_path()).select(a)
+            return add(tar, name, arcname=arcname, **more)
+        with mock.patch.object(tarfile.TarFile, "add", then):
+            archive = backup.create(str(self.root / "backups"))
+        self.assertEqual((backup.verify(archive)["restorable"], self.chosen()), (True, a))
+        backup.restore(archive, force=True)
+        self.assertEqual(self.chosen(), b)
 
     def test_no_note_is_put_where_the_registry_has_its_own_names(self):
         self.choose(registry_path(), "Kaliv")

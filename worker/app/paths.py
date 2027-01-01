@@ -32,7 +32,53 @@ mkdir or migration side effects. Writer code should keep using ``data_root`` /
 """
 from __future__ import annotations
 
+import errno
 import os
+
+
+def itself(path: str | os.PathLike[str]) -> str:
+    """The one file or folder that the system opens by this name, or makes: every link followed, also to what is not made
+    yet. ``os.path.realpath`` answers for a name that cannot be opened too, where ``..`` leads back from a folder that is
+    not there, and is then another file than the one a reader gets. Here that is an error, and no FileNotFoundError: it
+    may not be taken for a file that is not made yet."""
+    real = os.path.realpath(path)
+    if os.name == "nt":  # it takes ".." out of a name before it looks
+        if os.path.lexists(real) and not os.path.exists(path):
+            raise OSError(errno.EINVAL, "this name does not lead to the file it seems to", str(path))
+        return real
+    todo = os.path.join(os.getcwd(), os.fspath(path)).split("/")[::-1]
+    here, links, made = "/", 0, True
+    while todo:
+        part = todo.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not made:
+                raise OSError(errno.EINVAL, f"this name leads back out of a folder that is not there ({here})", str(path))
+            if not os.path.isdir(here):
+                raise NotADirectoryError(errno.ENOTDIR, f"{here} is a file", str(path))
+            here = os.path.dirname(here)
+            continue
+        here = os.path.join(here, part)
+        if not made or not os.path.lexists(here) and _is_none(here):
+            made = False
+        elif os.path.islink(here):
+            links += 1
+            if links > 40:
+                raise OSError(errno.ELOOP, "links that lead in a ring", str(path))
+            to = os.readlink(here)
+            here = "/" if os.path.isabs(to) else os.path.dirname(here)
+            todo += to.split("/")[::-1]
+    return here
+
+
+def _is_none(path: str) -> bool:
+    """True, or the error that kept it from being seen."""
+    try:
+        os.lstat(path)
+        return False
+    except FileNotFoundError:
+        return True
 
 
 def peek_data_root() -> str:

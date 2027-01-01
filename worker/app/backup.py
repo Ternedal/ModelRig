@@ -96,6 +96,7 @@ _BESIDE = ("-wal", "-shm", "-journal")  # what SQLite keeps beside a database
 # the stable Kaliv data root; explicit env overrides continue to win.
 from . import conversation_logs  # noqa: E402
 from . import paths as _paths  # noqa: E402
+from . import person_registry  # noqa: E402
 from .person_registry import registry_path, unmoved  # noqa: E402
 
 
@@ -256,6 +257,7 @@ def _is_there(item: Item) -> bool:
             raise FileNotFoundError(f"{item.path} is set for {item.key}, and its drive is not there") from None
         if not os.path.isdir(above):
             raise NotADirectoryError(f"{item.path} is set for {item.key}, and {above} is a file") from None
+        _paths.itself(item.path)
         return False
 
 
@@ -508,6 +510,18 @@ def _take_name(out_dir: str, stamp: str) -> str:
     raise FileExistsError(f"no free name for a backup made at {stamp}")
 
 
+def _copy_of_the_persons(path: str, work: str) -> tuple[str, str]:
+    """A copy, and what is wrong with it. Taken with the lock, so that nobody is kept from writing because it is read."""
+    from .memory.one_writer import hold
+
+    home = Path(_paths.itself(path))
+    with hold(home, wait=5):
+        content = home.read_bytes()
+    copy = os.path.join(work, PERSONS_KEY)
+    Path(copy).write_bytes(content)
+    return copy, person_registry.damage(content)
+
+
 def _create(out_dir: str, work: str) -> str:
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
 
@@ -533,6 +547,8 @@ def _create(out_dir: str, work: str) -> str:
                         left_out.append(it.key)
                     continue
                 source, damaged = it.path, ""
+                if it.key == PERSONS_KEY:  # one copy: what is looked at, and what is said of it, is what is put in
+                    source, damaged = _copy_of_the_persons(it.path, work)
                 if it.database and os.path.getsize(it.path):  # what it is to be, not what it looks like: that can be what is damaged
                     source = os.path.join(work, it.key)
                     try:
@@ -907,7 +923,7 @@ class Checked:
     manifest: dict
     checked: int
     problems: list[str]   # the archive is not what was written
-    damaged: list[str]    # databases that were damaged when they were written, or are none
+    damaged: list[str]    # databases, or the registry of persons, that were damaged when they were written, or are none
     misplaced: list[str]  # what has no place on this machine, whatever is there
     memories: dict[str, str]  # the files in it that are stores of memories, and whose those are
     databases: set[str]  # the notes that are databases
@@ -1008,7 +1024,7 @@ def _check(archive: BinaryIO, *, thorough: bool = False) -> Checked:
                 seen.misplaced.append(f"{key} is a {meta['kind']} in the archive, and is to be a {kinds[key]}")
             if meta["kind"] == "file":
                 content = same(f"data/{key}", meta["sha256"], key)
-                if content is not None and (meta.get("damaged") or (thorough and key.endswith(".db") and _damage(content))):
+                if content is not None and (meta.get("damaged") or (thorough and key.endswith(".db") and _damage(content)) or (key == PERSONS_KEY and person_registry.damage(content))):
                     seen.damaged.append(key)
                 continue
             places: set[str] = set()
@@ -1136,8 +1152,9 @@ def _stopped(targets: dict[str, Item], *, conversations: bool):
 
 def _by_its_one_name(item: Item) -> Item:
     """What is locked, looked at and replaced must be the same file: a link is followed to what it leads to,
-    also when that is not there yet."""
-    return replace(item, path=os.path.realpath(item.path))
+    also when that is not there yet. One that cannot be opened by the name it is set to is refused: it would be put back
+    where nobody finds it."""
+    return replace(item, path=_paths.itself(item.path))
 
 
 def _names_beside(item: Item) -> tuple[str, ...]:
@@ -1200,7 +1217,7 @@ def restore(archive: str, force: bool = False, skip_damaged: bool = False) -> di
     place before the first thing that is there is touched. One at a time, not
     while a backup is made, and not while Kaliv runs.
 
-    A database that is damaged in the archive is not put in the place of one that
+    A database, or the registry of persons, that is damaged in the archive is not put in the place of one that
     may work: it is refused, or with --skip-damaged left out, and what is there stays.
     """
     with _alone(wait=10):
@@ -1254,6 +1271,9 @@ def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged
         others = places.setdefault(os.path.normcase(path), {what}) - {what}
         if others:
             raise ValueError(f"{what} would be put over what belongs to {', '.join(sorted(others))} ({path})")
+        for folder in map(str, Path(path).parents):  # it would be made, and then the file, or the lock, could not be
+            if theirs := places.get(os.path.normcase(folder)):
+                raise ValueError(f"{what} would need a folder where there is to be a file that belongs to {', '.join(sorted(theirs))} ({folder})")
 
     with _tar(archive) as tar:
         names = frozenset(tar.getnames())
@@ -1359,7 +1379,7 @@ def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged
         raise FileExistsError("these already exist (use --force to overwrite): " + ", ".join(clashes))
 
     _room_for([dest for _from, dest, _digest in put] + ([list_of_deleted[0]] if list_of_deleted else []),
-              [targets[key].path for key in manifest["files"] if targets[key].kind == "dir"])
+              [targets[key].path for key in manifest["files"] if targets[key].kind == "dir"] + [os.path.dirname(targets[key].path) for key in _LOCKS])
 
     from .memory.ownership import AGENT3, NEW
 
@@ -1373,8 +1393,10 @@ def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged
 
 
 def _room_for(files: list[str], folders: list[str]) -> None:
-    """A folder where a file is to be, or a file where a folder is, or is to be made, is in the way."""
-    in_the_way = [path for path in files if os.path.isdir(path) and not os.path.islink(path)]
+    """A folder where a file is to be, or a file where a folder is, is in the way, also if it is to be made: for a file, or
+    for a lock, whether what it is the lock of is in the archive or not."""
+    made = {os.path.normcase(step) for folder in [*folders, *(os.path.dirname(os.path.abspath(path)) for path in files)] for step in (os.path.abspath(folder), *map(str, Path(os.path.abspath(folder)).parents))}
+    in_the_way = [path for path in files if (os.path.isdir(path) and not os.path.islink(path)) or os.path.normcase(os.path.abspath(path)) in made]
     if in_the_way:
         raise IsADirectoryError("a folder lies where a file is to be: " + ", ".join(in_the_way))
     blocked: dict[str, None] = {}
@@ -1508,7 +1530,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         damaged = res["damaged"]
         print(f"created {path} ({res['checked']} files, {'NOT all of them whole' if damaged else 'verified, but NOT everything' if res['left_out'] else 'verified'})")
         for key in damaged:
-            what = "the list of those that are deleted cannot be read" if key == CONVERSATIONS_KEY else "the database itself is damaged"
+            what = "the list of those that are deleted cannot be read" if key == CONVERSATIONS_KEY else "the registry cannot be read as one" if key == PERSONS_KEY else "the database itself is damaged"
             print(f"DAMAGED {key}: {what}, and is in the backup as it is", file=sys.stderr)
         for folder in res["left_out"]:
             print(f"NOT IN THE BACKUP {folder}: {_why_left_out(folder)}", file=sys.stderr)

@@ -69,9 +69,12 @@ def publish(source: str | os.PathLike[str]) -> bool:
     meanwhile: then it is False if they are the same, and [TwoRegistries] if not, and both are as they were."""
     from .memory.one_writer import hold
 
-    home, content = Path(os.path.realpath(registry_path())), Path(source).read_bytes()
+    home, content = Path(_paths.itself(registry_path())), Path(source).read_bytes()
     home.parent.mkdir(parents=True, exist_ok=True)
     with hold(home, wait=LOCK_WAIT):
+        for left in home.parent.glob(f".{DEFAULT_STORE}-*"):  # cut off before it was done: then it is a second name of the file
+            if home.exists() and os.path.samefile(left, home):
+                os.remove(left)
         if not os.path.lexists(home):
             handle, new = tempfile.mkstemp(prefix=f".{DEFAULT_STORE}-", dir=home.parent)
             try:
@@ -166,6 +169,8 @@ def unmoved() -> list[str]:
     try:
         if _look(home):
             return []
+        if os.path.lexists(home):  # somebody has said that they are there
+            return [f"{home} (a link to nothing)"]
     except OSError as why:
         return [f"{home} (cannot be looked at: {type(why).__name__})"]
     old, not_seen = _from_before()
@@ -345,11 +350,20 @@ def _each_name_once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
+def damage(content: bytes) -> str:
+    """What is wrong with a registry of these bytes, or nothing: by the rule of [PersonRegistry.open_whole]."""
+    try:
+        _require_whole(json.loads(content.decode("utf-8"), object_pairs_hook=_each_name_once))
+        return ""
+    except Exception as why:
+        return str(why) or type(why).__name__
+
+
 class PersonRegistry:
     def __init__(self, path: str | os.PathLike[str]):
         # The file itself, if the name is a link: the lock and the new file are then beside the same one for everybody, a
         # restore among them, and the link stays a link.
-        self._path = Path(os.path.realpath(path))
+        self._path = Path(_paths.itself(path))
         self._lock = threading.RLock()
         self._persons: dict[str, Person] = {}
         self._selected: str | None = None
@@ -357,14 +371,13 @@ class PersonRegistry:
 
     # ---- persistence -------------------------------------------------------
 
-    def _load(self) -> None:
+    def _load(self) -> dict[str, Any] | None:
         try:
             doc = json.loads(self._path.read_text(encoding="utf-8"))
         except FileNotFoundError:  # and nothing else: one that cannot be read is not an empty one
             doc = None
-        self._persons, self._selected = {}, None
-        if doc is not None:
-            self._take(doc)
+        self._take(doc)
+        return doc
 
     def read_again(self) -> "PersonRegistry":
         """What is in the file now: a restore, or another process, can have put something else there."""
@@ -380,7 +393,7 @@ class PersonRegistry:
         choice the file does not hold becomes no choice. That is right for a turn that must
         go on, and wrong for a caller that has to tell nobody chosen from not known. The
         file is read once, so what is checked is what is used."""
-        itself = Path(os.path.realpath(path))  # as in the constructor: what is read, locked and written is one file
+        itself = Path(_paths.itself(path))  # as in the constructor: what is read, locked and written is one file
         doc = json.loads(itself.read_text(encoding="utf-8"), object_pairs_hook=_each_name_once)
         _require_whole(doc)
         registry = cls.__new__(cls)
@@ -391,9 +404,15 @@ class PersonRegistry:
         registry._take(doc)
         return registry
 
-    def _take(self, doc: dict[str, Any]) -> None:
-        if doc.get("schema") != SCHEMA:
-            raise Invalid(f"unsupported registry schema: {doc.get('schema')!r}")
+    def _take(self, doc: dict[str, Any] | None) -> None:
+        """All of it, or an error and nothing is changed. None is a registry with nobody in it. What is handed out before is
+        not changed either: each time there are new persons."""
+        if doc is None:
+            self._persons, self._selected = {}, None
+            return
+        if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
+            raise Invalid(f"unsupported registry schema: {doc.get('schema') if isinstance(doc, dict) else None!r}")
+        persons: dict[str, Person] = {}
         for raw in doc.get("persons", []):
             person = Person(
                 person_id=raw["person_id"],
@@ -405,10 +424,9 @@ class PersonRegistry:
                 person_revisions=[PersonRevision(**x) for x in raw.get("person_revisions", [])],
                 active_person_revision=raw.get("active_person_revision"),
             )
-            self._persons[person.person_id] = person
-        self._selected = doc.get("selected_person_id")
-        if self._selected not in self._persons:
-            self._selected = None
+            persons[person.person_id] = person
+        selected = doc.get("selected_person_id")
+        self._persons, self._selected = persons, selected if isinstance(selected, str) and selected in persons else None
 
     @contextmanager
     def _writing(self):
@@ -423,8 +441,15 @@ class PersonRegistry:
             except (StoreInUse, PermissionError) as why:
                 raise Busy("the persons are in use by another, or by a restore; nothing is changed") from why
             with held:
-                self._load()
-                yield
+                if self._path.exists() and os.stat(self._path).st_nlink > 1:
+                    # Only this name would get the new file, and the lock is beside this name alone.
+                    raise Conflict(f"{self._path} has more than one name (a hard link), and must have one before it can be changed")
+                was = self._load()
+                try:
+                    yield
+                except BaseException:
+                    self._take(was)  # what was not written is not so
+                    raise
 
     def _save(self) -> None:
         doc = {
@@ -572,6 +597,11 @@ class PersonRegistry:
     @property
     def selected_person_id(self) -> str | None:
         return self._selected
+
+    def as_it_is(self) -> tuple[str | None, list[Person], dict[str, Any] | None]:
+        """Who is chosen, all there are, and what is active, of one and the same moment."""
+        with self._lock:
+            return self._selected, self.list_persons(), self.active_bindings()
 
     def active_bindings(self) -> dict[str, Any] | None:
         """Resolved body/voice/personality for the selected person, or None.

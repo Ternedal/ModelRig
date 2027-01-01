@@ -63,7 +63,11 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
     def reg() -> PersonRegistry:
         # Read for each call: route construction stays side-effect free, and
         # what is answered is what is in the file, also after a restore.
-        return PersonRegistry(registry_path()) if registry is None else registry.read_again()
+        try:
+            return PersonRegistry(registry_path()) if registry is None else registry.read_again()
+        except Exception as why:
+            log.error("the person registry could not be read: %s", why)
+            raise HTTPException(status_code=503, detail="the person registry could not be read") from None
 
     async def body_of(request: Request) -> dict[str, Any]:
         try:
@@ -82,11 +86,8 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
 
     @router.get("")
     def list_persons() -> dict[str, Any]:
-        r = reg()
-        return {
-            "selected_person_id": r.selected_person_id,
-            "persons": [_person_json(p) for p in r.list_persons()],
-        }
+        selected, persons, _active = reg().as_it_is()
+        return {"selected_person_id": selected, "persons": [_person_json(p) for p in persons]}
 
     @router.post("", status_code=201)
     async def create_person(request: Request) -> dict[str, Any]:
@@ -95,8 +96,8 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
 
     @router.get("/active")
     def active() -> dict[str, Any]:
-        r = reg()
-        return {"selected_person_id": r.selected_person_id, "active": r.active_bindings()}
+        selected, _persons, bindings = reg().as_it_is()
+        return {"selected_person_id": selected, "active": bindings}
 
     @router.get("/active/prompt")
     def active_prompt() -> dict[str, Any]:

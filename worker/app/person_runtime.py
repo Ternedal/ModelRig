@@ -21,10 +21,9 @@ from .person_api import registry_path
 from .person_registry import PersonRegistry
 
 
-def _registry() -> PersonRegistry | None:
+def _registry() -> PersonRegistry:
     """Read each time: a file that a restore has put there can have the same time as the one before it."""
-    path = registry_path()
-    return PersonRegistry(path) if os.path.exists(path) else None
+    return PersonRegistry(registry_path())
 
 
 def compose_personality_prompt(personality: dict[str, Any]) -> str:
@@ -44,10 +43,7 @@ def active_person() -> dict[str, Any] | None:
     """Selected person's resolved bindings, or None when no person is
     selected or the selected one has no active revision."""
     try:
-        registry = _registry()
-        if registry is None:
-            return None
-        return registry.active_bindings()
+        return _registry().active_bindings()
     except Exception:
         # A corrupt or unreadable store must never take the chat down; it
         # just does not bind a persona this turn. Loading is inside the try
@@ -86,6 +82,8 @@ def read_chosen_person() -> tuple[str, dict[str, Any]] | None:
     try:
         registry = PersonRegistry.open_whole(registry_path())
     except FileNotFoundError:
+        if os.path.lexists(registry_path()):
+            raise  # a link to nothing: somebody has said that they are there
         return None
     bindings = registry.active_bindings()
     return None if bindings is None else _as_told(bindings)
