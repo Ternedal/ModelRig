@@ -50,7 +50,7 @@ for gradle in ANDROID.rglob("*.gradle*"):
 
 
 NAMES = re.compile(r"\b(CloudClient|CloudWords)\b")
-CHAT = "CloudClient(key).chatStream(cModel, history, registerCall = "
+CHAT = "CloudClient(key).chatStream(cModel, cloudHistory, registerCall = "
 # Every expression that may use the names, with the route it stands on: (file, code, times).
 ALLOWED = [
     # The user's choice, in send and in retry (which has no picture).
@@ -124,7 +124,7 @@ def problems(files: dict[str, str]) -> list[str]:
 found = problems(FILES)
 assert not found, "\n".join(found)
 
-CLOUD = "                            CloudClient(key).chatStream(cModel, history, registerCall = hook, onDelta = fromCloud(false))\n"
+CLOUD = "                            CloudClient(key).chatStream(cModel, cloudHistory, registerCall = hook, onDelta = fromCloud(false))\n"
 assert FILES[APP].count(CLOUD) == 1
 swapped = FILES[APP].replace("fromCloud(false)", "\0").replace("fromCloud(true)", "fromCloud(false)").replace("\0", "fromCloud(true)")
 assert problems({**FILES, APP: swapped}), "not caught: choice and fallback swapped in all four"
@@ -132,9 +132,9 @@ MUTATIONS = {
     "a fifth request, unmarked": (CLOUD, CLOUD + CLOUD.replace("fromCloud(false)", "onDelta")),
     "a fifth request, marked": (CLOUD, CLOUD + CLOUD),
     "another key variable": (CLOUD, CLOUD + CLOUD.replace("(key)", "(otherKey)").replace("fromCloud(false)", "onDelta")),
-    "over several lines": (CLOUD, CLOUD + "CloudClient(\n    key,\n)\n    .chatStream(\n        cModel, history,\n        onDelta = onDelta,\n    )\n"),
-    "a trailing lambda": (CLOUD, CLOUD + "CloudClient(key).chatStream(cModel, history) { onDelta(it) }\n"),
-    "a client in a variable": (CLOUD, CLOUD + "val c = CloudClient(key)\nc.chatStream(cModel, history, onDelta = onDelta)\n"),
+    "over several lines": (CLOUD, CLOUD + "CloudClient(\n    key,\n)\n    .chatStream(\n        cModel, cloudHistory,\n        onDelta = onDelta,\n    )\n"),
+    "a trailing lambda": (CLOUD, CLOUD + "CloudClient(key).chatStream(cModel, cloudHistory) { onDelta(it) }\n"),
+    "a client in a variable": (CLOUD, CLOUD + "val c = CloudClient(key)\nc.chatStream(cModel, cloudHistory, onDelta = onDelta)\n"),
     "a mark thrown away": ("CloudWords(fallback, onCloud, onDelta)", "CloudWords(fallback, {}, onDelta)"),
     "a tool answer marked by the chosen source": ("CloudAnswer.ofTool(turn, cModel)?.let(onCloud)", "if (useCloud) onCloud(CloudAnswer(cModel, false))"),
     "the switch instead of the plan": ("val viaCloud = useCloud", 'val viaCloud = mode == "cloud"'),

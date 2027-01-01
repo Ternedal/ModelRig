@@ -76,6 +76,16 @@ class KalivPersonaTest {
         assertEquals(1, Regex("""val voiceSystemAtStart = if \(voiceKeyAtStart == null\) store\.rigSystem\.trim\(\) else null""").findAll(src).count())
     }
 
+    /** What is written for the rig alone stays there when the cloud steps in, as on the desktop (ChatRouter). */
+    @Test
+    fun theCloudIsGivenTheCloudsInstructionsAlsoWhenItStepsInForTheRig() {
+        val rel = "src/main/java/dk/ternedal/modelrig/ui/AppUi.kt"
+        val src = listOf(File(rel), File("app/$rel")).first { it.isFile }.readText()
+        assertEquals("send and retry, each chosen and stepping in", 4, Regex("""CloudClient\(key\)\.chatStream\(cModel, cloudHistory,""").findAll(src).count())
+        assertEquals("and no other way", 4, Regex("""CloudClient\([^)]*\)\s*\.chatStream""").findAll(src).count())
+        assertEquals(2, Regex("""val cloudHistory = trimHistory\(store\.cloudSystem\.trim\(\), convo\)""").findAll(src).count())
+    }
+
     /** The desktop has the same rule in its own copy; the lines it tells a cloud model are the same. */
     @Test
     fun theDesktopTellsTheCloudTheSame() {
