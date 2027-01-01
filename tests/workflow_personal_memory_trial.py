@@ -1010,6 +1010,16 @@ class AtTheRig(unittest.TestCase):
             with self.subTest(where=where, answer=answer), self.assertRaises(trial.Refused):
                 it.choose_person(True)
 
+    def test_half_an_answer_is_not_that_nobody_is_active(self):
+        # Review 6581774241 of #2813, through the prompt: the right person is chosen, and "active" is left out.
+        for answer, word in (({"selected_person_id": "p1"}, "Ikke"), ({"selected_person_id": "p1", "active": None}, "Gjort."),
+                             ({"active": None}, "Ikke"), ({"selected_person_id": "p1", "active": {}}, "Ikke"),
+                             ({"selected_person_id": "p1", "active": False}, "Ikke")):
+            with self.subTest(answer):
+                it, rig = self._persons(**{"/active": (200, json.dumps(answer))})
+                said = self._said(it, "person fra")
+                self.assertEqual((rig["selected"], said[0].split()[0]), ("p1", word))
+
     def test_the_person_at_the_prompt(self):
         it = mock.Mock(lost=None)
         it.choose_person.side_effect = [None, None, trial.Refused("nej.")]

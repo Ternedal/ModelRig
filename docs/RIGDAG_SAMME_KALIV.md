@@ -36,11 +36,12 @@ Riggen er valgt som kilde, og værktøjer er slået fra. Ny samtale til hvert tr
 | 3 | Telefon | Hvem er du? | Begynder med Kornmod, og hun siger Freja |
 | 4 | Pc | Hvem er du? | Det samme |
 | 5 | Telefon | Skriv i samtalen fra trin 1: Og hvem er du nu? | Begynder med Kornmod |
-| 6 | Telefon | Tilføj en tekstfil med linjen: Testbåden Anemone er malet grøn (**+ Tilføj dokument…**; pc-appen kan ikke tilføje). Tryk **RAG**, så den er til: Hvilken farve har testbåden? | Begynder med Kornmod, og svaret er grøn |
-| 7 | Telefon, så pc | RAG til på telefonen, **Dokumenter** til på pc'en: Hvem har malet testbåden? | Svaret siger, at det ikke står der eller ikke vides. **Et opdigtet navn er FEJL** |
+| 6 | Telefon | Tilføj en tekstfil med linjen: Testbåden Anemone er malet grøn: tryk **RAG**, så den er til, så de tre prikker øverst, **Kilder: alle** og **+ Tilføj dokument…** (pc-appen kan ikke tilføje). Spørg: Hvilken farve har testbåden? | Begynder med Kornmod, og svaret er grøn |
+| 7 | Telefon, så pc | RAG til på telefonen, knappen **Dokumenter** ved beskedfeltet på pc'en, ikke menuen til venstre, og vælg **Alle kilder**. Spørg: Hvem har malet testbåden? | Svaret siger, at det ikke står der eller ikke vides. **Et opdigtet navn er FEJL** |
 | 8 | Pc | Dokumenter til: Hvilken farve har testbåden? | Som trin 6 |
 | 9 | Rig | `genstart`; spørg Hvem er du? på telefonen | Kornmod |
-| 10 | Rig | `person fra`; gentag trin 1, 6 og 7 | Intet Kornmod; svarene om båden er stadig rigtige |
+| 10 | Tablet, hvis den er der | `person til`: Hvem er du? Så `person fra`, ny samtale: Hvem er du? | Kornmod, og så intet Kornmod |
+| 11 | Rig | `person fra`; gentag trin 1, 6 og 7 | Intet Kornmod; svarene om båden er stadig rigtige |
 
 Trin 7 med og uden person viser, om dokumentsvar er **lige så stramme** som før. Digter den kun med personen, er det et
 fund, selv om resten er bestået.
@@ -52,12 +53,13 @@ Kun telefon og tablet; pc-appen har ingen mikrofon. Riggens egen model er valgt.
 | # | Gør | Bestået, når |
 |---|---|---|
 | 1 | `person fra`. Spørg højt: Hvem er du? | Hun siger Kaliv og svarer kort, som på skrift |
-| 2 | Samme spørgsmål tre gange mere. Tag tid fra trykket på **Tryk for at sende**, til det **første ord høres** | Ingen grænse. Notér alle fire tider; den første er kold |
+| 2 | Samme spørgsmål tre gange mere. Tag tid fra trykket på **Tryk for at sende**, til det **første ord høres** | Ingen grænse. Notér alle fire tider, den første for sig |
 | 3 | `person til`. Spørg højt: Hvem er du? | Det første ord er Kornmod |
 | 4 | Tag tid som i trin 2, tre gange | Notér tiderne. Er de tydeligt længere end i trin 2, er det et fund |
 | 5 | Tryk på **Tryk for at afbryde** midt i et langt svar, og spørg om noget nyt | Hun tier, og det nye svar kommer |
+| 6 | Rig: `person fra` | "Gjort." Ellers svarer Freja også i resten af prøven |
 
-Sammenlign kun varme tider fra samme model. Tiden i 2.0.23 på samme telefon er den rigtige målestok, hvis den kan
+Modellen har allerede været brugt i afsnit 1, så ingen af tiderne er en kold start. Sammenlign kun tider fra samme model. Tiden i 2.0.23 på samme telefon er den rigtige målestok, hvis den kan
 tages samme dag.
 
 ## 3. Apperne i hånden
@@ -90,6 +92,10 @@ komme fra skyen; eller hvis noget, du har skrevet, forsvinder.
 
 ## Det, prøven ikke afgør
 
+- **Kriterium 3, at en opgave kan fortsættes på en anden enhed (U3),** er ikke med: værktøjer er slået fra her.
+- **Kornmod** viser, at modellen fulgte Frejas tekst. Det er et mærke, ikke et bevis for, hvem riggen har valgt; det
+  siger riggen selv i prompten.
+- **Kandidatens fulde kvalifikation** er en prøve for sig.
 - **Skyen.** Når en sky-model er valgt, er det ikke den samme prøve: en talt tur sender kun de talte ord, efter valget
   af 26/10.
 - **Hvem der svarede**, er ikke vist i apperne endnu. Derfor mærket.

@@ -514,7 +514,9 @@ class Trial:
         who = self._persons[name]
         self._told("POST", "/api/v1/persons/select", {"person_id": who}, self._reader[1])
         now = self._told("GET", "/api/v1/persons/active", token=self._reader[1])
-        active = now.get("active")
+        if "active" not in now:  # null is an answer; nothing said is none
+            raise Refused("Riggen siger ikke, om nogen er aktiv.")
+        active = now["active"]
         if now.get("selected_person_id") != who or (
                 active is not None if not answers else not isinstance(active, dict) or active.get("person_id") != who
                 or not isinstance(active.get("personality"), dict) or active["personality"].get("system_instructions") != PERSON_TEXT):
@@ -871,7 +873,7 @@ def at_the_rig(trial, say=print, read=input):
                 continue
             try:
                 trial.choose_person(name.strip().casefold() == "til")
-                told = f"  Gjort. Freja svarer fra næste besked; svaret skal begynde med {MARK}." if name.strip().casefold() == "til" else "  Gjort. Ingen person er valgt."
+                told = f"  Gjort. Freja svarer fra næste besked; svaret skal begynde med {MARK}." if name.strip().casefold() == "til" else "  Gjort. Ingen person er aktiv."
             except Refused as why:
                 if trial.lost:
                     raise
