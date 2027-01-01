@@ -33,7 +33,7 @@ import dk.ternedal.modelrig.ui.theme.KalivType
  * "Del til Kaliv" — kortet en deling lander i.
  *
  * Delingen GØR ingenting af sig selv. Den viser hvad der kom ind, og lader
- * mennesket vælge: spørg om det, eller gem det i Viden. Automatisk
+ * mennesket vælge: spørg om det, eller gem det i Dokumenter. Automatisk
  * indeksering ville lægge en andens dokument i din viden, fordi du kom til
  * at trykke Del i en anden app.
  *
@@ -128,12 +128,12 @@ fun ShareLandingCard(
             Modifier
                 .fillMaxWidth()
                 .border(KalivTokens.Layout.hairline, KalivTheme.colors.hairline, RoundedCornerShape(11.dp))
-                .clickable(enabled = rigAvailable && !busy, onClickLabel = "Gem i Viden") { onSaveToKnowledge() }
+                .clickable(enabled = rigAvailable && !busy, onClickLabel = "Gem i Dokumenter") { onSaveToKnowledge() }
                 .padding(vertical = 11.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                "Gem i Viden",
+                "Gem i Dokumenter",
                 style = TextStyle(fontFamily = KalivType.Inter, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp),
                 color = if (rigAvailable) KalivTheme.colors.textHigh else KalivTheme.colors.textMuted,
             )
@@ -143,7 +143,7 @@ fun ShareLandingCard(
             if (rigAvailable) {
                 "Intet er gemt endnu — du bestemmer hvad der sker med det."
             } else {
-                "Viden kræver en rig. Uden den kan du stadig spørge om teksten."
+                "Dokumenter kræver en rig. Uden den kan du stadig spørge om teksten."
             },
             style = TextStyle(fontFamily = KalivType.Inter, fontSize = 12.sp),
             color = KalivTheme.colors.textMuted,

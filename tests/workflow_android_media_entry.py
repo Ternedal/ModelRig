@@ -2,14 +2,13 @@
 """The in-app "Medier" entry must stay wired (#2275 C6 G1).
 
 A Kotlin test proves MediaEntry builds the right intent. It does not prove the
-overflow menu uses it: delete the menu item and the Kotlin test stays green,
+menu uses it: delete the menu item and the Kotlin test stays green,
 and the generate screen and the gallery are back to ADB only. So this checks
 the call site, as workflow_client_capability_gates does for its gates:
 
-- AppUi.kt has exactly one menu item labelled MediaEntry.LABEL that starts
-  MediaEntry.intent(context);
-- it sits inside the paired-rig block (`if (mode == "rig" && store.hasRig)`),
-  next to "Opgaver" and "Personer";
+- the menu (KalivMenu.kt, U5-V6e) has Medier under MediaEntry.LABEL, and picking it starts
+  MediaEntry.intent(context), from that one place in AppUi.kt;
+- it is shown for a paired rig that is the chosen source, as Opgaver is;
 - MainActivity still routes EXTRA_MEDIA_GENERATE to MediaGenerateScreen.
 
 Source is read through tests/support/source_code.code_of, so a commented-out
@@ -30,6 +29,7 @@ APP = ROOT / "android/app/src/main/java/dk/ternedal/modelrig"
 APP_UI = APP / "ui/AppUi.kt"
 MAIN = APP / "MainActivity.kt"
 ENTRY = APP / "ui/MediaEntry.kt"
+MENU = APP / "ui/chat/KalivMenu.kt"
 
 failures: list[str] = []
 
@@ -41,21 +41,17 @@ def check(ok: bool, message: str) -> None:
 
 
 ui = code_of(APP_UI)
-items = [m.start() for m in re.finditer(r"DropdownMenuItem\(text = \{ Text\(MediaEntry\.LABEL\) \}", ui)]
-check(len(items) == 1, f"exactly one 'Medier' overflow item in AppUi.kt (found {len(items)})")
-if items:
-    start = items[0]
-    body = ui[start:start + 400]
-    check("context.startActivity(MediaEntry.intent(context))" in body,
-          "the item starts MediaEntry.intent(context)")
-    gate = ui.rfind('if (mode == "rig" && store.hasRig) {', 0, start)
-    check(gate != -1, "the item is inside the paired-rig block")
-    if gate != -1:
-        between = ui[gate:start]
-        depth = between.count("{") - between.count("}")
-        check(depth >= 1, "the paired-rig block is still open at the item (it is not after the block)")
-        check('"Opgaver"' in between and '"Personer"' in between,
-              "it sits with the other rig-only entries (Opgaver, Personer)")
+menu = code_of(MENU)
+check(len(re.findall(r"\bMediaEntry\.intent\(", ui)) == 1, "AppUi.kt opens the media screen from exactly one place")
+check(re.search(r"KalivMenuItem\.MEDIA -> context\.startActivity\(MediaEntry\.intent\(context\)\)", ui) is not None,
+      "picking Medier starts MediaEntry.intent(context)")
+check(len(re.findall(r"\bMEDIA\(MediaEntry\.LABEL,", menu)) == 1, "the menu has Medier, by the entry's own label")
+check("KalivMenuItem.TASKS, KalivMenuItem.MEDIA -> hasRig && rigChosen" in menu,
+      "it is shown with a paired rig as the chosen source, like Opgaver")
+check('kalivMenuItems(hasRig = store.hasRig, rigChosen = mode == "rig")' in ui,
+      "the chat gives the menu the rig it has and the source that is chosen")
+check(re.search(r"items\.forEach \{ item ->", menu) is not None and "onPick(item)" in menu,
+      "every item of the list is drawn and can be picked")
 
 entry = code_of(ENTRY)
 check('const val LABEL = "Medier"' in entry, 'the label is "Medier"')

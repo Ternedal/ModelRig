@@ -92,7 +92,7 @@ class ScreenBackTest {
         open()
         until("Hvad kan jeg hjælpe med?")
         assertTrue("from the chat Back leaves the app", backLeavesTheApp())
-        compose.onNodeWithContentDescription("Mere").performClick()
+        compose.onNodeWithContentDescription("Åbn menu").performClick()
         until("Indstillinger")
         compose.onNodeWithText("Indstillinger").performScrollTo().performClick()
         until("Ollama Cloud")

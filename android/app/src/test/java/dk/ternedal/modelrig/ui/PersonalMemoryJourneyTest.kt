@@ -109,7 +109,7 @@ class PersonalMemoryJourneyTest {
     private fun hiddenFromPictures() = app.get().window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
 
     private fun openMemories() {
-        compose.onNodeWithContentDescription("Mere").performClick()
+        compose.onNodeWithContentDescription("Åbn menu").performClick()
         until(PersonalMemoryText.TITLE)
         compose.onNodeWithText(PersonalMemoryText.TITLE).performScrollTo().performClick()
         until(PersonalMemoryText.INTRO)
