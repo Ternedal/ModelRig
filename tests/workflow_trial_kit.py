@@ -27,6 +27,9 @@ from source_code import code_of  # noqa: E402
 spec = importlib.util.spec_from_file_location("trial_kit", ROOT / "scripts" / "trial_kit.py")
 kit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kit)
+# The trial itself: what it starts with is what ready may call ready.
+sys.path.insert(0, str(ROOT / "scripts"))
+import personal_memory_trial as trial  # noqa: E402
 
 passed = failed = 0
 A, B = "a" * 40, "b" * 40
@@ -181,7 +184,14 @@ with tempfile.TemporaryDirectory() as temp:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     at = f"http://127.0.0.1:{server.server_port}"
     check(kit.look_model("qwen:7b", at)[0], "a model Ollama has is ready")
-    check(kit.look_model("plain", at)[0], "a name without a tag means latest, as in Ollama")
+    for name in ("qwen:7b", "plain:latest", "plain", "qwen", "QWEN:7b", ""):
+        try:
+            trial.check_model(name, at)
+            starts = True
+        except trial.Refused:
+            starts = False
+        check(kit.look_model(name, at)[0] is starts, f"{name!r}: ready says what the trial does, {starts}")
+    check(kit.look_model("plain:latest", at)[0] and not kit.look_model("plain", at)[0], "the tag has to be written")
     check(not kit.look_model("qwen", at)[0], "another tag of the model is not")
     for body in (b"{}", b"[]", b"no", b'{"models":[1]}'):
         Ollama.body = body
@@ -190,13 +200,31 @@ with tempfile.TemporaryDirectory() as temp:
     server.server_close()
     check(not kit.look_model("qwen:7b", at)[0], "no Ollama is not ready")
 
-    real_version = kit.metadata.version
-    pins = dict(re.findall(r"^([\w.-]+)==([^\s;]+)", (ROOT / "worker/requirements.txt").read_text(encoding="utf-8"), re.M))
-    kit.metadata.version = pins.__getitem__
-    check(pins and kit.look_packages()[0], "the pinned packages are ready")
-    kit.metadata.version = {**pins, "fastapi": "0.1"}.__getitem__
-    check(not kit.look_packages()[0] and "fastapi 0.1" in kit.look_packages()[1], "another version is named")
-    kit.metadata.version = real_version
+    real_version, real_platform = kit.metadata.version, sys.platform
+    base, voice = "requirements.txt", "requirements-release-voice.txt"
+    pins = {name: value for file in (base, voice)
+            for name, value in re.findall(r"^([\w.-]+)==([^\s;]+)", (ROOT / "worker" / file).read_text(encoding="utf-8"), re.M)}
+    here = dict(pins)
+
+    def installed(name):
+        if name not in here:
+            raise kit.metadata.PackageNotFoundError(name)
+        return here[name]
+
+    kit.metadata.version = installed
+    check(pins and kit.look_packages(base)[0] and kit.look_packages(voice)[0], "the pinned packages are ready")
+    here["fastapi"] = "0.1"
+    check(not kit.look_packages(base)[0] and "fastapi 0.1" in kit.look_packages(base)[1], "another version is named")
+    del here["nvidia-cublas-cu12"]
+    for platform, want in (("win32", False), ("linux", True)):
+        sys.platform = platform
+        check(kit.look_packages(voice)[0] is want, f"a package for Windows alone is {'not ' if want else ''}asked for on {platform}")
+    sys.platform = real_platform
+    kit.metadata.version, real_root, kit.ROOT = real_version, kit.ROOT, temp
+    (temp / "worker").mkdir()
+    (temp / "worker" / "odd.txt").write_text("thing>=1\n", encoding="utf-8")
+    check(not kit.look_packages("odd.txt")[0], "a line that cannot be checked is not ready")
+    kit.ROOT = real_root
 
     # ready() as a whole: 0 only when every line is OK.
     real = {name: getattr(kit, name) for name in ("look_packages", "look_model", "look_port")}
@@ -204,10 +232,21 @@ with tempfile.TemporaryDirectory() as temp:
     for name in real:
         setattr(kit, name, lambda *a: (True, "x"))
     lines: list[str] = []
-    check(kit.ready(A, "m", good, lines.append) == 0 and lines[-1] == "Klar til prøven.", "everything there: ready")
-    check(kit.ready(A, "m", None, lines.append) == 1, "without the kit: not ready")
+    check(kit.ready(A, "m", good, say=lines.append) == 0 and lines[-1] == "Klar til prøven.", "everything there: ready")
+    check(kit.ready(A, "m", None, say=lines.append) == 1, "without the kit: not ready")
     answers[phones] = None
-    check(kit.ready(A, "m", good, lines.append) == 1, "one thing missing: not ready")
+    check(kit.ready(A, "m", good, say=lines.append) == 1, "one thing missing: not ready")
+    answers[phones] = "x\nR5\tdevice\n"
+    kit.look_model = lambda name: (name != kit.EMBED, "x")
+    check(kit.ready(A, "m", good, say=lines.append) == 0, "the documents' model is not asked for without --documents")
+    check(kit.ready(A, "m", good, documents=True, say=lines.append) == 1, "with --documents it is")
+    kit.look_packages = lambda name: (name == base, "x")
+    check(kit.ready(A, "m", good, say=lines.append) == 0, "speech is not asked for without --speech")
+    check(kit.ready(A, "m", good, speech=True, say=lines.append) == 1, "with --speech it is")
+    real_ready, kit.ready = kit.ready, lambda *given: given
+    got = [kit.main(["ready", "--sha", A, "--model", "m", *more])[3:] for more in ([], ["--documents"], ["--speech"])]
+    check(got == [(False, False), (True, False), (False, True)], "each flag asks for its own")
+    kit.ready = real_ready
     for name, value in real.items():
         setattr(kit, name, value)
     kit.said = real_said
@@ -233,8 +272,11 @@ check(len(used) == 1 and "$" not in "".join(words) and run(*words)[0] == 1, "the
 check("-f sha=$Sha" in page and '"kaliv-trial-kit-$Sha"' in page, "the page asks for and fetches that SHA's kit")
 for path in set(re.findall(r"`(docs/[\w.]+\.md)`", page)):
     check((ROOT / path).is_file(), f"{path} is there")
-trial = code_of(ROOT / "scripts/personal_memory_trial.py")
-check(int(re.search(r"^PORT = (\d+)", trial, re.M)[1]) in kit.PORTS, "the trial's port is among those looked at")
+check(trial.PORT in kit.PORTS, "the trial's port is among those looked at")
+worker = code_of(ROOT / "worker/app/ollama_client.py")
+check(f'"MODELRIG_EMBED_MODEL", "{kit.EMBED.removesuffix(":latest")}"' in worker, "the documents' model is the worker's own")
+for rule in ('.github/workflows/trial-kit.yml', '"success"', '"workflow_dispatch"', '"main"'):
+    check(rule in page, f"the page takes a kit only from a run with {rule}")
 
 print(f"\n===== TRIAL KIT: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)

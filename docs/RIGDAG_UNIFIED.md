@@ -6,8 +6,9 @@
 > **Ikke kørt på riggen.** Alt her er **[repo]**: kittet er bygget og læst i CI, og kontrollen er prøvet mod
 > efterlignede programmer. En grøn kontrol siger, at prøven kan begynde. Den er ikke et bevis, og ingen gate læser den.
 
-**Dagen kan først lægges fast, når** Unified og Experience har nævnt én fuld SHA på #2275, og den SHA er reviewet
-og grøn. Kittet er **ikke en release**: der er intet tag, ingen updater, og releasens egne beviser skal tages på
+**Dagen kan først lægges fast, når** der står én fuld SHA på #2275, som er reviewet og grøn og har begge prøver med:
+#2800 og #2803 (samlet i #2812), og Experience' `RIGDAG_SAMME_KALIV.md`. Ingen af dem var på `main`, da dette blev
+skrevet. Mangler en af dem i checkouten, er dens trin IKKE PRØVET. Kittet er **ikke en release**: der er intet tag, ingen updater, og releasens egne beviser skal tages på
 releasens egne filer.
 
 ## 1. Dagen før
@@ -30,7 +31,7 @@ $Dag = "C:\Rig\unified-$($Sha.Substring(0,10))"
   if ($LASTEXITCODE -ne 0) { throw "worktree fejlede" }
   python -m venv "$Dag\python"
   if ($LASTEXITCODE -ne 0) { throw "python-miljoeet fejlede" }
-  & "$Dag\python\Scripts\python.exe" -m pip install -r "$Dag\kode\worker\requirements.txt"
+  & "$Dag\python\Scripts\python.exe" -m pip install -r "$Dag\kode\worker\requirements.txt" -r "$Dag\kode\worker\requirements-release-voice.txt"
   if ($LASTEXITCODE -ne 0) { throw "pip fejlede" }
   gh workflow run trial-kit.yml -R Ternedal/ModelRig --ref main -f sha=$Sha
   if ($LASTEXITCODE -ne 0) { throw "kittet blev ikke bestilt" }
@@ -44,20 +45,24 @@ Når kørslen er grøn på GitHub, hentes kittet, og riggen ses efter. Samme vin
   $ErrorActionPreference = "Stop"
   $Navn = "kaliv-trial-kit-$Sha"
   $Svar = gh api "repos/Ternedal/ModelRig/actions/artifacts?name=$Navn&per_page=100" | ConvertFrom-Json
-  $Run = $Svar.artifacts | Where-Object {
-    -not $_.expired -and $_.workflow_run.head_branch -eq "main" -and
-    $_.workflow_run.head_repository_id -eq $_.workflow_run.repository_id
-  } | Sort-Object created_at -Descending | Select-Object -First 1
-  if (-not $Run) { throw "kittet er ikke bygget faerdigt endnu" }
-  gh run download $Run.workflow_run.id -R Ternedal/ModelRig -n $Navn -D "$Dag\kit"
+  $Id = $null
+  foreach ($A in @($Svar.artifacts | Where-Object { -not $_.expired } | Sort-Object created_at -Descending)) {
+    $Run = gh api "repos/Ternedal/ModelRig/actions/runs/$($A.workflow_run.id)" | ConvertFrom-Json
+    if ($Run.path -eq ".github/workflows/trial-kit.yml" -and $Run.conclusion -eq "success" -and
+        $Run.event -eq "workflow_dispatch" -and $Run.head_branch -eq "main") { $Id = $Run.id; break }
+  }
+  if (-not $Id) { throw "der er ikke et faerdigt, groent kit for $Sha endnu" }
+  gh run download $Id -R Ternedal/ModelRig -n $Navn -D "$Dag\kit"
   if ($LASTEXITCODE -ne 0) { throw "kittet blev ikke hentet" }
   cd "$Dag\kode"
-  & "$Dag\python\Scripts\python.exe" -I scripts\trial_kit.py ready --sha $Sha --model $Model --kit "$Dag\kit"
+  & "$Dag\python\Scripts\python.exe" -I scripts\trial_kit.py ready --sha $Sha --model $Model --kit "$Dag\kit" --documents --speech
 }
 ```
 
 Hver linje siger `OK` eller `MANGLER` og hvad der skal til. Porte må gerne mangle dagen før, hvis appliancen kører.
-Den skal være stoppet, når prøven begynder.
+Den skal være stoppet, når prøven begynder. Modellens navn skal skrives, som det står i `ollama list`, også det efter
+kolon: prøven starter ikke med andet. Pakkerne til tale fylder meget; springes talen over, så udelad den anden liste og
+`--speech`.
 
 ## 2. På dagen
 
@@ -78,25 +83,21 @@ signaturen ikke passer, så **stop**: afinstallér ikke, for så ryger telefonen
 
 | # | Prøve | Kriterium | Hvor |
 |---|---|---|---|
-| 1 | Start prøvens rig, og par telefon og pc | 1 | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 0. Brug `$Dag\python\Scripts\python.exe` som Python |
-| 2 | Begynd en samtale på telefonen, og fortsæt den på pc'en med "Fortsæt". Derefter omvendt | 1, 4 | Her |
-| 3 | Skriv `genstart` midt i en samtale. Den er hel bagefter på begge | 1 | Her |
-| 4 | Slet en samtale på pc'en, og skriv `genstart`. Den er væk på begge og kommer ikke igen | 1 | Her |
-| 5 | Husk, brug, ret og glem, også på en enhed uden adgang | 2 | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 1 |
-| 6 | Når noget går i stykker | 2 | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 2 |
-| 7 | Telefon: det rigtige tastatur, stor tekst med et billede, og små trykflader | 4 | Her. Notér skærmen, hvis noget dækkes eller er svært at ramme |
-| 8 | Skriv `stop`, start appliancen, og par telefonen med den igen | | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 3 |
-| 9 | Det, der er ændret siden sidste release | | [Riglisten, A0](https://github.com/Ternedal/ModelRig/issues/2390#issuecomment-7836505622) |
+| 1 | Start prøvens rig, og par telefon og pc | | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 0. Brug `$Dag\python\Scripts\python.exe` som Python |
+| 2 | Husk, brug, ret og glem. Samtaler på tværs, adgang, sletning og backup | 1, 2 | Samme side, afsnit 1, fra øverst til nederst |
+| 3 | Når noget går i stykker | 1, 2 | Samme side, afsnit 2 |
+| 4 | Samme Kaliv på skrift og i tale | 3 | `RIGDAG_SAMME_KALIV.md`, afsnit 1 og 2 |
+| 5 | Apperne i hånden på telefon, tablet og pc | 4 | Samme side, afsnit 3 |
+| 6 | Skriv `stop`, start appliancen, og par telefonen med den igen | | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 3 |
+| 7 | Det, der er ændret siden sidste release | | [Riglisten, A0](https://github.com/Ternedal/ModelRig/issues/2390#issuecomment-7836505622) |
 
 **Stop dagen**, hvis en enhed uden adgang ser en samtale eller et minde, hvis noget slettet kommer igen, eller hvis
 prøven skriver `STOPPET`. Skriv SHA og trin på #2275. Ret intet på riggen: en rettelse er en ny SHA og et nyt kit.
 
-## 3. Det, kittet ikke dækker endnu
+## 3. Det, dagen ikke viser
 
-- **Backup, gendannelse og 30 dage** (kriterium 2): prøven er på vej i #2803 og er ikke på `main`.
-- **Samtaler i prøvens egen tabel:** #2800 er ikke på `main`. Derfor står trin 2–4 her.
-- **Opgaver på tværs og samme persona og stemme** (kriterium 3): ingen fysisk prøve endnu.
-- **Tablet** (kriterium 4): kør trin 7 på den også, hvis den er ved hånden.
+- **30 dage** (kriterium 2): kan ikke ses på en dag. Det er prøvet i CI med ændrede datoer.
+- **Opgaver på tværs** (kriterium 3): ingen fysisk prøve endnu.
 - **Ingen privat trafik til skyen** (kriterium 2): prøven bruger riggens model, men måler ikke trafikken.
 
 ## 4. Tilbage igen

@@ -2,7 +2,7 @@
 """The candidate's apps in one folder, and what the rig lacks the day before.
 
     python -I scripts/trial_kit.py check <folder> --sha <full SHA>
-    python -I scripts/trial_kit.py ready --sha <full SHA> --model <Ollama model>
+    python -I scripts/trial_kit.py ready --sha <full SHA> --model <Ollama model> --kit <folder> --documents --speech
 
 ``check`` says whether the folder is the kit the workflow ``trial-kit`` built from that
 commit, whole and unchanged. ``ready`` looks at this machine and says what is missing for
@@ -36,6 +36,7 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 MANIFEST = "KIT.json"
 KEYS = {"schema", "commit", "version", "run", "files", "evidence"}
 OLLAMA = "http://127.0.0.1:11434"
+EMBED = "nomic-embed-text:latest"  # the worker asks for it without the tag, and Ollama reads that as latest
 # The trial's own backend, and the appliance, which has to be stopped.
 PORTS = {8180: "prøvens backend", 8080: "appliancens backend", 8099: "appliancens worker"}
 
@@ -145,21 +146,27 @@ def look_version(command: tuple[str, ...], pattern: str, least: tuple[int, ...],
     return (True, shown) if have >= least else (False, f"{shown} er for gammel: {fix}")
 
 
-def look_packages() -> tuple[bool, str]:
-    """The worker's packages in this very Python, at the versions the candidate pins."""
+def look_packages(name: str) -> tuple[bool, str]:
+    """The packages of one list in this very Python, at the versions the candidate pins."""
     wrong = []
-    for line in (ROOT / "worker" / "requirements.txt").read_text(encoding="utf-8").splitlines():
-        pinned = re.fullmatch(r"([A-Za-z0-9_.-]+)==([^\s;]+)", line.strip())
-        if pinned:
-            try:
-                have = metadata.version(pinned[1])
-            except metadata.PackageNotFoundError:
-                have = "mangler"
-            if have != pinned[2]:
-                wrong.append(f"{pinned[1]} {have}, skal være {pinned[2]}")
+    for line in (ROOT / "worker" / name).read_text(encoding="utf-8").splitlines():
+        line = line.split("#")[0].strip()
+        if not line:
+            continue
+        pinned = re.fullmatch(r'([A-Za-z0-9_.-]+)==([^\s;]+)(?:\s*;\s*sys_platform == "(\w+)")?', line)
+        if not pinned:
+            return False, f"{name} har en linje, der ikke kan kontrolleres: {line}"
+        if pinned[3] not in (None, sys.platform):
+            continue
+        try:
+            have = metadata.version(pinned[1])
+        except metadata.PackageNotFoundError:
+            have = "mangler"
+        if have != pinned[2]:
+            wrong.append(f"{pinned[1]} {have}, skal være {pinned[2]}")
     if wrong:
-        return False, "; ".join(wrong) + f": {sys.executable} -m pip install -r worker/requirements.txt"
-    return True, "som i worker/requirements.txt"
+        return False, "; ".join(wrong) + f": {sys.executable} -m pip install -r worker/{name}"
+    return True, f"som i worker/{name}"
 
 
 def look_port(port: int) -> tuple[bool, str]:
@@ -171,15 +178,16 @@ def look_port(port: int) -> tuple[bool, str]:
 
 
 def look_model(model: str, ollama: str = OLLAMA) -> tuple[bool, str]:
+    """The name has to be in Ollama's list as it is written: the trial's check_model starts with no other."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(ollama + "/api/tags", timeout=10) as answer:
             have = [entry["name"] for entry in json.loads(answer.read(1 << 20))["models"]]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return False, f"Ollama svarer ikke rigtigt ({type(exc).__name__}): start Ollama"
-    if model in have or f"{model}:latest" in have:
+    if model in have:
         return True, model
-    return False, f"{model} er ikke hentet. Ollama har: {', '.join(have) or 'ingen'}"
+    return False, f"{model} står ikke sådan på listen. Ollama har: {', '.join(have) or 'ingen'}"
 
 
 def look_phone() -> tuple[bool, str]:
@@ -193,7 +201,7 @@ def look_phone() -> tuple[bool, str]:
     return False, "adb ser " + (", ".join(f"{serial} ({state})" for serial, state in found) or "ingen telefon") + "; der skal være én"
 
 
-def ready(sha: str, model: str, kit: Path | None, say=print) -> int:
+def ready(sha: str, model: str, kit: Path | None, documents: bool = False, speech: bool = False, say=print) -> int:
     def look_kit() -> tuple[bool, str]:
         if kit is None:
             return False, "ikke kontrolleret: giv mappen med --kit"
@@ -206,10 +214,12 @@ def ready(sha: str, model: str, kit: Path | None, say=print) -> int:
         ("Kittet", look_kit),
         ("Checkout", lambda: look_checkout(sha)),
         ("Go", lambda: look_version(("go", "version"), r"go(\d+\.\d+)", (1, 23), "installér Go 1.23 eller nyere")),
-        ("Workerens pakker", look_packages),
+        ("Workerens pakker", lambda: look_packages("requirements.txt")),
         ("Java til Windows-appen", lambda: look_version(("java", "-version"), r'version "(\d+(?:\.\d+)?)', (21,), "installér Java 21 eller nyere")),
         ("Modellen", lambda: look_model(model)),
         ("Telefonen", look_phone),
+        *([("Modellen til dokumenter", lambda: look_model(EMBED))] if documents else []),
+        *([("Pakkerne til tale", lambda: look_packages("requirements-release-voice.txt"))] if speech else []),
         *((f"Port {port}, {use}", lambda port=port: look_port(port)) for port, use in PORTS.items()),
     ]
     missing = 0
@@ -233,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
     two.add_argument("--sha", type=full_sha, required=True)
     two.add_argument("--model", required=True)
     two.add_argument("--kit", type=Path)
+    two.add_argument("--documents", action="store_true", help="også det, trinnene med dokumenter kræver")
+    two.add_argument("--speech", action="store_true", help="også det, trinnene med tale kræver")
     three = does.add_parser("write", help="til workflowet trial-kit")
     three.add_argument("--sha", type=full_sha, required=True)
     for name in ("version", "run"):
@@ -242,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.does == "ready":
-            return ready(args.sha, args.model, args.kit)
+            return ready(args.sha, args.model, args.kit, args.documents, args.speech)
         if args.does == "write":
             kit = write(args.out, args.sha, args.version, args.run, {"android": args.apk, "windows": args.jar})
         else:
