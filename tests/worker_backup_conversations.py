@@ -3,6 +3,7 @@
 The first part has files as the backend writes them. The last runs the backend itself on what a restore left, if there is
 one at $MODELRIG_BIN; without it that is said. Run: PYTHONPATH=worker python3 tests/worker_backup_conversations.py
 """
+import http.client
 import io
 import json
 import os
@@ -12,8 +13,6 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -393,13 +392,16 @@ else:
             self.log.close()
 
     def ask(method, path, body=None, token=""):
-        request = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})})
+        # Not by urllib, as in scripts/personal_memory_trial.py: it asks the backend to hang up at once, and what the
+        # backend has then not read of the question makes Windows throw the answer away, now and then.
+        connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
         try:
-            with urllib.request.urlopen(request, timeout=10) as answer:
-                return answer.status, answer.read().decode()
-        except urllib.error.HTTPError as error:
-            return error.code, error.read().decode()
+            connection.request(method, path, None if body is None else json.dumps(body).encode(),
+                               {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})})
+            answer = connection.getresponse()
+            return answer.status, answer.read().decode()
+        finally:
+            connection.close()
 
     # What is called sound here must be read there. The other way it may be stricter, but not for what the backend writes.
     base, m = log(A, "en", "to"), dict(seq=1, client_message_id=str(uuid.UUID(int=9, version=4)), role="user", content="x")
