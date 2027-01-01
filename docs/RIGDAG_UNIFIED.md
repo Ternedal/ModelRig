@@ -78,7 +78,8 @@ udgave tilbage gendanner dem ikke. Derfor:
 - **Telefon eller tablet:** en enhed med Android 9 eller nyere og uden din daglige Kaliv, heller ikke i en arbejdsprofil
   eller sikker mappe. Afinstallér ikke den daglige for at komme videre. Trin, der kræver en enhed, du ikke har, er IKKE
   PRØVET.
-- **Pc:** luk den daglige Kaliv. Prøvens app startes med sin egen mappe til data.
+- **Pc:** luk den daglige Kaliv. Prøvens app startes med sin egen mappe til data. Lad mappen være i fred under prøven:
+  den kontrolleres lige før hver start, men ikke mens appen kører.
 - **Brug kun de to kommandoer her.** De kontrollerer først og stopper, hvis noget ikke kan ses. Installér ikke med
   `adb`, og start ikke jar-filen selv.
 

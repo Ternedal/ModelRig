@@ -127,11 +127,20 @@ with tempfile.TemporaryDirectory() as temp:
         "a version that is not one": lambda d: d.update(version="../2"),
         "a version that is a number": lambda d: d.update(version=2),
         "a wrong size": lambda d: d["files"]["android"].update(bytes=1),
+        "a size that is text": lambda d: d["files"]["android"].update(bytes=str(d["files"]["android"]["bytes"])),
+        "a run that is null": lambda d: d.update(run=None),
+        "a run that is a number": lambda d: d.update(run=77),
+        "a run that is a word": lambda d: d.update(run="x"),
         "files that are a list of the names": lambda d: d.update(files=["android", "windows"]),
         "an app that is text": lambda d: d["files"].update(android="x"),
     }.items():
         check(refused(lambda: kit.check(fresh(manifest=change), A)), f"a manifest with {what} is refused")
 
+    twice = fresh()
+    (twice / kit.MANIFEST).write_text((twice / kit.MANIFEST).read_text(encoding="utf-8").replace("{", '{"run": "1",', 1), encoding="utf-8")
+    check(refused(lambda: kit.check(twice, A), "to gange"), "a manifest that says a thing twice is refused")
+    void = fresh(lambda f: (f / jar).write_bytes(b""), lambda d: d["files"]["windows"].update(bytes=0, sha256=kit.hashlib.sha256(b"").hexdigest()))
+    check(refused(lambda: kit.check(void, A), "beskrevet"), "an empty app is refused, also when the manifest says it is empty")
     check(refused(lambda: kit.write(temp / "w1", A, "2.0.24", "77", {**built, "windows": temp / "no"}), "windows"), "no kit without the Windows app")
     (temp / "empty").write_bytes(b"")
     check(refused(lambda: kit.write(temp / "w2", A, "2.0.24", "77", {**built, "android": temp / "empty"}), "android"), "no kit from an empty app")
@@ -190,38 +199,57 @@ with tempfile.TemporaryDirectory() as temp:
         (folder / kit.MARK).write_text(kit.is_ours(folder), encoding="utf-8", newline="\n")
         return folder
 
-    check(kit.own_folder(made("d1")) == (temp / "d1").resolve(), "the trial's own folder can be used again")
-    check(kit.own_folder(temp / "new" / "pc") == (temp / "new" / "pc").resolve() and not (temp / "new").exists(), "a folder that is not there is fine, and is not made by looking")
+    def own(folder):
+        kit.own_folder(kit.real_place(folder))
+        return True
+
+    check(own(made("d1")) and (temp / "d1" / ".modelrig" / "modelrig.db").read_bytes() == b"trial", "the trial's own folder can be used again")
+    check(own(temp / "new" / "pc") and [path.name for path in (temp / "new" / "pc").iterdir()] == [kit.MARK] and own(temp / "new" / "pc"),
+          "a folder that is not there is made, with its mark, and can be used again")
     for what, where in (("the data folder", ".modelrig"), ("a folder deep in it", ".modelrig/deep")):
         folder = made("link" + str(len(where)))
         shutil.rmtree(folder / where)
         lead(folder / where, daily / ".modelrig")
-        check(kit_says_no(lambda: kit.own_folder(folder), "peger ud"), f"{what} that is another folder is refused")
+        check(kit_says_no(lambda: own(folder), "peger ud"), f"{what} that is another folder is refused")
     folder = made("hard")
     (folder / ".modelrig" / "modelrig.db").unlink()
     os.link(daily / ".modelrig" / "modelrig.db", folder / ".modelrig" / "modelrig.db")
-    check(kit_says_no(lambda: kit.own_folder(folder), "peger ud"), "a database that is the daily one under a second name is refused")
+    check(kit_says_no(lambda: own(folder), "peger ud"), "a database that is the daily one under a second name is refused")
     if os.name != "nt":
         folder = made("soft")
         (folder / ".modelrig" / "modelrig.db-wal").symlink_to(daily / ".modelrig" / "nothing-yet")
-        check(kit_says_no(lambda: kit.own_folder(folder), "peger ud"), "a link to a file that is not there yet is refused")
+        check(kit_says_no(lambda: own(folder), "peger ud"), "a link to a file that is not there yet is refused")
     lead(temp / "whole", made("target"))
-    check(kit_says_no(lambda: kit.own_folder(temp / "whole"), "genvej"), "a folder that as a whole is another is refused")
+    check(kit_says_no(lambda: own(temp / "whole"), "genvej"), "a folder that as a whole is another is refused")
     if os.name != "nt":
         (temp / "nowhere").symlink_to(temp / "not-there-yet")
-        check(kit_says_no(lambda: kit.own_folder(temp / "nowhere"), "genvej"), "and so is a link to a folder that is not there yet")
+        check(kit_says_no(lambda: own(temp / "nowhere"), "genvej"), "and so is a link to a folder that is not there yet")
     shutil.copytree(made("first"), temp / "copy")
-    check(kit_says_no(lambda: kit.own_folder(temp / "copy"), "ikke lavet af"), "a copied mark is no mark")
+    check(kit_says_no(lambda: own(temp / "copy"), "ikke lavet af"), "a copied mark is no mark")
     (temp / "first").rename(temp / "moved")
-    check(kit_says_no(lambda: kit.own_folder(temp / "moved"), "ikke lavet af"), "nor is the mark of a folder that was moved")
+    check(kit_says_no(lambda: own(temp / "moved"), "ikke lavet af"), "nor is the mark of a folder that was moved")
     shutil.copytree(temp / "moved", temp / "first")
-    check(kit_says_no(lambda: kit.own_folder(temp / "first"), "ikke lavet af"), "nor one in another folder at the same place")
+    check(kit_says_no(lambda: own(temp / "first"), "ikke lavet af"), "nor one in another folder at the same place")
     for text in ("", "Data fra en prøve af Kaliv. Mappen kan slettes.\n"):
         folder = made(f"mark{len(text)}")
         (folder / kit.MARK).write_text(text, encoding="utf-8")
-        check(kit_says_no(lambda: kit.own_folder(folder), "ikke lavet af"), f"a mark that only says {text!r} is no mark")
+        check(kit_says_no(lambda: own(folder), "ikke lavet af"), f"a mark that only says {text!r} is no mark")
     (temp / "x").write_text("x")
-    check(kit_says_no(lambda: kit.own_folder(temp / "x"), "ikke lavet af"), "a file is no folder")
+    check(kit_says_no(lambda: own(temp / "x"), "ikke lavet af"), "a file is no folder")
+    (temp / "bare").mkdir()
+    check(kit_says_no(lambda: own(temp / "bare"), "ikke lavet af") and not any((temp / "bare").iterdir()), "an empty folder somebody else made gets no mark")
+    folder = made("marklink")
+    (folder / kit.MARK).rename(temp / "elsewhere")
+    os.link(temp / "elsewhere", folder / kit.MARK)
+    check(kit_says_no(lambda: own(folder), "ikke lavet af"), "a mark under a second name is no mark")
+    folder = made("markbig")
+    (folder / kit.MARK).write_bytes(kit.is_ours(folder).encode() + b" " * 5000)
+    check(kit_says_no(lambda: own(folder), "ikke lavet af"), "a mark with more in it is no mark")
+    if os.name != "nt":
+        folder = made("markpipe")
+        (folder / kit.MARK).unlink()
+        os.mkfifo(folder / kit.MARK)
+        check(kit_says_no(lambda: own(folder), "ikke lavet af"), "a mark that is a pipe is refused, and not waited for")
 
     if shutil.which("java") and shutil.which("javac") and shutil.which("jar"):
         os.environ.update({name: f"-Duser.home={daily}" for name in ("_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")})
@@ -244,22 +272,22 @@ with tempfile.TemporaryDirectory() as temp:
         except kit.KitError as why:
             version_ok = "for gammel" in str(why) and not MUST_RUN
         check(version_ok, "the Java here is looked at by its own word")
-        own = temp / "pc data"
-        code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(own))
+        pc_data = temp / "pc data"
+        code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(pc_data))
         if code != 7 and not MUST_RUN and "for gammel" in text:
             print("  (the Java here is older than 21: the start is not tried)")
         else:
-            given = (own / ".modelrig" / "modelrig.db").read_text() if (own / ".modelrig").is_dir() else "nothing"
+            given = (pc_data / ".modelrig" / "modelrig.db").read_text() if (pc_data / ".modelrig").is_dir() else "nothing"
             check(code == 7 and given != "nothing", f"the app runs with its data in the folder it was given {code} {text}")
             check(not re.search("JAVA|MODELRIG|KALIV|OLLAMA", given), f"it is given no option, address or key: {given[:60]}")
-            check(run("pc", str(temp / "javakit"), "--sha", A, "--data", str(own))[0] == 7, "it can be started again on the same data")
+            check(run("pc", str(temp / "javakit"), "--sha", A, "--data", str(pc_data))[0] == 7, "it can be started again on the same data")
         check((daily / ".modelrig" / "modelrig.db").read_bytes() == b"mine", "the daily data is as it was")
         code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(daily))
         check(code == 1 and "ikke lavet af prøven" in text and (daily / ".modelrig" / "modelrig.db").read_bytes() == b"mine", "a folder that is there already is refused")
-        if (own / ".modelrig").is_dir():  # the same, with the trial's own folder leading to the daily one
-            shutil.rmtree(own / ".modelrig")
-            lead(own / ".modelrig", daily / ".modelrig")
-            code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(own))
+        if (pc_data / ".modelrig").is_dir():  # the same, with the trial's own folder leading to the daily one
+            shutil.rmtree(pc_data / ".modelrig")
+            lead(pc_data / ".modelrig", daily / ".modelrig")
+            code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(pc_data))
             check(code == 1 and "peger ud" in text and (daily / ".modelrig" / "modelrig.db").read_bytes() == b"mine",
                   "the trial's own folder with a link to the daily data: the app is not started, and the data is as it was")
         check(run("pc", str(temp / "javakit"), "--sha", B, "--data", str(temp / "other"))[0] == 1 and not (temp / "other").exists(), "another SHA's kit is not started")
@@ -267,6 +295,38 @@ with tempfile.TemporaryDirectory() as temp:
         code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(temp / "fresh"))
         check(code == 1 and ("hjemmemappe" in text or "for gammel" in text) and not (temp / "fresh").exists(), "should an option get through, the JVM's own word stops it before the app")
         kit.java_env = real_env
+
+        # What comes while Java is asked, which takes its time, is seen too.
+        real_java = kit.java_at
+
+        def meanwhile(happens):
+            def java_at(home):
+                command = real_java(home)
+                happens(home)
+                return command
+            return java_at
+
+        def foreign(home):
+            (home / ".modelrig").mkdir(parents=True)
+            (home / ".modelrig" / "modelrig.db").write_bytes(b"foreign")
+
+        def turned(home):
+            shutil.rmtree(home / ".modelrig", ignore_errors=True)
+            lead(home / ".modelrig", daily / ".modelrig")
+
+        def swapped(home):
+            home.rename(temp / "aside")
+            lead(home, daily)
+
+        if (pc_data / ".modelrig").exists():
+            for name, happens, known, part in (("came", foreign, False, "ikke lavet af"), ("turned", turned, True, "peger ud"), ("swapped", swapped, True, "genvej")):
+                home = temp / f"while {name}"
+                check(not known or run("pc", str(temp / "javakit"), "--sha", A, "--data", str(home))[0] == 7, f"{name}: the folder was good before")
+                kit.java_at = meanwhile(happens)
+                code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(home))
+                kit.java_at = real_java
+                check(code == 1 and part in text and (daily / ".modelrig" / "modelrig.db").read_bytes() == b"mine"
+                      and (known or (home / ".modelrig" / "modelrig.db").read_bytes() == b"foreign"), f"a folder that {name} while Java was asked: the app is not started, and nothing in it is touched")
         os.environ.clear()
         os.environ.update(before)
     else:

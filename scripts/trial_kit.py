@@ -10,8 +10,9 @@
 commit, whole and unchanged. ``ready`` looks at this machine and says what is missing for
 the trial in docs/RIGDAG_UNIFIED.md. What the trial itself demands is asked of the trial's own
 script, scripts/personal_memory_trial.py, and not of a copy here; last, ``ready`` runs the trial
-itself to its prompt and stops it, in the trial's own folder, which the trial deletes. Nothing else
-is written. Neither is evidence, and a kit is not signed: the sums show a damaged or mixed folder, not who made it.
+itself to its prompt and stops it, in the trial's own folder, which the trial deletes, or names when it
+cannot. With --speech the worker also fetches the recogniser to the rig's common folder for it, where it
+stays. Neither is evidence, and a kit is not signed: the sums show a damaged or mixed folder, not who made it.
 
 ``phone`` and ``pc`` put the kit's apps to use without touching the daily ones' data: the phone must not
 have Kaliv in any profile, and the Windows app gets a home folder of its own, which is asked of the JVM first.
@@ -94,10 +95,16 @@ def write(out: Path, sha: str, version: str, run: str, built: dict[str, Path]) -
     return kit
 
 
+def only_once(pairs: list[tuple[str, object]]) -> dict:
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("et navn står to gange")
+    return dict(pairs)
+
+
 def check(folder: Path, sha: str) -> dict:
     """The kit in the folder, if it is whole and from that commit. Nothing else may lie there."""
     try:
-        kit = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+        kit = json.loads((folder / MANIFEST).read_text(encoding="utf-8"), object_pairs_hook=only_once)
     except FileNotFoundError:
         raise KitError(f"{MANIFEST} er ikke i {folder}") from None
     except (OSError, ValueError) as exc:
@@ -108,12 +115,15 @@ def check(folder: Path, sha: str) -> dict:
         raise KitError(f"kittet er bygget fra {kit['commit']}, ikke fra {sha}")
     if type(kit["version"]) is not str or not VERSION.fullmatch(kit["version"]):
         raise KitError("versionen i kittet har en forkert form")
+    if type(kit["run"]) is not str or not re.fullmatch(r"[0-9]+", kit["run"]):
+        raise KitError("kørslen i kittet har en forkert form")
     want = names(sha, kit["version"])
     if type(kit["files"]) is not dict or set(kit["files"]) != set(want):
         raise KitError("kittet har ikke netop telefonens og Windows' app")
     for app, name in want.items():
         entry, path = kit["files"][app], folder / name
-        if type(entry) is not dict or set(entry) != {"name", "bytes", "sha256"} or entry["name"] != name:
+        if type(entry) is not dict or set(entry) != {"name", "bytes", "sha256"} or entry["name"] != name \
+                or type(entry["bytes"]) is not int or entry["bytes"] < 1:
             raise KitError(f"{app} er ikke beskrevet rigtigt i {MANIFEST}")
         if path.is_symlink() or not path.is_file():
             raise KitError(f"{name} mangler")
@@ -195,42 +205,59 @@ def is_ours(folder: Path) -> str:
     return f"Data fra en prøve af Kaliv. Mappen kan slettes.\n{folder}\n{there.st_dev}:{there.st_ino}\n"
 
 
+def lies_here(path: Path, disk: int) -> os.stat_result:
+    """The file or folder itself, when it is on this disk and not a way to somewhere else."""
+    there = os.lstat(path)
+    reparse = getattr(there, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    whole = stat.S_ISDIR(there.st_mode) or stat.S_ISREG(there.st_mode) and there.st_nlink == 1
+    if reparse or not whole or there.st_dev != disk:
+        raise KitError(f"{path} peger ud af prøvens mappe. Den bliver ikke brugt")
+    return there
+
+
 def nothing_leads_out(folder: Path, disk: int) -> None:
-    """Every file and folder below lies here and nowhere else: no link, junction or mount, and no second name."""
+    """Nothing below is a link, a junction, a file with a second name, or on another disk."""
     for path in folder.iterdir():
-        there = os.lstat(path)
-        reparse = getattr(there, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-        whole = stat.S_ISDIR(there.st_mode) or stat.S_ISREG(there.st_mode) and there.st_nlink == 1
-        if reparse or not whole or there.st_dev != disk:
-            raise KitError(f"{path} peger ud af prøvens mappe. Den bliver ikke brugt")
-        if stat.S_ISDIR(there.st_mode):
+        if stat.S_ISDIR(lies_here(path, disk).st_mode):
             nothing_leads_out(path, disk)
 
 
-def own_folder(data: Path) -> Path:
-    """Where the app's data really will lie: a folder that is not there yet, or the one that this tool made."""
-    if os.path.normcase(data.parent.resolve() / data.name) != os.path.normcase(data.resolve()):
+def real_place(data: Path) -> Path:
+    place = data.resolve()
+    if os.path.normcase(data.parent.resolve() / data.name) != os.path.normcase(place):
         raise KitError(f"{data} er en genvej til en anden mappe")
-    data = data.resolve()
-    if data.exists():
-        try:
-            ours = (data / MARK).read_text(encoding="utf-8") == is_ours(data)
-        except (OSError, ValueError):
-            ours = False
-        if not ours:
-            raise KitError(f"{data} er der i forvejen og er ikke lavet af prøven")
-        nothing_leads_out(data, os.lstat(data).st_dev)
-    return data
+    return place
+
+
+def own_folder(data: Path) -> None:
+    """Make the folder, or know it again as the one this tool made. There is no third way out of here."""
+    if real_place(data) != data:
+        raise KitError(f"{data} er ikke længere, hvor den var")
+    try:
+        data.parent.mkdir(parents=True, exist_ok=True)
+        data.mkdir()  # not if it is there, whenever it came
+    except FileExistsError:
+        pass
+    else:
+        with (data / MARK).open("x", encoding="utf-8", newline="\n") as mark:
+            mark.write(is_ours(data))
+    disk = os.lstat(data).st_dev
+    try:
+        ours = lies_here(data / MARK, disk).st_size < 4096 and (data / MARK).read_bytes() == is_ours(data).encode()
+    except (OSError, KitError):
+        ours = False
+    if not ours:
+        raise KitError(f"{data} er der i forvejen og er ikke lavet af prøven")
+    nothing_leads_out(data, disk)
 
 
 def start_pc(folder: Path, sha: str, data: Path) -> int:
-    """The kit's Windows app on data of its own, until it is closed."""
-    jar = (folder / check(folder, sha)["files"]["windows"]["name"]).resolve()
-    data = own_folder(data)
+    """The kit's Windows app on data of its own, until it is closed. Java is asked first, since that takes its
+    time; the kit and the folder are looked at after it, and the app is the next thing that happens."""
+    data = real_place(data)
     command = java_at(data)
-    if not data.exists():
-        data.mkdir(parents=True)
-        (data / MARK).write_text(is_ours(data), encoding="utf-8", newline="\n")
+    jar = (folder / check(folder, sha)["files"]["windows"]["name"]).resolve()
+    own_folder(data)
     print(f"Starter prøvens app med data i {data}. Første gang skal den være tom og ikke parret.", flush=True)
     return subprocess.run([*command, "-jar", str(jar)], env=java_env(), cwd=data, stdin=subprocess.DEVNULL).returncode
 
