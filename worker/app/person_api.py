@@ -63,7 +63,7 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
     def reg() -> PersonRegistry:
         # Read for each call: route construction stays side-effect free, and
         # what is answered is what is in the file, also after a restore.
-        return PersonRegistry(registry_path() if registry is None else registry.path)
+        return PersonRegistry(registry_path()) if registry is None else registry.read_again()
 
     async def body_of(request: Request) -> dict[str, Any]:
         try:

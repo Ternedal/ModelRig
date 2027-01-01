@@ -358,17 +358,19 @@ class PersonRegistry:
     # ---- persistence -------------------------------------------------------
 
     def _load(self) -> None:
-        self._persons, self._selected = {}, None
         try:
-            content = self._path.read_text(encoding="utf-8")
+            doc = json.loads(self._path.read_text(encoding="utf-8"))
         except FileNotFoundError:  # and nothing else: one that cannot be read is not an empty one
-            return
-        self._take(json.loads(content))
+            doc = None
+        self._persons, self._selected = {}, None
+        if doc is not None:
+            self._take(doc)
 
-    @property
-    def path(self) -> Path:
-        """The file itself, also if it was asked for by a link."""
-        return self._path
+    def read_again(self) -> "PersonRegistry":
+        """What is in the file now: a restore, or another process, can have put something else there."""
+        with self._lock:
+            self._load()
+        return self
 
     @classmethod
     def open_whole(cls, path: str | os.PathLike[str]) -> "PersonRegistry":

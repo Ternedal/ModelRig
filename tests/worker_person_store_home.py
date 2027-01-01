@@ -351,6 +351,12 @@ class Home(unittest.TestCase):
             with mock.patch.object(backup, "_plan", side_effect=meanwhile):
                 backup.restore(archive, force=True)
             self.assertEqual((codes, [api.get("/persons").json()["selected_person_id"] for api in apis]), ([503] * 3, [a] * 3))
+            whole = real.read_bytes()
+            real.write_bytes(b"{")
+            for registry in held:  # one that cannot be read is not nobody, for who had it open either
+                self.assertRaises(ValueError, registry.read_again)
+                self.assertEqual(registry.selected_person_id, a)
+            real.write_bytes(whole)
             self.assertEqual((self.chosen(real), self.chosen(alias), PersonRegistry.open_whole(alias).selected_person_id), (a, a, a))
             self.assertEqual((alias.is_symlink(), sorted(os.listdir(real.parent))), (True, ["registry.json", "registry.json.writer.lock"]))
 
