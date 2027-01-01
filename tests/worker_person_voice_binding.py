@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "worker"))
 
-from app import person_runtime, voice_tts  # noqa: E402
+from app import voice_tts  # noqa: E402
 from app.person_api import PERSONS_STORE_ENV  # noqa: E402
 from app.person_registry import PersonRegistry  # noqa: E402
 
