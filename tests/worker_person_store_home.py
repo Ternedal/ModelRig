@@ -879,6 +879,24 @@ class Home(unittest.TestCase):
         self.assertEqual(migrate_data.run(True, False), 1)
         self.assertEqual((self.everywhere(), self.home.exists()), (before, False))
 
+    def test_the_mark_is_not_taken_away_when_something_is_there_already(self):
+        """Not even for a moment: it could end right then."""
+        self.choose(self.old, "A")
+        rename, remove, older = os.rename, os.remove, PersonRegistry(self.old)
+
+        def renamed(source, to):
+            rename(source, to)
+            if person_registry.MOVED in str(to):
+                older._save()
+
+        def removed(path):
+            remove(path)
+            if str(path).endswith(person_registry.NOT_DONE):
+                raise KeyboardInterrupt
+        with mock.patch("app.person_registry.os.rename", renamed), mock.patch("app.person_registry.os.remove", removed), self.assertRaises(person_registry.NotMoved):
+            self.start()
+        self.assertTrue(Path(f"{self.home}{person_registry.NOT_DONE}").exists())
+
     def test_an_old_folder_that_is_gone_does_not_end_the_move(self):
         self.choose(self.old, "A")
         with mock.patch.object(person_registry, "publish", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
