@@ -40,6 +40,7 @@ MANIFEST = "KIT.json"
 KEYS = {"schema", "commit", "version", "run", "files", "evidence"}
 EMBED = "nomic-embed-text:latest"  # the worker asks for it without the tag, and Ollama reads that as latest
 # The trial's own backend, and the appliance, which has to be stopped.
+APP = "dk.ternedal.modelrig"
 START = "Prøven kan starte"
 VOICE = "Pakkerne til tale"
 PORTS = {8180: "prøvens backend", 8080: "appliancens backend", 8099: "appliancens worker"}
@@ -247,14 +248,20 @@ def look_start(sha: str, model: str, speech: bool = False) -> tuple[bool, str]:
 
 
 def look_phone() -> tuple[bool, str]:
+    """One phone, and without Kaliv: the trial changes the app's pairing and settings, and an older APK put
+    back does not bring them back. So the trial never goes on top of an app that somebody uses."""
     text = said("adb", "devices")
     if text is None:
-        return False, "adb findes ikke: installér platform-tools, eller læg APK'en på telefonen på en anden måde"
+        return False, "adb findes ikke: installér platform-tools"
     found = re.findall(r"^(\S+)\t(\S+)$", text, re.M)
-    ready = [serial for serial, state in found if state == "device"]
-    if len(ready) == 1:
-        return True, "én telefon er klar"
-    return False, "adb ser " + (", ".join(f"{serial} ({state})" for serial, state in found) or "ingen telefon") + "; der skal være én"
+    if [state for _, state in found] != ["device"]:
+        return False, "adb ser " + (", ".join(f"{serial} ({state})" for serial, state in found) or "ingen telefon") + "; der skal være netop én"
+    there = {line.strip() for line in (said("adb", "-s", found[0][0], "shell", "pm", "list", "packages") or "").splitlines()}
+    if "package:android" not in there:  # every phone has it: without it this is no list
+        return False, "telefonen svarer ikke, hvilke apps den har"
+    if f"package:{APP}" in there:
+        return False, "telefonen har Kaliv i forvejen. Brug en enhed uden, og installér ikke oven i den"
+    return True, "én telefon er klar, og den har ikke Kaliv"
 
 
 def ready(sha: str, model: str, kit: Path | None, documents: bool = False, speech: bool = False, say=print) -> int:

@@ -73,20 +73,45 @@ prøven starter ikke med andet. Pakkerne til tale fylder meget; springes talen o
 
 ## 2. På dagen
 
-Kør `ready` igen. Fortsæt kun, når der står "Klar til prøven."
+**Dine egne samtaler holdes helt udenfor.** Prøven ændrer parring og indstillinger i apperne, og at lægge den gamle
+udgave tilbage gendanner dem ikke. Derfor:
+
+- **Telefon og tablet:** en enhed uden din daglige Kaliv. Installér ikke oven i den, og afinstallér den ikke. Har du
+  ingen anden enhed, er telefonens trin IKKE PRØVET.
+- **Pc:** luk den daglige Kaliv. Prøvens app startes med sin egen mappe til data.
+
+Sæt testtelefonen til, og kør `ready` igen. Fortsæt kun, når der står "Klar til prøven." Telefonen:
 
 ```powershell
 & {
   $ErrorActionPreference = "Stop"
   $Apk = @(Get-ChildItem "$Dag\kit" -Filter *.apk)
   if ($Apk.Count -ne 1) { throw "der er ikke netop en APK i kittet" }
-  adb install -r $Apk[0].FullName
+  $Apps = @(adb shell pm list packages)
+  if ($LASTEXITCODE -ne 0) { throw "telefonen svarer ikke" }
+  $Apps = @($Apps | ForEach-Object { $_.Trim() })
+  if ($Apps -notcontains "package:android") { throw "telefonen svarer ikke, hvilke apps den har" }
+  if ($Apps -contains "package:dk.ternedal.modelrig") { throw "telefonen har Kaliv i forvejen: brug en anden enhed" }
+  adb install $Apk[0].FullName
   if ($LASTEXITCODE -ne 0) { throw "telefonen tog ikke imod appen" }
 }
 ```
 
-Windows-appen startes med `java -jar` og jar-filen i kittet. Luk først den Kaliv, der allerede kører. Siger adb, at
-signaturen ikke passer, så **stop**: afinstallér ikke, for så ryger telefonens data.
+Pc'en. Samme blok bruges, hver gang prøvens app skal startes:
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $Jar = @(Get-ChildItem "$Dag\kit" -Filter *.jar)
+  if ($Jar.Count -ne 1) { throw "der er ikke netop en jar-fil i kittet" }
+  $Pc = "$Dag\pc"
+  New-Item -ItemType Directory -Force $Pc | Out-Null
+  Get-ChildItem Env: | Where-Object Name -match '^(MODELRIG|KALIV|ALVA)_' | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+  java "-Duser.home=$Pc" -jar $Jar[0].FullName
+}
+```
+
+Første gang skal appen være **tom og ikke parret**. Ser du en af dine egne samtaler, så luk den og stop.
 
 | # | Prøve | Kriterium | Hvor |
 |---|---|---|---|
@@ -95,7 +120,7 @@ signaturen ikke passer, så **stop**: afinstallér ikke, for så ryger telefonen
 | 3 | Når noget går i stykker | 1, 2 | Samme side, afsnit 2 |
 | 4 | Samme Kaliv på skrift og i tale | 3 | `RIGDAG_SAMME_KALIV.md`, afsnit 1 og 2 |
 | 5 | Apperne i hånden på telefon, tablet og pc | 4 | Samme side, afsnit 3 |
-| 6 | Skriv `stop`, start appliancen, og par telefonen med den igen | | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 3 |
+| 6 | Skriv `stop`, og start appliancen. Testtelefonen skal ikke parres med den | | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 3 |
 | 7 | Det, der er ændret siden sidste release | | [Riglisten, A0](https://github.com/Ternedal/ModelRig/issues/2390#issuecomment-7836505622) |
 
 **Stop dagen**, hvis en enhed uden adgang ser en samtale eller et minde, hvis noget slettet kommer igen, eller hvis
@@ -109,5 +134,5 @@ prøven skriver `STOPPET`. Skriv SHA og trin på #2275. Ret intet på riggen: en
 
 ## 4. Tilbage igen
 
-Prøven skriver kun i sin egen mappe og ændrer ikke riggens data. Telefonens app lægges tilbage ved at installere
-releasens APK på samme måde. Worktree'et fjernes med `git -C $Repo worktree remove "$Dag\kode"`, når resultatet er skrevet ned.
+Prøven skriver kun i sin egen mappe og ændrer ikke riggens data. Den daglige telefon og pc-app er ikke rørt. Når
+resultatet er skrevet ned, fjernes worktree'et med `git -C $Repo worktree remove "$Dag\kode"`, og resten af `$Dag` kan slettes.

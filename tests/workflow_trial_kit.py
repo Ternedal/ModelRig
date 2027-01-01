@@ -173,12 +173,22 @@ with tempfile.TemporaryDirectory() as temp:
     check(not version(java, None), "no Java is not ready")
     check(not version(java, 'java version "1.8.0_401"'), "Java 8, which calls itself 1.8, is not")
 
-    phones = ("adb", "devices")
+    phones, apps = ("adb", "devices"), ("adb", "-s", "R5", "shell", "pm", "list", "packages")
+    answers[apps] = "package:android\r\npackage:dk.ternedal.modelrig.a425f\r\n"
     for text, want in (("List of devices attached\nR5\tdevice\n\n", True), ("List of devices attached\n\n", False), (None, False),
                        ("List of devices attached\nR5\tunauthorized\n", False),
-                       ("List of devices attached\nR5\tdevice\nR6\tdevice\n", False)):
+                       ("List of devices attached\nR5\tdevice\nR6\tdevice\n", False),
+                       ("List of devices attached\nR5\tdevice\nR6\toffline\n", False)):
         answers[phones] = text
         check(kit.look_phone()[0] is want, f"adb {text!r} is {'ready' if want else 'not ready'}")
+    answers[phones] = "x\nR5\tdevice\n"
+    for text, part in (("package:android\r\npackage:dk.ternedal.modelrig\r\n", "i forvejen"), (None, "svarer ikke"), ("", "svarer ikke")):
+        answers[apps] = text
+        good_phone, why = kit.look_phone()
+        check(not good_phone and part in why, f"a phone whose apps are {text!r} is not ready: {why}")
+    answers[apps] = "package:android\n"
+    gradle = code_of(ROOT / "android/app/build.gradle.kts")
+    check(f'applicationId = "{kit.APP}"' in gradle, "the app looked for is the one that is built")
 
     def listening(family, address):
         busy = socket.socket(family, socket.SOCK_STREAM)
@@ -455,6 +465,8 @@ page = code_of(ROOT / "docs/RIGDAG_UNIFIED.md")
 used = re.findall(r"trial_kit\.py (.+)", page)
 words = [{"$Sha": A, "$Model": "no-such-model", "$Dag\\kit": "x"}.get(w.strip('"'), w) for w in "".join(used).split()]
 check(len(used) == 1 and "$" not in "".join(words) and run(*words)[0] == 1, "the page's ready command is one the tool takes")
+check("adb install $Apk" in page and "adb install -" not in page, "the page never puts the trial's app on top of another")
+check('"-Duser.home=$Pc" -jar' in page and len(re.findall(r"^\s*(?:&\s+)?java ", page, re.M)) == 1, "the page starts the Windows app with data of its own, and in no other way")
 check("-f sha=$Sha" in page and '"kaliv-trial-kit-$Sha"' in page, "the page asks for and fetches that SHA's kit")
 for path in set(re.findall(r"`(docs/[\w.]+\.md)`", page)):
     check((ROOT / path).is_file(), f"{path} is there")
