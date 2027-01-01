@@ -108,11 +108,22 @@ sit navn, og en ældre version, der startes dér, går videre med den; kør igen
 uden `--keep` for at gøre en ende på det.
 
 **Stop den ældre version, før du flytter.** Den kender ikke låsen og kan gemme
-imens. Gør den det, siges flytningen ikke at være færdig, og intet slettes:
-den gamle fil får et andet navn, og først når det er set, at den er magen til
-den i datamappen, er det `…moved-to-the-data-root`. Ligger der en fil med navnet
-`…being-moved`, blev flytningen ikke færdig. Så starter workeren ikke, før
-`app.migrate_data --apply` har gjort den færdig, eller du har valgt mellem de to.
+imens. Intet slettes: den gamle fil får et andet navn. Før der sker noget, lægges
+et mærke i datamappen, `persons-registry.json.move-not-done`, og det fjernes først,
+når det er set, at der ikke ligger noget i den gamle mappe, som ikke er i
+datamappen. Så længe mærket er der:
+
+- starter workeren ikke, uanset hvor den startes fra. Den prøver selv at gøre
+  flytningen færdig, og det lykkes, hvis den kun blev afbrudt;
+- slutter `app.migrate_data` med en fejl;
+- siger en backup, at den ikke har alle personer, og slutter med en fejl.
+
+Har den ældre version gemt imens, er der to, der er forskellige (`CONFLICT`).
+Bestem, hvilken der er rigtig, flyt den anden væk, også hvis det er den i
+datamappen, og kør `app.migrate_data --apply` igen. Er den gamle mappe væk, siger
+den, hvilket mærke du selv kan slette, hvis der ikke er mere at hente. Det, en
+ældre version gemmer *efter* en færdig flytning, bliver en fil for sig og står i
+loggen ved hver start.
 
 En fil i en mappe, ingen kender, bliver ikke fundet.
 
@@ -128,8 +139,8 @@ hvad de andre navne i mappen er. Kaliv sletter dem ikke selv; et, der hedder
 `.persons-registry.json-` og nogle tilfældige tegn, kan være efterladt af en
 flytning, der blev afbrudt. Et register, der er der, men ikke kan læses, eller
 som mangler noget, der skal stå i det, giver `503` og ikke "ingen personer", og
-der skrives ikke i det. Er det kun en af personernes udgaver, der er noget galt
-med, kan listen stadig hentes. Chatten går videre uden personen, som før.
+der skrives ikke i det. Peger en udgave på noget, der ikke er der, kan
+listen stadig hentes; mangler der felter i en udgave, kan den som regel ikke. Chatten går videre uden personen, som før.
 
 Registret er med i riggens backup. En backup lavet af denne version eller en
 senere kan ikke gendannes af en ældre, der ikke kender filen: den afviser. En

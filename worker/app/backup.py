@@ -546,6 +546,7 @@ def _create(out_dir: str, work: str) -> str:
                     if it.key == PERSONS_KEY and unmoved():
                         left_out.append(it.key)
                     continue
+                moving = it.key == PERSONS_KEY and person_registry.not_done()  # asked before it is read and after
                 source, damaged = it.path, ""
                 if it.key == PERSONS_KEY:  # one copy: what is looked at, and what is said of it, is what is put in
                     source, damaged = _copy_of_the_persons(it.path, work)
@@ -564,6 +565,8 @@ def _create(out_dir: str, work: str) -> str:
                     manifest["files"][it.key]["damaged"] = damaged
                 if it.key == MEMORY_KEY:
                     manifest["files"][it.key]["owner"] = _owner(Path(source).read_bytes())
+                if it.key == PERSONS_KEY and (moving or person_registry.not_done()):
+                    left_out.append(it.key)  # what is there is in the backup, and may not be all there is
                 tar.add(source, arcname=f"data/{it.key}")
                 if source != it.path:
                     os.remove(source)
@@ -957,8 +960,10 @@ def _why_left_out(what: str) -> str:
     if "/" in what:
         return "it is a link to another folder, which is not gone into, or another name of a file that belongs to the conversations"
     if what == PERSONS_KEY:
-        return ("there is a registry of persons where an older version was started from, or a place there that cannot be looked at, and none in the data root"
-                + "".join(f" ({path})" for path in unmoved()) + ". Start this version once from there, or run app.migrate_data --apply, and make a new backup")
+        now = [place for place in (*unmoved(), person_registry.not_done()) if place]
+        return ("when it was made, there were or could be more persons than in the data root: a move of them was begun and not done to the end, or there was a registry, "
+                "or a place that could not be looked at, where an older version was started from, and none in the data root" + (f" (now: {', '.join(now)})" if now else "")
+                + ". Stop any older version, start this one once or run app.migrate_data --apply, and make a new backup")
     return "the database is missing or empty, and there is a log of it with something in it. That can be all there is left: copy both before you do anything else"
 
 
@@ -1194,7 +1199,7 @@ def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
         for way, the_file in _way_to(item.path).items():
             if item.kind == "file":
                 # A folder on the way is only itself: nothing of ours is written beside it. ".tmp" is what each of those that are no database is written as, before it takes its name.
-                for beside in (*_names_beside(item), *_LOCKS.values(), *(() if item.database else (".tmp",))) if the_file else ("",):
+                for beside in (*_names_beside(item), *_LOCKS.values(), *(() if item.database else (".tmp", person_registry.NOT_DONE) if item.key == PERSONS_KEY else (".tmp",))) if the_file else ("",):
                     reserve(way + beside, item.key)
             elif way != targets[item.key].path:
                 reserve(way, item.key)

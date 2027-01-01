@@ -32,7 +32,7 @@ import re
 import secrets
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +44,7 @@ PERSONS_STORE_ENV = "KALIV_PERSONS_STORE"
 DEFAULT_STORE = "persons-registry.json"
 MOVED = ".moved-to-the-data-root"
 MOVING = ".being-moved"
+NOT_DONE = ".move-not-done"
 LOCK_WAIT = 2.0  # seconds; who has it writes one small file, or is a restore
 
 PERSON_ID_RE = re.compile(r"^person-[0-9a-f]{32}$")
@@ -98,50 +99,133 @@ def publish(source: str | os.PathLike[str], content: bytes | None = None) -> boo
     raise TwoRegistries(f"{home} and {source} are two different registries of persons. Nothing is changed")
 
 
-def move(source: str | os.PathLike[str]) -> bool:
-    """[publish], and then the old one gets another name, so that no older version goes on with it unseen. True if it came.
+def _mark() -> Path:
+    """Beside the registry, from before the first thing of a move is done until all of it is seen to be right."""
+    return Path(_paths.itself(registry_path()) + NOT_DONE)
 
-    An older version knows of no lock, and can save while this goes on. So nothing is deleted, and what lies under the old
-    name is only called moved when it has been seen, under a name nobody writes to, to be what is in the data root. A move
-    that is cut off, or that somebody saved into, leaves that name behind ([MOVING]): it is found again, and the worker does
-    not start past it."""
+
+def _write_mark(old: Path) -> None:
+    mark = _mark()
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    handle, new = tempfile.mkstemp(prefix=f".{DEFAULT_STORE}-", dir=mark.parent)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump({"from": str(old)}, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(new, mark)
+    except BaseException:
+        if os.path.exists(new):
+            os.remove(new)
+        raise
+
+
+def _marked() -> Path | None:
+    """Where the move that is not done is from, or None if there is no mark. An error if there is one that cannot be read."""
+    try:
+        old = json.loads(_mark().read_text(encoding="utf-8"))["from"]
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError) as why:
+        raise OSError(errno.EIO, "it does not say where the persons are moved from", str(_mark())) from why
+    if not isinstance(old, str) or not os.path.isabs(old) or os.path.basename(old) != DEFAULT_STORE:
+        raise OSError(errno.EIO, "it does not say where the persons are moved from", str(_mark()))
+    return Path(old)
+
+
+def not_done() -> str:
+    """Why the persons in the data root may not be all there are, because a move of them is not done, or nothing. The one
+    answer for the start, the tool and the backup."""
+    try:
+        old = _marked()
+    except OSError as why:
+        try:
+            _paths.itself(registry_path())
+        except OSError:
+            return ""  # nobody can say where they are at all, and [unmoved] says that
+        return f"{_mark()} cannot be read ({why.strerror or type(why).__name__})"
+    left = [path for path in old_ones() if path.endswith(MOVING)]
+    return ", ".join([*([f"from {old}"] if old else []), *left])
+
+
+def move(source: str | os.PathLike[str]) -> bool:
+    """Puts the registry from an old folder in the data root ([publish]), and gives the old one another name, so that no
+    older version goes on with it unseen. True if it came. Done again, it goes on from wherever it ended.
+
+    An older version knows of no lock, and can save at any moment of this. So nothing is deleted; each file that is there
+    under a name of the registry's has to be what is in the data root before it is called moved; and before anything is
+    done a mark is put in the data root, which is taken away only when nothing is left in the old folder. Until then the
+    worker does not start, the tool does not say that it is done, and no backup is called whole ([not_done])."""
     from .memory.one_writer import StoreInUse, hold
 
-    source = Path(source)
-    old = source.with_name(DEFAULT_STORE)
+    old = Path(source).with_name(DEFAULT_STORE)
     moving = old.with_name(DEFAULT_STORE + MOVING)
+    begun = _marked()
+    if begun not in (None, old):
+        raise NotMoved(f"the move from {begun} is not done to the end. That one first")
+    held: Any = nullcontext()
     try:
-        held = hold(old, wait=LOCK_WAIT)
+        if _look(str(old)) or _look(str(moving)) or old.parent.is_dir():
+            held = hold(old, wait=LOCK_WAIT)
     except (StoreInUse, OSError) as why:
-        raise NotMoved(f"{old} is in use, or its folder cannot be written in ({type(why).__name__}), so it cannot be moved from there. Nothing is changed") from why
+        raise NotMoved(f"{old} is in use, or its folder cannot be looked at or written in ({type(why).__name__}), so it cannot be moved from there") from why
     with held:
-        content = source.read_bytes()
-        came = publish(source, content)
+        there = {path: path.read_bytes() for path in (moving, old) if os.path.lexists(path)}
+        home = _there(registry_path())
+        contents = {*there.values(), *([Path(_paths.itself(registry_path())).read_bytes()] if home else [])}
+        if len(contents) > 1:
+            raise TwoRegistries(f"{' and '.join(map(str, there))} and what is in the data root are not the same" if home else f"{moving} and {old} are not the same")
+        if not there and not (home and any(path.read_bytes() in contents for path in old.parent.glob(old.name + MOVED + "*"))):
+            # Not even the one that was moved: the folder may not be the one it was, such as one whose disk is away.
+            raise NotMoved(f"there is nothing of the persons at {old}, also not what a move leaves there. If there is nothing more to get from it, and the ones "
+                           f"in the data root are right, delete {_mark()}")
+        if begun is None:
+            _write_mark(old)
         try:
-            if source != moving:
-                if os.path.lexists(moving):
-                    raise NotMoved(f"{moving} is from a move that was not done to the end. That one first")
-                os.rename(source, moving)
-            if moving.read_bytes() != content:
-                raise NotMoved(f"{old} was changed while it was moved. The newest is in {moving}, and what was there before is in the data root. Stop the "
-                               "older version, and decide which is right")
-            aside, n = old.with_name(old.name + MOVED), 1
-            while os.path.lexists(aside):
-                n += 1
-                aside = old.with_name(f"{old.name}{MOVED}-{n}")
-            os.rename(moving, aside)
+            came = [publish(path, content) for path, content in there.items()]
+        except Exception as why:
+            if begun is None and (isinstance(why, TwoRegistries) or not os.path.lexists(_paths.itself(registry_path()))):
+                os.remove(_mark())  # nothing was put there by this, so nothing is begun
+            raise
+        try:
+            for path, content in there.items():
+                if path == old:
+                    os.rename(old, moving)
+                if moving.read_bytes() != content:
+                    raise NotMoved(f"{old} was changed while it was moved. The newest is in {moving}, and what was there before is in the data root. Stop the "
+                                   "older version, and decide which is right")
+                aside, n = old.with_name(old.name + MOVED), 1
+                while os.path.lexists(aside):
+                    n += 1
+                    aside = old.with_name(f"{old.name}{MOVED}-{n}")
+                os.rename(moving, aside)
         except OSError as why:
-            raise NotMoved(f"the persons are in the data root, but {source} could not be given another name ({type(why).__name__}), and an older version would go on "
-                           f"with it. Rename it, or set {PERSONS_STORE_ENV} to {registry_path()}") from why
-        if source != moving and os.path.lexists(old):
-            raise NotMoved(f"{old} was made again while it was moved: an older version is running. Stop it. What it has saved is there, and not in the data root")
-    return came
+            raise NotMoved(f"the persons are in the data root, but {old} could not be given another name ({type(why).__name__}), and an older version would go on "
+                           f"with it. Rename it, and run this again") from why
+        again = f"{old} was made again while it was moved: an older version is running. Stop it. What it has saved is there, and not in the data root"
+        if os.path.lexists(old) or os.path.lexists(moving):
+            raise NotMoved(again)
+        os.remove(_mark())
+        if os.path.lexists(old):  # in the last moment
+            _write_mark(old)
+            raise NotMoved(again)
+    return any(came)
 
 
 def take_home() -> bool:
     """Before, the file lay in whatever folder the worker was started from. One that is there is what this same start has
-    used until now: it is moved to the data root. True if it was done. An error if it was not done to the end; then nothing
-    is lost, and the next start goes on from there."""
+    used until now: it is moved to the data root. So is one that a move was begun for, from wherever it was. True if it was
+    done. An error if it was not done to the end; then nothing is lost, and the next start goes on from there."""
+    try:
+        begun = _marked()
+    except OSError:
+        return False  # [not_done] says so, or [unmoved]
+    if begun:
+        try:
+            return move(begun)
+        except (TwoRegistries, OSError) as why:
+            raise NotMoved(f"the move of the persons from {begun} is not done to the end: {why}. Stop any older version, and run python -m app.migrate_data --apply. "
+                           "If it says CONFLICT, decide which is right, move the other away, and run it again") from why
     old = os.path.abspath(DEFAULT_STORE)
     if os.getenv(PERSONS_STORE_ENV) or os.path.realpath(old) == os.path.realpath(registry_path()):
         return False
@@ -151,12 +235,7 @@ def take_home() -> bool:
             return False  # two that differ: [unmoved] says so
     except OSError:
         return False  # the same: it may not be settled by putting another one there
-    return any([move(path) for path in mine])
-
-
-def unfinished() -> list[str]:
-    """What is left of moves that were not done to the end."""
-    return [path for path in old_ones() if path.endswith(MOVING)]
+    return move(old)
 
 
 def _look(path: str) -> bool:

@@ -84,11 +84,18 @@ def _persons(apply: bool, keep: bool) -> int:
     """The persons, by another rule than the rest: which file is newer says nothing of which has the right ones. So one that
     is in the data root is never replaced, and of several that differ none is chosen. Returns how many there are that a
     person has to see to."""
-    from .person_registry import PERSONS_STORE_ENV, NotMoved, TwoRegistries, move, old_ones, publish, registry_path, unmoved, unseen
+    from .person_registry import PERSONS_STORE_ENV, NotMoved, TwoRegistries, move, not_done, old_ones, publish, take_home, registry_path, unmoved, unseen
 
     home, old = registry_path(), {}
+    if begun := not_done():
+        print(f"  NOT DONE  a move of the persons that was begun is not done to the end: {begun}\n        (stop any older version first)")
+        if apply and not keep:
+            try:
+                take_home()  # it goes on with the one that was begun
+            except (NotMoved, TwoRegistries, OSError) as why:
+                print(f"        {why}")
     if os.getenv(PERSONS_STORE_ENV):
-        return 0
+        return 1 if not_done() else 0
     not_seen = unseen() + [place for place in unmoved() if place.startswith(f"{home} (")]
     for src in old_ones():
         try:
@@ -108,6 +115,8 @@ def _persons(apply: bool, keep: bool) -> int:
     if apply and old and not keep:
         print("  An older version that still runs can save while this is done: stop it first. Nothing is deleted; what is moved gets another name where it is.")
     for src, content in old.items():
+        if not os.path.lexists(src):
+            continue  # it went with the other name of it in that folder
         if content != right:
             left += 1
             print(f"  CONFLICT  {src}\n        " + ("(other persons, or another choice, are in the root. Neither is changed: decide which is right, and move the other away)" if right is not None
@@ -134,6 +143,9 @@ def _persons(apply: bool, keep: bool) -> int:
         except OSError as why:
             print(f"  NOT DONE  {src} ({type(why).__name__}): " + ("it is in the root, but is still here too" if os.path.exists(home) else "it is not in the root"))
             left += 1
+    if not left and (begun := not_done()):
+        print(f"  NOT DONE  {begun}")
+        left = 1
     return left
 
 

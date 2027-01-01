@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, NotMoved, TwoRegistries, old_ones, registry_path, take_home, two_names, unfinished, unmoved, unseen
+from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, NotMoved, TwoRegistries, old_ones, registry_path, take_home, not_done, two_names, unmoved, unseen
 
 __all__ = ["PERSONS_STORE_ENV", "build_person_router", "compose_person_store_lifespan", "registry_path"]
 log = logging.getLogger(__name__)
@@ -42,8 +42,8 @@ def compose_person_store_lifespan(inner_lifespan: Callable[[Any], Any]) -> Calla
         if missed := unmoved():
             raise NotMoved("there are persons from an older version, or there can be, in " + ", ".join(missed) + ", and none are seen in the data root. Give access to "
                            "what cannot be looked at, and put the right one there with python -m app.migrate_data --apply, or set KALIV_PERSONS_STORE to the one that is to be used")
-        if left := unfinished():
-            raise NotMoved("the persons were being moved to the data root, and it was not done to the end: " + ", ".join(left) + ". Stop any older version, "
+        if left := not_done():
+            raise NotMoved(f"the persons were being moved to the data root, and it was not done to the end: {left}. Stop any older version, "
                            "and run python -m app.migrate_data --apply. If it says CONFLICT, decide which is right, and move the other away")
         if why := two_names(registry_path()):
             log.error("the persons can be read, and not changed: %s", why)

@@ -154,6 +154,8 @@ the damaged ones. `verify` ends with an error for a backup that holds one (`ok` 
 `restorable` about whether what is in it is whole and has a place on this machine). Neither says what a restore finds
 there: files that exist, links, or Kaliv running. Both look into every one of Kaliv's own databases, and into the
 registry of persons: one that cannot be read as such is `DAMAGED` in the same way, and never takes the place of one that works.
+If a move of the persons from an older version's folder is not done to the end, the backup has what is in the data root, says
+`NOT IN THE BACKUP persons-registry.json` and ends with an error: there can be more where they were moved from.
 
 For databases and settings a link is followed: the file it leads to is replaced, and the link stays. A file with a hard
 link is refused, and so are two that are set to the same file, and a name that leads back (`..`) out of a folder that is not there. In the notes a folder that is a link is followed if it

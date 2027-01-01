@@ -154,7 +154,7 @@ class Home(unittest.TestCase):
         for what in ("fsync", "rename" if os.name == "nt" else "link"):
             with mock.patch(f"app.person_registry.os.{what}", side_effect=PermissionError("no")), self.assertRaises(PermissionError):
                 self.start()
-            self.assertEqual(os.listdir(self.data), [DEFAULT_STORE + ".writer.lock"])
+            self.assertEqual(set(os.listdir(self.data)) - {DEFAULT_STORE + ".writer.lock"}, set())
         for folder in (self.repo, self.other):
             os.chdir(folder)
             with mock.patch.object(migrate_data, "_known_dirs", return_value=[os.getcwd(), str(self.repo)]):
@@ -735,13 +735,11 @@ class Home(unittest.TestCase):
                     self.assertIn(saved[0], self.everywhere().values())
                     self.assertEqual(migrate_data.run(True, False), 1)  # and it goes on saying so
                     self.assertIn(saved[0], self.everywhere().values())
-                    if when == "right after it":  # it is called what it always was: said at each start, as any old one
-                        with self.assertLogs("app.person_api", "ERROR") as said:
-                            self.start()
-                        self.assertIn(str(self.old), "".join(said.output))
-                    else:
+                    for folder in (self.repo, self.other):
+                        os.chdir(folder)
                         with self.assertRaisesRegex(person_registry.NotMoved, "CONFLICT"):
                             self.start()
+                    os.chdir(self.repo)
 
     def test_a_move_that_is_cut_off_is_done_to_the_end_later(self):
         rename = os.rename
@@ -767,15 +765,123 @@ class Home(unittest.TestCase):
                             self.start()
                         if then == "start elsewhere":
                             os.chdir(self.other)
-                            if (cut, after) in ((1, True), (2, False)):
-                                self.assertRaises(person_registry.NotMoved, self.start)
-                        if then == "start":
-                            self.start()
-                        else:
+                        self.assertEqual(backup.main(["create", "--out", str(self.root / "backups")]), 1)
+                        if then == "tool":
+                            self.assertEqual(migrate_data.run(False, False), 1)
                             self.assertEqual(migrate_data.run(True, False), 0)
-                            self.start()
+                        self.start()
+                        self.assertEqual(backup.main(["create", "--out", str(self.root / "backups")]), 0)
                         self.assertEqual(self.chosen(), who)
                         self.assertEqual(self.everywhere(), {f"data/{DEFAULT_STORE}": before, f"repo/{DEFAULT_STORE}{person_registry.MOVED}": before})
+
+    def test_no_order_of_saves_and_ends_makes_a_move_say_that_it_is_done_without_the_newest(self):
+        """Every one: an older version saves before any step of the first try, which ends at any step, and again before any
+        step of the second. Then the worker starts with the newest, or it does not start, the tool says that it is not done,
+        no backup is called whole, and the newest is there to be chosen."""
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        real = {name: getattr(os, name) for name in ("rename", "link", "replace", "remove")}
+        number, newest, inside = [], [], []
+
+        def save():
+            inside.append(1)
+            older = PersonRegistry(self.old) if self.old.exists() else copy_of[0]
+            person = person_registry.Person(person_id=person_registry.new_person_id(), display_name=f"B{len(newest)}", created_at=person_registry._now())
+            held = {**copy_of[0]._persons, **older._persons, person.person_id: person}
+            copy_of[0]._persons = held
+            copy_of[0]._save()
+            newest.append(self.old.read_bytes())
+            inside.pop()
+
+        def attempt(save_at, end_at, run):
+            number.clear()
+
+            def step(name):
+                def call(*args, **more):
+                    if not inside:
+                        number.append(name)
+                        if len(number) == save_at:
+                            save()
+                        if len(number) == end_at:
+                            raise KeyboardInterrupt
+                    return real[name](*args, **more)
+                return call
+            patches = [mock.patch.object(person_registry.os, name, step(name)) for name in real]
+            for patch in patches:
+                patch.start()
+            try:
+                return run()
+            except (KeyboardInterrupt, person_registry.NotMoved):
+                return None
+            finally:
+                for patch in patches:
+                    patch.stop()
+
+        def quietly(run):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                return run()
+        known = mock.patch.object(migrate_data, "_known_dirs", side_effect=lambda: list(dict.fromkeys([os.getcwd(), str(self.repo)])))
+        known.start()
+        self.addCleanup(known.stop)
+        out, ends, most = str(self.root / "backups"), {"done": 0, "not done": 0}, 5 if os.name == "nt" else 6  # there, a file gets its name in one step
+        # A save that would come after the end never comes: those are left out.
+        cases = [(first, end, second, way) for first in range(most + 1) for end in range(most + 1) if not end or first <= end for second in range(most + 1) for way in ("start", "tool")]
+        for first, end, second, way in cases:
+            os.chdir(self.repo)
+            for path in (*self.repo.iterdir(), *(self.data.iterdir() if self.data.exists() else ())):
+                path.unlink()
+            self.choose(self.old, "A")
+            newest[:], copy_of = [self.old.read_bytes()], [PersonRegistry(self.old)]
+            again = self.start if way == "start" else (lambda: quietly(lambda: migrate_data.run(True, False)))
+            attempt(first, end, again)
+            if not first and not end:
+                self.assertEqual(len(number), most, number)  # all the steps there are
+            os.chdir(self.other)
+            attempt(second, 0, again)
+            with self.subTest(f"{first}, {end}, {second}, {way}"):
+                try:
+                    self.start()
+                    started = True
+                except person_registry.NotMoved:
+                    started = False
+                whole = quietly(lambda: backup.main(["create", "--out", out])) == 0
+                done = quietly(lambda: migrate_data.run(True, False)) == 0
+                self.assertEqual(whole, started)
+                ends["done" if done else "not done"] += 1
+                if done:  # also what was not begun, and so was the tool's to do
+                    self.start()
+                    self.assertEqual(self.home.read_bytes(), newest[-1])
+                    continue
+                holds = [folder / name for folder in (self.repo, self.data) for name in os.listdir(folder) if (folder / name).read_bytes() == newest[-1]]
+                self.assertTrue(holds)
+                # Somebody decides that it is the right one: the others are moved away, as they are told to.
+                for path in (self.home, self.old, self.repo / (DEFAULT_STORE + person_registry.MOVING)):
+                    if path.exists() and path.read_bytes() != newest[-1]:
+                        path.unlink()
+                self.assertEqual(quietly(lambda: migrate_data.run(True, False)), 0)
+                self.start()
+                self.assertEqual((self.home.read_bytes(), quietly(lambda: backup.main(["create", "--out", out]))), (newest[-1], 0))
+        self.assertTrue(all(count > 50 for count in ends.values()), ends)
+
+    def test_an_old_folder_that_is_gone_does_not_end_the_move(self):
+        self.choose(self.old, "A")
+        with mock.patch.object(person_registry, "publish", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.start()
+        PersonRegistry(self.old).create_person("B")
+        os.chdir(self.other)
+        shutil.copy(self.old, self.home)
+        away = self.root / "away"
+        self.repo.rename(away)
+        mark = Path(f"{self.home}{person_registry.NOT_DONE}")
+        with self.assertRaisesRegex(person_registry.NotMoved, "delete .*not-done"):
+            self.start()
+        self.assertEqual((migrate_data.run(True, False), mark.exists()), (1, True))
+        mark.write_text("{", encoding="utf-8")  # and one that cannot be read is no proof of anything
+        self.assertRaises(person_registry.NotMoved, self.start)
+        self.assertEqual((migrate_data.run(True, False), backup.main(["create", "--out", str(self.root / "backups")])), (1, 1))
+        mark.unlink()
+        self.start()
 
     def test_the_plan_sees_a_lock_that_cannot_be_one(self):
         self.choose(registry_path(), "Kaliv")
