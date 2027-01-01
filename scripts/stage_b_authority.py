@@ -939,8 +939,8 @@ def chain_environment(api: Api, repo: str, run_id: object, attempt: object, sha:
         ids = {}
         for name in chain.REQUIRED_CHAIN_JOBS:
             mine = [job for job in jobs if job["name"] == f"{caller} / {name}"]
-            if len(mine) != 1 or mine[0]["status"] != "completed":
-                return None, f"{name} is not one finished job of this attempt"
+            if len(mine) != 1:  # whether it has ended, its check run says (notices_of)
+                return None, f"{name} is not one job of this attempt"
             ids[name] = mine[0]["id"]
         return environment_of(api, repo, {"job_ids": ids, "run_id": run["id"], "git_sha": run["head_sha"], "caller": caller})
     except Exception as exc:  # noqa: BLE001 - whatever went wrong, the environment is not known

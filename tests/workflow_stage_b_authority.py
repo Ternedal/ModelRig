@@ -1563,6 +1563,8 @@ for label, hub, more in (
     ("the nine name an image nobody could name", GitHub().run(7, 6, [nine()], environment="unknown-py3.12.16"), {}),
     ("one job reported twice", GitHub().run(7, 6, [nine()], other_notes=[{"title": tool.ENVIRONMENT_NOTICE_TITLE, "annotation_level": "notice", "message": ENV}]), {}),
     ("a shard is still running", GitHub().run(7, 6, [nine(began=0.9, ended=0.5, **going)], status="in_progress"), {}),
+    ("a chain job is listed twice under one name", GitHub().run(7, 6, [nine() + [job("stage-b-midchain-1")]]), {}),
+    ("a chain job is not listed", GitHub().run(7, 6, [[item for item in nine() if not item["name"].endswith("stage-b-downstream-4")]]), {}),
     ("the run is of another commit than the one named", one_green(), {"sha": C["f5"]}),
     ("the attempt named is not there", one_green(), {"attempt": 2}),
     ("no run is named", one_green(), {"run_id": None}),
