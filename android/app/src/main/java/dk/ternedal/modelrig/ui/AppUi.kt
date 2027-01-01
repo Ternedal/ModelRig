@@ -766,28 +766,6 @@ private data class Msg(
 )
 
 /**
- * Bounds what's sent as chat history: last [maxMessages] messages, further
- * trimmed from the front if their combined length exceeds [maxChars]. Keeps the
- * system prompt (if any) first and untouched. Applies to both rig and cloud —
- * without this, a long conversation resends its entire text on every turn
- * (slow, and burns cloud quota for no benefit).
- */
-private fun trimHistory(
-    sys: String,
-    convo: List<Pair<String, String>>,
-    maxMessages: Int = 20,
-    maxChars: Int = 24_000,
-): List<Pair<String, String>> {
-    val tail = if (convo.size > maxMessages) convo.takeLast(maxMessages) else convo
-    val list = tail.toMutableList()
-    var total = list.sumOf { it.second.length }
-    while (list.size > 1 && total > maxChars) {
-        total -= list.removeAt(0).second.length
-    }
-    return if (sys.isNotEmpty()) listOf("system" to sys) + list else list
-}
-
-/**
  * Maps a raised exception to a short, human Danish message. Network/auth/model
  * errors are common enough (rig asleep, phone off Tailscale, stale pairing,
  * typo'd model name) that a raw stack-trace-ish message isn't good enough for
@@ -1817,11 +1795,11 @@ private fun ChatScreen(
         val turnPlan = TurnRouter.plan(TurnInput(mode, toolsMode, ragMode, store.cloudKey != null, allowRagCloud))
         val useCloud = turnPlan.useCloud
         val useRag = turnPlan.useRag
-        val sys = (if (useCloud) store.cloudSystem else store.rigSystem).trim()
         val convo = messages.filter { !it.error }.map { it.role to it.text }
-        val history = trimHistory(sys, convo)
-        // What the cloud is sent, also when it only steps in for the rig: the rig's instructions stay with the rig.
-        val cloudHistory = trimHistory(store.cloudSystem.trim(), convo)
+        val turnMessages = dk.ternedal.modelrig.logic.TurnMessages.of(store, useCloud, convo)
+        val sys = turnMessages.system
+        val history = turnMessages.chosen
+        val cloudHistory = turnMessages.cloud
         // The pictures this conversation holds, for the rig's "det billede" (#2459).
         val pictureJobs = dk.ternedal.modelrig.ui.chat.MediaTurnJobs.pictures(messages.map { it.mediaJobs })
         val idx = messages.size
@@ -2229,13 +2207,13 @@ private fun ChatScreen(
         val useRag = turnPlan.useRag
         val useTools = turnPlan.useTools
         val toolsWithRag = turnPlan.toolsWithRag
-        val sys = (if (useCloud) store.cloudSystem else store.rigSystem).trim()
         // P2.3: a retry sends what came before ITS question, ending with it -- never a later
         // turn's -- so the question, the body's last user message and the client id agree.
         val convo = dk.ternedal.modelrig.logic.TurnHistory.forRetry(messages, i) { it.error }.map { it.role to it.text }
-        val history = trimHistory(sys, convo)
-        // What the cloud is sent, also when it only steps in for the rig: the rig's instructions stay with the rig.
-        val cloudHistory = trimHistory(store.cloudSystem.trim(), convo)
+        val turnMessages = dk.ternedal.modelrig.logic.TurnMessages.of(store, useCloud, convo)
+        val sys = turnMessages.system
+        val history = turnMessages.chosen
+        val cloudHistory = turnMessages.cloud
         if (history.lastOrNull() != ("user" to t)) return@retry
         val pictureJobs = dk.ternedal.modelrig.ui.chat.MediaTurnJobs.pictures(
             messages.filterIndexed { idx2, _ -> idx2 != i }.map { it.mediaJobs },
