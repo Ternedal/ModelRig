@@ -7,9 +7,9 @@
 ``check`` says whether the folder is the kit the workflow ``trial-kit`` built from that
 commit, whole and unchanged. ``ready`` looks at this machine and says what is missing for
 the trial in docs/RIGDAG_UNIFIED.md. What the trial itself demands is asked of the trial's own
-script, scripts/personal_memory_trial.py, and not of a copy here; last, ``ready`` lets it build and
-start and stops it again, in a folder of its own that is deleted. Nothing else is written. Neither
-is evidence, and a kit is not signed: the sums show a damaged or mixed folder, not who made it.
+script, scripts/personal_memory_trial.py, and not of a copy here; last, ``ready`` runs the trial
+itself to its prompt and stops it, in the trial's own folder, which the trial deletes. Nothing else
+is written. Neither is evidence, and a kit is not signed: the sums show a damaged or mixed folder, not who made it.
 
 ``write`` is for the workflow.
 """
@@ -20,11 +20,12 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
+import contextlib  # noqa: E402
 import hashlib  # noqa: E402
 import importlib.util  # noqa: E402
+import io  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
-import secrets  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import types  # noqa: E402
@@ -189,23 +190,26 @@ def look_model(model: str, ollama: str | None = None) -> tuple[bool, str]:
 
 
 def look_start(sha: str, model: str) -> tuple[bool, str]:
-    """The trial's own way from the commit to two running processes, and back. Nobody is asked anything."""
-    folder, run, good = trial.new_folder(), None, False
+    """The trial itself, by its own ``main``, with somebody at the prompt who only says stop. So there is no
+    second account here of what belongs to a start: what is added to the trial's is tried here too."""
+    asked: list[str] = []
+    prompt = trial.at_the_rig
+
+    def stop(question: str) -> str:
+        asked.append(question)
+        return "stop"
+
+    trial.at_the_rig = lambda run: prompt(run, say=lambda _text: None, read=stop)
+    heard, wrong = (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) for _ in range(2))
     try:
-        source = trial.take_out(sha, folder, ROOT)
-        run = trial.Trial(folder, trial.build(source, folder), model=model, admin_key=secrets.token_hex(16),
-                          source=source, host="0.0.0.0")
-        run.start()
-        good = True
+        with contextlib.redirect_stdout(heard), contextlib.redirect_stderr(wrong):
+            status = trial.main(["--sha", sha, "--model", model])
     finally:
-        try:
-            if run:
-                run.stop()
-        finally:
-            gone = trial.clean_up(folder)
-    if not (good and gone) or run.lost:
-        return False, f"den startede, men sluttede ikke, som den skulle: {run.lost or folder}"
-    return True, "bygget, startet og stoppet igen"
+        trial.at_the_rig = prompt
+    said_wrong = " ".join(wrong.buffer.getvalue().decode("utf-8", "replace").split())
+    if status != 0 or len(asked) != 1 or said_wrong:
+        return False, said_wrong or "den kom ikke til sin prompt og sagde ikke hvorfor"
+    return True, "bygget, startet, klar ved prompten og stoppet igen"
 
 
 def look_phone() -> tuple[bool, str]:

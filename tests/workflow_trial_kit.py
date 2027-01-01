@@ -256,40 +256,45 @@ with tempfile.TemporaryDirectory() as temp:
     check(not kit.look_packages("odd.txt")[0], "a line that cannot be checked is not ready")
     kit.ROOT = real_root
 
-    # look_start: the trial's own steps, in order, and nothing left behind however it goes.
+    # look_start: the trial's own main, with its parts played. What main does is not repeated in the tool.
     done: list[str] = []
 
-    def fake(name, fails="", result=None):
+    def fake(name, fails="", result=None, why=None):
         def step(*args, **more):
             done.append(name)
             if name == fails:
-                raise trial.Refused(name)
+                raise why or trial.Refused(f"nej til {name}")
             return result
         return step
 
-    def start(fails="", gone=True, lost=None):
+    def start(fails="", gone=True, lost=None, why=None):
         done.clear()
-        running = type("Running", (), {"lost": lost, "start": fake("start", fails), "stop": fake("stop", fails)})()
-        mine = {"new_folder": fake("folder", fails, temp), "take_out": fake("take_out", fails, temp), "build": fake("build", fails, temp),
-                "Trial": fake("trial", fails, running), "clean_up": fake("clean_up", fails, gone)}
-        before = {name: getattr(trial, name) for name in mine}
+        play = lambda name, result=None: fake(name, fails, result, why)  # noqa: E731
+        running = type("Running", (), {"lost": lost, "port": 1, **{n: staticmethod(play(n)) for n in ("start", "begin_reading", "stop")}})()
+        mine = {"check_checkout": play("checkout"), "check_model": play("model"), "new_folder": play("folder", temp), "take_out": play("take_out", temp),
+                "build": play("build", temp), "Trial": play("trial", running), "clean_up": play("clean_up", gone)}
+        before = {name: getattr(trial, name) for name in (*mine, "at_the_rig")}
         for name, value in mine.items():
             setattr(trial, name, value)
         try:
-            return kit.look_start(A, "m")[0]
-        except trial.Refused:
-            return None
+            return kit.look_start(A, "m")
         finally:
+            check(trial.at_the_rig is before["at_the_rig"], "the trial's prompt is its own again")
             for name, value in before.items():
                 setattr(trial, name, value)
 
-    steps = ["folder", "take_out", "build", "trial", "start", "stop", "clean_up"]
-    check(start() is True and done == steps, "the trial is taken out, built, started, stopped and deleted")
-    for at_step, want in (("take_out", ["folder", "take_out", "clean_up"]), ("build", ["folder", "take_out", "build", "clean_up"]),
-                          ("trial", ["folder", "take_out", "build", "trial", "clean_up"]), ("start", steps), ("stop", steps)):
-        check(start(at_step) is None and done == want, f"{at_step} fails: not ready, and the folder is cleaned up")
-    check(start(gone=False) is False, "a folder that is left behind is not ready")
-    check(start(lost="x") is False, "a trial that was lost on the way is not ready")
+    steps = ["checkout", "model", "folder", "take_out", "build", "trial", "start", "begin_reading", "stop", "clean_up"]
+    check(start()[0] is True and done == steps, "the trial goes the whole way to its prompt, is stopped and deleted")
+    for number, at_step in enumerate(steps[:-1]):
+        good_start, text = start(at_step)
+        want = steps[:number + 1] + ([] if number < 3 else ["clean_up"] if number < 6 else ["stop", "clean_up"] if number < 8 else ["clean_up"])
+        check(not good_start and f"nej til {at_step}" in text and done == want, f"{at_step} is refused: not ready, it says why, and what was made is cleaned up")
+    check(start("begin_reading", why=OSError("væk"))[0] is False and done[-2:] == ["stop", "clean_up"], "the same when the pairing ends in an OSError")
+    check(start(gone=False)[0] is False, "a folder that is left behind is not ready")
+    check(start(lost="x")[0] is False, "a trial that was lost on the way is not ready")
+    real_main, trial.main = trial.main, lambda argv: 0
+    check(kit.look_start(A, "m")[0] is False, "a main that never came to its prompt is not ready")
+    trial.main = real_main
 
     # ready() as a whole: 0 only when every line is OK.
     names = ("look_checkout", "look_packages", "look_model", "look_port", "look_start")
@@ -349,15 +354,39 @@ if MUST_RUN:  # the real thing: this commit, built, started, looked at in the sy
     here_sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
     check(kit.look_checkout(here_sha)[0], "this checkout is clean")
     old = set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*"))
-    check(kit.look_start(here_sha, "m")[0], "the trial starts from this commit and stops again")
-    check(kit.look_port(trial.PORT)[0] and set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*")) == old, "nothing is left of it")
-    check(kit.look_start(here_sha, "m")[0], "it starts again right after: ready does not stand in the way of the trial")
+
+    def nothing_left():
+        return kit.look_port(trial.PORT)[0] and not trial._living and set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*")) == old
+
+    def start_here():
+        real_check, trial.check_model = trial.check_model, lambda _model: None  # no Ollama here; it is tried above
+        try:
+            return kit.look_start(here_sha, "m")
+        finally:
+            trial.check_model = real_check
+
+    for when in ("starts from this commit, comes to its prompt and stops", "does so again right after"):
+        good_start, text = start_here()
+        check(good_start and nothing_left(), f"the trial {when}, and nothing is left of it: {text}")
+    for what, name in (("pairing", "pairing_code"), ("access", "_told")):
+        real_step = getattr(trial.Trial, name)
+
+        def refuse(self, *args, **more):
+            if name == "pairing_code" or "/grants/" in args[1]:
+                raise trial.Refused(f"nej til {name}")
+            return real_step(self, *args, **more)
+
+        setattr(trial.Trial, name, refuse)
+        good_start, text = start_here()
+        setattr(trial.Trial, name, real_step)
+        check(not good_start and f"nej til {name}" in text and nothing_left(), f"the rig that runs refuses the {what}: not ready, and nothing is left of it")
     with socket.socket() as busy:
         if os.name != "nt":  # there the port's old connections would be in the way of this test, and only of it
             busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         busy.bind(("127.0.0.1", trial.PORT))
         busy.listen()
-        check(says_no(lambda: kit.look_start(here_sha, "m"), str(trial.PORT)), "it does not start on a port that is taken")
+        good_start, text = start_here()
+        check(not good_start and str(trial.PORT) in text, "it does not start on a port that is taken")
 
 # --- the workflow builds what it says and can release nothing -----------------------------
 code = code_of(ROOT / ".github/workflows/trial-kit.yml")
