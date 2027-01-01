@@ -502,7 +502,7 @@ shadow_job = caller.split("\n  stage-b-chain-shadow:\n", 1)[1].split("\n  legacy
 verdict_job = caller.split("\n  stage-b-verdict:\n", 1)[1].split("\n  stage-b-chain-shadow:\n", 1)[0]
 check("    needs: [release-class, stage-b-slices]\n" in verdict_job and "shadow" not in verdict_job, "the required check does not depend on the shadow job")
 check(not re.search(r"^\s*needs:.*stage-b-chain-shadow", caller, flags=re.MULTILINE), "no job waits for the shadow job")
-check("    needs: [exact-head-core, release-class, stage-b-slices, stage-b-verdict]\n" in shadow_job, "the shadow job waits for the chain and for every other job of a push run")
+check("    needs: [exact-head-core, exact-head-suite, release-class, stage-b-slices, stage-b-verdict]\n" in shadow_job, "the shadow job waits for the chain and for every other job of a push run")
 check("needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result == 'failure'" in shadow_job, "the shadow job only runs next to a chain that finished")
 steps = re.split(r"\n      - ", shadow_job.split("\n    steps:\n", 1)[1])
 check(len(steps) == 7 and all("\n        continue-on-error: true\n" in "\n" + step for step in steps), "every one of the seven shadow steps carries continue-on-error")
@@ -636,10 +636,10 @@ runs_on_push = {name: (job_condition(name) is None or bool(evaluate(job_conditio
 push_jobs = [name for name in other_jobs if runs_on_push[name]]
 not_on_push = [name for name in other_jobs if not runs_on_push[name]]
 check(all(job_condition(name) is not None for name in other_jobs), "every job of the calling workflow has a condition this test can read")
-check(sorted(push_jobs) == ["exact-head-core", "stage-b-slices", "stage-b-verdict"] and sorted(not_on_push) == ["legacy-merge-tree-equivalence", "release-class"],
-      f"by their own conditions a push to main runs three of the jobs; release-class and the merge-tree check are for pull requests ({runs_on_push})")
+check(sorted(push_jobs) == ["exact-head-core", "exact-head-suite", "stage-b-slices", "stage-b-verdict"] and sorted(not_on_push) == ["legacy-merge-tree-equivalence", "release-class"],
+      f"by their own conditions a push to main runs four of the jobs; release-class and the merge-tree check are for pull requests ({runs_on_push})")
 shadow_needs = re.search(r"^    needs: \[(.*)\]$", shadow_job, flags=re.MULTILINE).group(1).split(", ")
-check(sorted(shadow_needs) == ["exact-head-core", "release-class", "stage-b-slices", "stage-b-verdict"], "the shadow job needs these four")
+check(sorted(shadow_needs) == ["exact-head-core", "exact-head-suite", "release-class", "stage-b-slices", "stage-b-verdict"], "the shadow job needs these five")
 RESULTS = ("success", "failure", "cancelled", "skipped")
 wrong = []
 for event in ("push", "pull_request", "workflow_dispatch", "merge_group", "schedule"):
@@ -649,12 +649,14 @@ for event in ("push", "pull_request", "workflow_dispatch", "merge_group", "sched
                 for klass in RESULTS:
                     for slices in RESULTS:
                         for verdict in RESULTS:
-                            got = evaluate(mint_if, {"github.event_name": event, "github.ref": ref, "steps.shadow.outputs.lookup": lookup, "needs.exact-head-core.result": core,
-                                                     "needs.release-class.result": klass, "needs.stage-b-slices.result": slices, "needs.stage-b-verdict.result": verdict})
-                            want = (event == "push" and ref == "refs/heads/main" and lookup not in ("", "reusable") and (core, slices, verdict) == ("success",) * 3
-                                    and klass in ("success", "skipped"))
-                            if got != want:
-                                wrong.append((event, ref, lookup, core, klass, slices, verdict))
+                            for suite in RESULTS:
+                                got = evaluate(mint_if, {"github.event_name": event, "github.ref": ref, "steps.shadow.outputs.lookup": lookup, "needs.exact-head-core.result": core,
+                                                         "needs.exact-head-suite.result": suite,
+                                                         "needs.release-class.result": klass, "needs.stage-b-slices.result": slices, "needs.stage-b-verdict.result": verdict})
+                                want = (event == "push" and ref == "refs/heads/main" and lookup not in ("", "reusable") and (core, suite, slices, verdict) == ("success",) * 4
+                                        and klass in ("success", "skipped"))
+                                if got != want:
+                                    wrong.append((event, ref, lookup, core, suite, klass, slices, verdict))
 check(not wrong, f"a verdict is minted only by a push to main whose every job that ran is green and none is red, and only when none can be reused: {wrong[:3]}")
 check(all(f"needs.{name}.result == 'success'" in mint_if and f"needs.{name}.result == 'skipped'" not in mint_if for name in push_jobs),
       "each job a push runs is asked for success by name, and for nothing less, so a new job cannot be left out unnoticed")
@@ -665,20 +667,23 @@ green_push = {"github.event_name": "push", "github.ref": "refs/heads/main", "ste
 check(evaluate(mint_if, green_push) is True,
       f"the results a green push to main really has, worked out from the jobs' own conditions, mint a verdict: {green_push}")
 # What GitHub reported for run 52592624922 on fa7354d85c0fabfe2c100ceff5a42dc5dbf7ff7d, the push that should have minted the first verdict.
+# The suite's shards were not a job of their own then; they are part of what exact-head-core reported green.
 seen_on_main = {"github.event_name": "push", "github.ref": "refs/heads/main", "steps.shadow.outputs.lookup": "none", "needs.exact-head-core.result": "success",
+                "needs.exact-head-suite.result": "success",
                 "needs.release-class.result": "skipped", "needs.stage-b-slices.result": "success", "needs.stage-b-verdict.result": "success"}
 as_landed = ("github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.exact-head-core.result == 'success' && needs.release-class.result == 'success' && "
              "needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' && steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'")
 check(evaluate(mint_if, seen_on_main) is True and evaluate(as_landed, seen_on_main) is False,
       "the first green push to main after the landing mints with this condition; with the condition as it landed it did not")
 for name, result in (("exact-head-core", "failure"), ("stage-b-slices", "failure"), ("stage-b-verdict", "failure"), ("release-class", "failure"), ("release-class", "cancelled"),
-                     ("exact-head-core", "skipped"), ("stage-b-slices", "skipped"), ("stage-b-verdict", "skipped"), ("stage-b-verdict", "cancelled")):
+                     ("exact-head-core", "skipped"), ("stage-b-slices", "skipped"), ("stage-b-verdict", "skipped"), ("stage-b-verdict", "cancelled"),
+                     ("exact-head-suite", "failure"), ("exact-head-suite", "skipped"), ("exact-head-suite", "cancelled")):
     check(evaluate(mint_if, {**seen_on_main, f"needs.{name}.result": result}) is False, f"that push with {name} {result} does not mint")
 shadow_if = " ".join(line.strip() for line in shadow_head.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0].split("\n") if line.strip())
 check(all(evaluate(shadow_if, {"needs.stage-b-slices.result": result}) == (result in ("success", "failure")) for result in RESULTS)
       and not any(evaluate(shadow_if, {"needs.stage-b-slices.result": result}, cancelled=True) for result in RESULTS),
       "the shadow job runs next to a chain that ended green or red, whatever the other jobs ended as, and not in a cancelled run")
-check("          github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n          needs.exact-head-core.result == 'success' &&\n"
+check("          github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n          needs.exact-head-core.result == 'success' && needs.exact-head-suite.result == 'success' &&\n"
       "          (needs.release-class.result == 'success' || needs.release-class.result == 'skipped') &&\n"
       "          needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&\n          steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'\n" in shadow_job, "a verdict is minted only on a green push to main with no reusable verdict stored")
 check('--ref "$GITHUB_REF"' in shadow_job and '--all-jobs "$ACTUAL"' in shadow_job and '--run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"' in shadow_job, "the minted verdict names the ref, the run and the chain result as GitHub reports them")
