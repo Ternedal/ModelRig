@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from personal_memory_trial import REPO, Trial, as_shown, build, check_checkout, clean_up, free_port, new_folder, take_out  # noqa: E402
+from personal_memory_trial import MARK, PERSON_TEXT, REPO, Trial, as_shown, build, check_checkout, clean_up, free_port, new_folder, take_out  # noqa: E402
 
 BIN = os.environ.get("MODELRIG_BIN", "/tmp/modelrig-server")
 SOURCE = REPO  # with KALIV_JOURNEY_SHA, both processes come from that commit instead, as at the rig
@@ -73,6 +73,9 @@ class Ollama(BaseHTTPRequestHandler):
             self.answer({"details": {"format": "gguf"}, "modelfile": "FROM local"})
         elif self.path == "/api/embeddings":
             self.answer({"embedding": [1.0] * 26})
+        elif self.path == "/api/embed":
+            asked = body["input"] if isinstance(body["input"], list) else [body["input"]]
+            self.answer({"embeddings": [[1.0] * 26 for _ in asked]})
         elif body.get("stream"):
             self.turns.append(raw)
             # As a real model does: what it was given to know can come out in its answer.
@@ -436,6 +439,36 @@ def main():
             rig.env["KALIV_TOOLS_DIR"] = str(real)
             result, told = rig.back_up()
             check(result == "afvist" and "uden for" in told and str(real) in told and len(rig.backups) == 1, "and with one folder that is not the trial's, nothing is done", (result, told))
+
+        print("the trial's own person")
+        with Rig(folder, ollama) as rig:
+            rig.begin_reading()
+
+            def told(sent):
+                return [m["content"] for m in json.loads(sent)["messages"] if m["role"] == "system"]
+
+            def documents():
+                before = len(Ollama.turns)
+                status, answer = rig.ask("POST", "/api/v1/rag/chat", {"query": "Hvad hedder båden?", "model": MODEL}, pc,
+                                         {"Content-Type": "application/json"})
+                assert status == 200 and len(Ollama.turns) == before + 1, (status, answer[:300])
+                return told(Ollama.turns[-1])
+
+            status, answer = rig.ask("POST", "/api/v1/rag/ingest", {"documents": [{"source": "prøve", "text": "Båden hedder Anemone."}]}, pc, {"Content-Type": "application/json"})
+            assert status == 200, (status, answer)
+            check(MARK not in "".join(told(rig.say(pc, QUESTION)) + documents()), "nobody is chosen from the start")
+            rig.choose_person(True)
+            first = told(rig.say(pc, QUESTION))[0]
+            check(first.startswith(PERSON_TEXT), "the person answers a plain chat, before anything from memory", first)
+            first = documents()
+            check(len(first) == 1 and first[0].startswith(PERSON_TEXT) and "ONLY the provided context" in first[0][-200:],
+                  "and a question to the documents, with the rule about them last", first)
+        with Rig(folder, ollama) as rig:
+            rig.begin_reading()
+            watch, _ = rig.pair("ur")
+            check(MARK in "".join(told(rig.say(watch, QUESTION))), "also after a restart, and on a device that is new")
+            rig.choose_person(False)
+            check(MARK not in "".join(told(rig.say(watch, QUESTION))), "until nobody is chosen again")
 
         print("the switches are off, as they are by default")
         with Rig(folder, ollama, memory=False) as rig:
