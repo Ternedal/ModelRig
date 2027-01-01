@@ -151,7 +151,8 @@ Trin 4 er beviset for riggen; trin 3 og 5 viser kun, hvad appene gør.
 **Backup og gendannelse** (kun prøvens egne data; giv først begge enheder begge slags adgang igen). `backup` og
 `gendan <navn>` bruger riggens eget værktøj, [scripts/BACKUP.md](../scripts/BACKUP.md), på prøvens mappe. Før det går i
 gang, ses hele prøvens mappe og alle værktøjets egne navne efter: et link, en fil med flere navne eller en plads uden for
-mappen, og intet bliver gjort eller stoppet. Mens det arbejder, spørges der igen ved hver fil. Værktøjets egne linjer er på engelsk.
+mappen, og intet bliver gjort eller stoppet. Før `gendan` stopper
+noget, lægges også hele planen for gendannelsen, så det, der ville få den til at sige nej, ses først. Mens det arbejder, spørges der igen ved hver fil. Værktøjets egne linjer er på engelsk.
 
 Der er fire udfald, og kun **"Gjort, og det er hele backuppen."** er bestået. Delvis, afvist og ukendt står som IKKE
 BESTÅET. Går starten bagefter galt, står det for sig, efter gendannelsens udfald. `minder` viser, hvad **riggen** husker, med
@@ -163,7 +164,7 @@ id og version, spurgt med scriptets egen enhed ligesom `samtaler`.
 | 2 | Rig, telefon, rig | `minder`. Ny samtale på telefonen: Husk, at min testbåd hedder Anemone. `minder` igen | Præcis ét nyt minde, om Anemone. Notér **id, version og hele teksten** |
 | 3 | Rig | `samtaler`, `samtaler <Blivers id>`, og så `backup` | Slettes' id er på listen; notér alle id'er. Bliver har **præcis to beskeder**: Skriv ordet Bliver, og svaret. Behold udskriften med revisionen. Har den flere, så begynd forfra med en ny samtale. Backuppen siger "Gjort, og det er hele backuppen."; notér **navn og sha256** |
 | 4 | Telefon | Slet samtalen Slettes. Skriv i Bliver: Skriv ordet Efter. Glem mindet om båden | Pc'en viser det samme efter Hent igen |
-| 5 | Rig | `samtaler`, `samtaler <Blivers id>` og `minder` | Præcis id'erne fra trin 3 undtagen Slettes'. Bliver er udskriften fra trin 3 **ord for ord, og derefter præcis to nye**: Skriv ordet Efter, og svaret; revisionen er højere. Behold også den udskrift. Bådens id er der ikke |
+| 5 | Rig | `samtaler`, `samtaler <Blivers id>` og `minder` | Præcis id'erne fra trin 3 undtagen Slettes'. Bliver har de to beskeder fra trin 3 **ord for ord, og derefter præcis to nye** (kun antal og revision i øverste linje må være andet): Skriv ordet Efter, og svaret; revisionen er højere. Behold også den udskrift. Bådens id er der ikke |
 | 6 | Rig | `gendan <navnet fra trin 3>` | "Gjort, og det er hele backuppen.", med samme navn og sha256 som i trin 3. Linjerne siger, at én samtale er slettet siden (stay so), at mindst én her har alt fra backuppen og er beholdt (kept as they are), og at minder kan være kommet tilbage. Der står ikke REPLACED eller DELETED HERE |
 | 7 | Rig | `samtaler`, og `samtaler <Blivers id>` | Præcis id'erne fra trin 3 undtagen Slettes'. Bliver er **ord for ord som i trin 5**, med samme revision |
 | 8 | Rig | `minder` | Bådens minde er **kommet tilbage**, med samme id, version og tekst som i trin 2. Det er kendt: en backup fra før Glem har det endnu |

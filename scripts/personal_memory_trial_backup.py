@@ -191,6 +191,11 @@ def run(border, backup, what, archive=None, sha256=None):
         if set(found) != VERIFIED or found["restorable"] is not True:
             print(f"Ikke gjort: {os.path.basename(archive)} kan ikke lægges tilbage. {json.dumps(found, ensure_ascii=False)}")
             return {"result": REFUSED}
+        try:
+            backup.would_restore(archive, force=True)  # the restore's own plan, without what it writes
+        except (ValueError, OSError) as why_not:
+            print(f"Ikke gjort: {os.path.basename(archive)} kan ikke lægges tilbage, som her ser ud nu. {why_not}")
+            return {"result": REFUSED}
         return {"result": WHOLE}
     if what == "create":
         noted("create"), noted("verify")

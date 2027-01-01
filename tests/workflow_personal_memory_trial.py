@@ -1184,6 +1184,40 @@ class OnlyOurs(unittest.TestCase):
                     path.write_bytes(content)
         self.assertEqual(self._run("look", *archive)[0], {"result": "hel"})
 
+    def test_the_look_says_what_the_restore_would(self):
+        """Plain files and folders, all of them ours, but in the way of the restore: it is seen before anything is stopped."""
+        import sqlite3
+        database = Path(self.env["MODELRIG_DB"])
+        with sqlite3.connect(database) as store:
+            store.execute("create table a (b)")
+        store.close()
+        result, archive, told = self._backup()
+        self.assertEqual(result, "hel", told)
+        note, sub = self.ours / "notes" / "sub" / "a.md", self.ours / "notes" / "sub"
+        rest, log = Path(f"{database}-wal.before-restore"), Path(f"{database}-wal")
+        gone = self.ours / "conversations" / "tombstones.jsonl"
+
+        def files():
+            return {str(path.relative_to(self.ours)): path.read_bytes() if path.is_file() else None for path in self.ours.rglob("*") if not path.name.endswith(".lock")}
+        ways = {
+            "nothing": (lambda: None, lambda: None, "hel"),
+            "a folder for a note": (lambda: (note.unlink(), note.mkdir()), lambda: (note.rmdir(), note.write_text("min note", encoding="utf-8")), "afvist"),
+            "a file for a folder of notes": (lambda: (shutil.rmtree(sub), sub.write_text("x", encoding="utf-8")), lambda: (sub.unlink(), sub.mkdir(), note.write_text("min note", encoding="utf-8")), "afvist"),
+            "what a restore that was cut off left": (lambda: rest.write_bytes(b"x"), rest.unlink, "afvist"),
+            "a folder for a log": (log.mkdir, log.rmdir, "afvist"),
+            "a list of deleted that cannot be read": (lambda: gone.write_text("{", encoding="utf-8"), gone.unlink, "afvist"),
+            "the notes gone": (lambda: shutil.rmtree(self.ours / "notes"), lambda: None, "hel"),
+        }
+        for what, (begin, end, right) in ways.items():
+            with self.subTest(what):
+                begin()
+                before = files()
+                came, told = self._run("look", *archive)
+                self.assertEqual((came, files()), ({"result": right}, before), told)
+                came, told = self._run("restore", *archive)
+                self.assertEqual(came, {"result": right}, told)
+                end()
+
     def test_it_is_the_very_folder_the_trial_made(self):
         _, archive, _ = self._backup()
         away = self.ours.with_name("was ours")
