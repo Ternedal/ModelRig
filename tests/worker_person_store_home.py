@@ -529,7 +529,7 @@ class Home(unittest.TestCase):
                 self.assertEqual(self.everybody(), {"?"})
                 self.assertRaises(person_registry.NotMoved, self.start)
                 self.assertRaisesRegex(OSError, "leads back", backup.create, str(self.root / "backups"))
-        ways = {"straight": ("real.json", True), "back out of one that is there": ("is/../real.json", True), "out of one that is not": ("absent/../real.json", os.name == "nt"),
+        ways = {"straight": ("real.json", True), "back out of one that is there": ("is/../real.json", True), "out of one that is not": ("absent/../real.json", False),
                 "to nothing": ("gone.json", False), "in a ring": ("alias.json", False)}
         for name, (to, leads) in ways.items():
             alias = self.data / "alias.json"
