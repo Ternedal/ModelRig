@@ -203,6 +203,137 @@ jobs:
     with:
       head_sha: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
+  # ADR-SYS-005 D15.16 (shadow). Next to a Stage B chain that runs in full,
+  # ask GitHub's own run history whether a green chain run on main could have
+  # stood in for this commit (scripts/stage_b_authority.py). The answer is
+  # read by stage-b-chain-shadow and by nothing else: this job gates nothing,
+  # and neither stage-b-slices nor stage-b-verdict waits for it.
+  #
+  # The candidate is data here, never code (review 6579505844, P2.1). The job
+  # has no checkout. The code that decides is main's own: it is taken out of
+  # main's git objects into an empty directory, held against main's tree byte
+  # for byte, and run with Python in isolated mode, so that neither the
+  # working directory nor the environment adds a module. The candidate's
+  # commit and trees are fetched as git objects, and no file of it is written
+  # out. A main that does not have the code yet (the pull request that brings
+  # it) is not asked.
+  #
+  # The permissions to read runs and checks are the job's. The token is handed
+  # to the asking step and to nothing else: no step persists it, and
+  # setup-python is given none.
+  #
+  # It runs under the condition of stage-b-slices, on the same runner image
+  # and Python as the chain jobs, so the environment it asks for is the one
+  # the chain is to run in; the shadow job holds that against where the chain
+  # did run. As in stage-b-chain-shadow, every step carries continue-on-error
+  # and its own time limit, and the job carries continue-on-error for what no
+  # step can catch: a red check here would read as a red Stage B.
+  stage-b-authority:
+    needs: [release-class]
+    if: >-
+      !cancelled() && (
+        (github.event_name != 'pull_request' && github.event_name != 'merge_group') ||
+        (github.event_name == 'merge_group' && needs.release-class.outputs.docs_only != 'true') ||
+        (github.event_name == 'pull_request' && github.event.action != 'closed' &&
+         github.event.pull_request.draft != true && needs.release-class.outputs.docs_only != 'true')
+      )
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      lookup: ${{ steps.ask.outputs.lookup }}
+      rule: ${{ steps.ask.outputs.rule }}
+      environment: ${{ steps.ask.outputs.environment }}
+    env:
+      EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          python-version: "3.12"
+          token: ""
+      # Main's own code, out of main's git objects, into a directory that holds
+      # nothing else. Commits and trees are fetched without file contents:
+      # main's first-parent line back to its first commit, and the tree of
+      # every commit on it (D15.2, D15.9). This step has no token.
+      - name: Take the code of main
+        id: code
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/stage-b-authority.XXXXXX")"
+          cd "$work"
+          git init --quiet .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main'
+          main="$(git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}')"
+          mkdir scripts
+          for path in scripts/stage_b_authority.py scripts/stage_b_chain.py scripts/release_fingerprint.py; do
+            entry="$(git ls-tree "$main" -- "$path")"
+            oid="$(printf '%s' "$entry" | cut -f1 | cut -d' ' -f3)"
+            if [ -z "$oid" ] || { [ "$entry" != "100644 blob $oid"$'\t'"$path" ] && [ "$entry" != "100755 blob $oid"$'\t'"$path" ]; }; then
+              echo "Main has no plain file \`$path\`: its code cannot be taken." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git cat-file blob "$oid" > "$path"
+            test "$(git hash-object --no-filters "$path")" = "$oid"
+          done
+          echo "dir=$work" >> "$GITHUB_OUTPUT"
+          echo "The code is the one main has at \`$main\`, taken out of its git objects." >> "$GITHUB_STEP_SUMMARY"
+      - name: Ask the run history
+        id: ask
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODE: ${{ steps.code.outputs.dir }}
+        run: |
+          set -euo pipefail
+          echo '### Stage B run-history authority (shadow, gates nothing)' >> "$GITHUB_STEP_SUMMARY"
+          # The code that runs is held against main once more, where it is used:
+          # three plain files, nothing beside them, each the bytes main's tip has.
+          ready=false
+          if [ -n "$CODE" ] && [ -d "$CODE/.git" ] && [ "$(ls -A "$CODE/scripts" 2> /dev/null | sort | tr '\n' ' ')" = "release_fingerprint.py stage_b_authority.py stage_b_chain.py " ]; then
+            ready=true
+            for path in scripts/stage_b_authority.py scripts/stage_b_chain.py scripts/release_fingerprint.py; do
+              if [ -L "$CODE/$path" ] || [ "$(git -C "$CODE" hash-object --no-filters "$path")" != "$(git -C "$CODE" rev-parse --verify --quiet "refs/remotes/origin/main:$path")" ]; then
+                ready=false
+              fi
+            done
+          fi
+          if [ "$ready" != "true" ]; then
+            echo "Not asked: the code of main is not at hand." >> "$GITHUB_STEP_SUMMARY"
+            echo "lookup=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cd "$CODE"
+          # The commit asked about, as git objects: its commits and trees. No file of it is written out.
+          if ! git fetch --quiet --no-tags --filter=blob:none origin "$EXPECTED_SHA" || [ "$(git rev-parse --verify --quiet "$EXPECTED_SHA^{commit}")" != "$EXPECTED_SHA" ]; then
+            echo "Not asked: the commit asked about could not be fetched." >> "$GITHUB_STEP_SUMMARY"
+            echo "lookup=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          environment="${ImageOS:-}-py$(python3 -I -c 'import platform; print(platform.python_version())')"
+          # Bounded below the step's own limit, so a question that hangs ends
+          # here as "no answer" and not as a step that said nothing.
+          timeout 420 python3 -I -B scripts/stage_b_authority.py ask "$EXPECTED_SHA" --environment="$environment" --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/stage-b-authority.json" || {
+            echo "Asked, and the tool gave no answer." >> "$GITHUB_STEP_SUMMARY"
+            echo "lookup=unreadable" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          {
+            echo '```json'
+            cat "$RUNNER_TEMP/stage-b-authority.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # ADR-SYS-003 D3 (Codex P1 on #2427): the merge queue must WAIT for Stage B.
   # The slice jobs are not required checks (their names vary per shard), so
@@ -236,10 +367,21 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
         run: bash scripts/stage_b_verdict.sh
 
-  # ADR-SYS-005 step 2 (shadow period). Next to a Stage B chain that ran in
-  # full, look up a verdict minted on main for byte-identical chain inputs and
-  # report whether reusing it would have agreed with this run. On a green push
-  # to main with no reusable verdict stored, mint one.
+  # ADR-SYS-005 step 2 (shadow period), on the run-history authority (D15.16).
+  # Next to a Stage B chain that ran in full, hold what stage-b-authority was
+  # told at the start of this run against how the chain ended, and say it in
+  # one notice on this job's check run, so the period can be counted
+  # (scripts/stage_b_shadow_report.py). Nothing is minted, stored or looked
+  # up: there is no record (D15.1).
+  #
+  # A yes is compared with the chain that ran, so the job reads where that
+  # chain's nine jobs say they ran and holds it against the environment the
+  # question was asked for: a green chain agrees with a yes only when the two
+  # are the same (review 6579505844, P2.2). That reading needs the permissions
+  # to read runs and checks, and so this job is built like the asking job: no
+  # checkout, main's own code out of main's git objects, the token in the one
+  # step that reports. When nothing was asked there is nothing to compare, and
+  # the one line that says so is written without any code.
   #
   # This job gates nothing. It is not in any job's needs. Every step carries
   # continue-on-error and its own time limit, so a step that fails or hangs
@@ -248,119 +390,118 @@ jobs:
   # steps' together, and the job carries continue-on-error for what no step
   # can catch (a lost runner), so that it cannot make the run red either. A
   # disagreement is a warning annotation and a line in the job summary.
-  #
-  # Only a green push to main mints (ADR-SYS-005 D5). Green means every other
-  # job of this run that a push runs: the job needs them all and asks each
-  # for success. A push whose core tests are red mints nothing, even with a
-  # green chain.
-  #
-  # Only main mints: a cache saved by a push to main is readable from every
-  # pull request, while a cache saved by a pull request is scoped to that pull
-  # request. `--allowed-ref refs/heads/main` states the same rule in the
-  # verifier. The key ends in the minting run, because a cache key is written
-  # once: a verdict that has aged out must be replaceable by a newer one, and
-  # restore-keys picks the most recently created match.
   stage-b-chain-shadow:
-    needs: [exact-head-core, release-class, stage-b-slices, stage-b-verdict]
+    needs: [stage-b-authority, stage-b-slices]
     if: >-
       !cancelled() &&
       (needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result == 'failure')
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     env:
       EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       # A red admission prefix (product code) says nothing about the chain, so
-      # that run is not held against a chain verdict.
+      # that run is not held against what the run history said.
       ACTUAL: ${{ needs.stage-b-slices.result == 'failure' && needs.stage-b-slices.outputs.admission_prefix == 'failure' && 'skipped' || needs.stage-b-slices.result }}
+      # Empty when the asking job did not get as far as an answer.
+      LOOKUP: ${{ needs.stage-b-authority.outputs.lookup }}
+      RULE: ${{ needs.stage-b-authority.outputs.rule }}
+      ASKED_IN: ${{ needs.stage-b-authority.outputs.environment }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        continue-on-error: true
-        timeout-minutes: 3
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         continue-on-error: true
         timeout-minutes: 3
         with:
           python-version: "3.12"
-      - name: Chain fingerprint and environment
-        id: chain
+          token: ""
+      # Main's own code, out of main's git objects, into a directory that holds
+      # nothing else. Commits and trees are fetched without file contents:
+      # main's first-parent line back to its first commit, and the tree of
+      # every commit on it (D15.2, D15.9). This step has no token.
+      - name: Take the code of main
+        id: code
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 3
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          python3 scripts/stage_b_chain.py fingerprint "$EXPECTED_SHA" > "$RUNNER_TEMP/stage-b-chain-fingerprint.json"
-          fingerprint="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["chain_fingerprint"])' "$RUNNER_TEMP/stage-b-chain-fingerprint.json")"
-          environment="${ImageOS:-unknown}-py$(python3 -c 'import platform; print(platform.python_version())')"
-          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-          echo "environment=$environment" >> "$GITHUB_OUTPUT"
-      - name: Look up a chain verdict minted on main
-        if: steps.chain.outputs.fingerprint != ''
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/stage-b-chain-verdict
-          key: modelrig-stage-b-chain-verdict-v1-${{ steps.chain.outputs.environment }}-${{ steps.chain.outputs.fingerprint }}-lookup
-          restore-keys: |
-            modelrig-stage-b-chain-verdict-v1-${{ steps.chain.outputs.environment }}-${{ steps.chain.outputs.fingerprint }}-
+          work="$(mktemp -d "$RUNNER_TEMP/stage-b-authority.XXXXXX")"
+          cd "$work"
+          git init --quiet .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main'
+          main="$(git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}')"
+          mkdir scripts
+          for path in scripts/stage_b_authority.py scripts/stage_b_chain.py scripts/release_fingerprint.py; do
+            entry="$(git ls-tree "$main" -- "$path")"
+            oid="$(printf '%s' "$entry" | cut -f1 | cut -d' ' -f3)"
+            if [ -z "$oid" ] || { [ "$entry" != "100644 blob $oid"$'\t'"$path" ] && [ "$entry" != "100755 blob $oid"$'\t'"$path" ]; }; then
+              echo "Main has no plain file \`$path\`: its code cannot be taken." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git cat-file blob "$oid" > "$path"
+            test "$(git hash-object --no-filters "$path")" = "$oid"
+          done
+          echo "dir=$work" >> "$GITHUB_OUTPUT"
+          echo "The code is the one main has at \`$main\`, taken out of its git objects." >> "$GITHUB_STEP_SUMMARY"
       - name: Shadow comparison
         id: shadow
-        if: steps.chain.outputs.fingerprint != ''
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 5
         shell: bash
         env:
-          ENVIRONMENT: ${{ steps.chain.outputs.environment }}
+          GH_TOKEN: ${{ github.token }}
+          CODE: ${{ steps.code.outputs.dir }}
         run: |
           set -uo pipefail
+          echo '### Stage B chain reuse (shadow, gates nothing)' >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$LOOKUP" ] || [ "$LOOKUP" = "none" ]; then
+            # Nothing was asked, so there is nothing to compare and no code to
+            # run: this is the one line that needs none.
+            case "$ACTUAL" in
+              success|failure|cancelled|skipped)
+                echo "::notice title=stage-b-chain-shadow::would-miss lookup=none rule=- actual=$ACTUAL authority=run-history environment=-"
+                echo "Nothing was asked; the chain ended $ACTUAL." >> "$GITHUB_STEP_SUMMARY"
+                ;;
+            esac
+            exit 0
+          fi
+          # The code that runs is held against main once more, where it is used:
+          # three plain files, nothing beside them, each the bytes main's tip has.
+          ready=false
+          if [ -n "$CODE" ] && [ -d "$CODE/.git" ] && [ "$(ls -A "$CODE/scripts" 2> /dev/null | sort | tr '\n' ' ')" = "release_fingerprint.py stage_b_authority.py stage_b_chain.py " ]; then
+            ready=true
+            for path in scripts/stage_b_authority.py scripts/stage_b_chain.py scripts/release_fingerprint.py; do
+              if [ -L "$CODE/$path" ] || [ "$(git -C "$CODE" hash-object --no-filters "$path")" != "$(git -C "$CODE" rev-parse --verify --quiet "refs/remotes/origin/main:$path")" ]; then
+                ready=false
+              fi
+            done
+          fi
+          if [ "$ready" != "true" ]; then
+            echo "No report: the code of main is not at hand." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cd "$CODE"
           # The runner starts bash with -e. Exit 3 is the disagreement this step
           # exists to report, so it must not end the step before the report.
           status=0
-          python3 scripts/stage_b_chain.py shadow --verdict "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json" --git-sha "$EXPECTED_SHA" --environment "$ENVIRONMENT" --allowed-ref refs/heads/main --actual "$ACTUAL" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?
+          timeout 240 python3 -I -B scripts/stage_b_authority.py shadow --lookup="$LOOKUP" --rule="$RULE" --actual="$ACTUAL" --asked-in="$ASKED_IN" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --sha "$EXPECTED_SHA" > "$RUNNER_TEMP/stage-b-chain-shadow.json" || status=$?
           cat "$RUNNER_TEMP/stage-b-chain-shadow.json"
           {
-            echo '### Stage B chain verdict (shadow, gates nothing)'
             echo '```json'
             cat "$RUNNER_TEMP/stage-b-chain-shadow.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          lookup="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("lookup", ""))' "$RUNNER_TEMP/stage-b-chain-shadow.json")"
-          echo "lookup=$lookup" >> "$GITHUB_OUTPUT"
           # One notice on this check run, so the shadow period can be counted
           # from the check runs (scripts/stage_b_shadow_report.py).
-          python3 scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true
+          python3 -I -B scripts/stage_b_chain.py shadow-notice --report "$RUNNER_TEMP/stage-b-chain-shadow.json" || true
           if [ "$status" = "3" ]; then
-            echo "::warning title=Stage B chain shadow::A reusable verdict exists for these chain inputs, but this full run did not succeed."
+            echo "::warning title=Stage B chain shadow::run-history: the run history said a green chain run on main could stand in for these chain inputs, but this full run did not succeed."
           fi
-      - name: Mint a chain verdict
-        id: mint
-        if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          needs.exact-head-core.result == 'success' &&
-          (needs.release-class.result == 'success' || needs.release-class.result == 'skipped') &&
-          needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&
-          steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        env:
-          ENVIRONMENT: ${{ steps.chain.outputs.environment }}
-        run: |
-          set -euo pipefail
-          rm -rf "$RUNNER_TEMP/stage-b-chain-verdict"
-          python3 scripts/stage_b_chain.py verdict-create --git-sha "$EXPECTED_SHA" --ref "$GITHUB_REF" --environment "$ENVIRONMENT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --all-jobs "$ACTUAL" --out "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"
-      - name: Store the chain verdict
-        if: steps.mint.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/stage-b-chain-verdict
-          key: modelrig-stage-b-chain-verdict-v1-${{ steps.chain.outputs.environment }}-${{ steps.chain.outputs.fingerprint }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   legacy-merge-tree-equivalence:
     if: github.event_name == 'pull_request' && github.event.action != 'closed'

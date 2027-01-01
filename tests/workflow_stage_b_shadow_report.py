@@ -51,13 +51,23 @@ def notice(message: str, title: str | None = None, level: str = "notice") -> dic
     return {"annotation_level": level, "title": chain.SHADOW_NOTICE_TITLE if title is None else title, "message": message, "path": ".github", "start_line": 1}
 
 
-AGREE = "agree lookup=reusable rule=- actual=success"
-DISAGREE = "disagree lookup=reusable rule=- actual=failure"
-MISS_NONE = "would-miss lookup=none rule=- actual=success"
-MISS_INPUTS = "would-miss lookup=not-reusable rule=fingerprint actual=success"
-MISS_AGE = "would-miss lookup=not-reusable rule=age actual=failure"
-NOT_COMPARABLE = "not-comparable lookup=reusable rule=- actual=skipped"
-WARNING = notice("A reusable verdict exists for these chain inputs, but this full run did not succeed.", tool.SHADOW_WARNING_TITLE, "warning")
+# The run-history authority's statements (ADR-SYS-005 D15.16): the ones the criterion is held against.
+V2 = " authority=run-history environment="
+AGREE = "agree lookup=reusable rule=- actual=success" + V2 + "same"
+DISAGREE = "disagree lookup=reusable rule=- actual=failure" + V2 + "same"
+MISS_NONE = "would-miss lookup=none rule=- actual=success" + V2 + "-"
+MISS_INPUTS = "would-miss lookup=not-reusable rule=pending actual=success" + V2 + "-"
+MISS_AGE = "would-miss lookup=not-reusable rule=age actual=failure" + V2 + "-"
+NOT_COMPARABLE = "not-comparable lookup=reusable rule=- actual=skipped" + V2 + "-"
+ELSEWHERE = "not-comparable lookup=reusable rule=- actual=success" + V2 + "differs"
+NOT_KNOWN = "not-comparable lookup=reusable rule=- actual=success" + V2 + "unknown"
+WARNING = notice("run-history: the run history said a green chain run on main could stand in for these chain inputs, but this full run did not succeed.", tool.SHADOW_WARNING_TITLE, "warning")
+# The record mechanism's (retired): the same lines without an authority's name, and its warning.
+OLD_AGREE = "agree lookup=reusable rule=- actual=success"
+OLD_DISAGREE = "disagree lookup=reusable rule=- actual=failure"
+OLD_MISS = "would-miss lookup=not-reusable rule=fingerprint actual=success"
+OLD_NOT_COMPARABLE = "not-comparable lookup=reusable rule=- actual=skipped"
+OLD_WARNING = notice("A reusable verdict exists for these chain inputs, but this full run did not succeed.", tool.SHADOW_WARNING_TITLE, "warning")
 
 
 class World:
@@ -160,11 +170,11 @@ result = result_of(world)
 check(result["runs_seen"] == 54 and result["runs_unfinished"] == 1 and result["statements"] == 42,
       f"every run is seen once; unfinished runs are counted, not read ({result['runs_seen']}, {result['runs_unfinished']}, {result['statements']})")
 check(result["outcomes"] == {"agree": 35, "disagree": 0, "would-miss": 6, "not-comparable": 1}, f"the four outcomes are counted: {result['outcomes']}")
-check(result["would_miss_by"] == {"none": 3, "not-reusable:age": 1, "not-reusable:fingerprint": 2} and list(result["would_miss_by"]) == sorted(result["would_miss_by"]),
+check(result["would_miss_by"] == {"none": 3, "not-reusable:age": 1, "not-reusable:pending": 2} and list(result["would_miss_by"]) == sorted(result["would_miss_by"]),
       f"would-miss is split by why, in a fixed order: {result['would_miss_by']}")
 check(result["without_statement"] == {"run-skipped": 6, "no-shadow-job": 1, "shadow-skipped": 4, "shadow-cancelled": 0, "no-notice": 0, "unreadable-notice": 0},
       f"runs without a statement are counted by why: {result['without_statement']}")
-check(result["criterion"] == {"min_agree": 30, "min_days": 7, "state": "met", "reason": "35 agreeing runs (at least 30) and no disagreement"},
+check(result["criterion"] == {"authority": "run-history", "min_agree": 30, "min_days": 7, "state": "met", "reason": "35 agreeing runs (at least 30) and no disagreement"},
       f"35 agreeing runs and no disagreement meet the criterion: {result['criterion']}")
 check(result["first_statement_at"] == "2027-01-04T08:00:00Z" and result["last_statement_at"] == "2027-01-06T08:00:00Z" and result["covered_days"] == 2.0,
       "the covered time runs from the first to the last statement")
@@ -182,9 +192,10 @@ bad = world.add([notice(DISAGREE), WARNING], hours=10, event="push")
 result = result_of(world)
 check(result["criterion"]["state"] == "disagreement" and result["outcomes"]["disagree"] == 1 and result["outcomes"]["agree"] == 100,
       f"one disagreement decides, whatever the number of agreeing runs: {result['criterion']}")
-check(result["disagreements"] == [{"run_id": bad["id"], "run_attempt": 1, "event": "push", "head_sha": bad["head_sha"], "created_at": bad["created_at"], "html_url": bad["html_url"]}],
-      "the disagreement is listed with its run, commit and address")
-check("1 run(s) where a reusable verdict stood next to a red chain" in result["criterion"]["reason"], "the reason says what a disagreement is")
+check(result["disagreements"] == [{"run_id": bad["id"], "run_attempt": 1, "event": "push", "head_sha": bad["head_sha"], "created_at": bad["created_at"], "html_url": bad["html_url"],
+                                   "authority": "run-history", "environment": "same"}],
+      "the disagreement is listed with its run, commit and address, whose it is, and what is known of the environment the chain ran in")
+check("1 run(s) where a yes stood next to a red chain" in result["criterion"]["reason"], "the reason says what a disagreement is")
 for label, annotations in (
     ("the notice alone", [notice(DISAGREE)]),
     ("the warning alone (an older workflow version)", [WARNING]),
@@ -229,6 +240,84 @@ check(result_of(World())["criterion"]["state"] == "not-yet" and result_of(World(
       "a period without runs is an answer: not yet")
 check(tool.EXIT == {"met": 0, "not-yet": 10, "disagreement": 20}, "the exit codes are pinned")
 
+# --- 3b. the two mechanisms are counted apart (review 6579505844, P2.3) ----------------------
+EMPTY = {"agree": 0, "disagree": 0, "would-miss": 0, "not-comparable": 0}
+
+
+def old_period(agree: int, *, spread_hours: float = 48.0, into: World | None = None) -> World:
+    world = World() if into is None else into
+    for n in range(agree):
+        world.add([notice(OLD_AGREE)], hours=spread_hours * n / max(agree - 1, 1))
+    return world
+
+
+result = result_of(old_period(35))
+check(result["criterion"]["state"] == "not-yet" and result["statements"] == 0 and result["outcomes"] == EMPTY and result["first_statement_at"] is None and result["covered_days"] == 0.0,
+      f"P2.3: 35 agreeing statements of the record mechanism, and none of the run-history authority: nothing is counted towards the criterion ({result['criterion']})")
+check(result["record"] == {"statements": 35, "outcomes": {**EMPTY, "agree": 35}, "would_miss_by": {}, "first_statement_at": "2027-01-04T08:00:00Z", "last_statement_at": "2027-01-06T08:00:00Z"}
+      and result["criterion"]["reason"] == "0 agreeing run(s) of 30, 0.0 days of 7 covered, no disagreement; 35 statement(s) of the record mechanism in the period are not counted",
+      "P2.3: they are listed as what they are, and the reason says they are not counted")
+check(result_of(old_period(5, spread_hours=8 * 24))["criterion"]["state"] == "not-yet", "P2.3: nor do nine days of the record mechanism's agreements make a week of the run-history authority's")
+world = old_period(40, spread_hours=8 * 24, into=period(29))
+result = result_of(world)
+check(result["criterion"]["state"] == "not-yet" and result["outcomes"]["agree"] == 29 and result["record"]["outcomes"]["agree"] == 40 and result["covered_days"] == 2.0 and result["statements"] == 29
+      and result["criterion"]["reason"] == "29 agreeing run(s) of 30, 2.0 days of 7 covered, no disagreement; 40 statement(s) of the record mechanism in the period are not counted",
+      f"P2.3: a mixed period, 29 agreeing statements of the run-history authority over two days and 40 of the record mechanism over eight: not yet, on the count and on the days ({result['criterion']['reason']})")
+world = old_period(40, spread_hours=8 * 24, into=period(1, spread_hours=0))
+check(result_of(world)["criterion"]["state"] == "not-yet" and result_of(world)["covered_days"] == 0.0, "P2.3: one agreeing statement of the run-history authority in a week of the record mechanism's: the covered time is the run-history authority's own")
+world = old_period(5, into=period(30))
+result = result_of(world)
+check(result["criterion"]["state"] == "met" and result["criterion"]["reason"] == "30 agreeing runs (at least 30) and no disagreement; 5 statement(s) of the record mechanism in the period are not counted",
+      "P2.3: 30 agreeing statements of the run-history authority meet the criterion by themselves; what the record mechanism said beside them is named and not counted")
+world = period(40)
+bad = world.add([notice(OLD_DISAGREE), OLD_WARNING], hours=3)
+result = result_of(world)
+check(result["criterion"]["state"] == "disagreement" and result["criterion"]["reason"] == "1 run(s) where a yes of the record mechanism stood next to a red chain; step 3 waits until each is explained"
+      and result["outcomes"] == {**EMPTY, "agree": 40} and result["record"]["outcomes"] == {**EMPTY, "disagree": 1}
+      and result["disagreements"] == [{"run_id": bad["id"], "run_attempt": 1, "event": "pull_request", "head_sha": bad["head_sha"], "created_at": bad["created_at"], "html_url": bad["html_url"], "authority": "record", "environment": None}],
+      "P2.3: a disagreement of the record mechanism is kept, listed as its own, and stops the criterion until it is explained: it is about what both mechanisms rest on")
+for label, annotations, authority, environment in (
+    ("the record mechanism's warning alone (an older workflow version)", [OLD_WARNING], "record", None),
+    ("the run-history authority's warning alone", [WARNING], "run-history", "unknown"),
+    ("the record mechanism's notice and warning", [notice(OLD_DISAGREE), OLD_WARNING], "record", None),
+    ("the run-history authority's notice, where the chain ran elsewhere, and its warning", [notice(DISAGREE.replace("=same", "=differs")), WARNING], "run-history", "differs"),
+    ("a notice of the record mechanism next to a warning: the notice says whose it is", [notice(OLD_AGREE), WARNING], "record", None),
+    ("a notice of the run-history authority next to the record mechanism's warning", [notice(AGREE), OLD_WARNING], "run-history", "unknown"),
+):
+    world = World()
+    world.add(annotations, hours=1)
+    result = result_of(world)
+    check(len(result["disagreements"]) == 1 and (result["disagreements"][0]["authority"], result["disagreements"][0]["environment"]) == (authority, environment)
+          and result["criterion"]["state"] == "disagreement" and (result["outcomes"]["disagree"], result["record"]["outcomes"]["disagree"]) == ((1, 0) if authority == "run-history" else (0, 1)),
+          f"P2.3: a disagreement from {label} is counted once, for {authority}")
+world = World()
+for message in (MISS_NONE, OLD_MISS, OLD_MISS, OLD_NOT_COMPARABLE, NOT_COMPARABLE, ELSEWHERE, ELSEWHERE, NOT_KNOWN):
+    world.add([notice(message)], hours=1)
+result = result_of(world)
+check(result["would_miss_by"] == {"none": 1} and result["record"]["would_miss_by"] == {"not-reusable:fingerprint": 2} and result["outcomes"] == {**EMPTY, "would-miss": 1, "not-comparable": 4}
+      and result["record"]["outcomes"] == {**EMPTY, "would-miss": 2, "not-comparable": 1} and result["statements"] == 5 and result["record"]["statements"] == 3,
+      "P2.3: what would have been missed, and what could not be compared, is counted for each mechanism by itself")
+check(result["not_comparable_by"] == {"chain:skipped": 1, "environment:differs": 2, "environment:unknown": 1},
+      "P2.2: a yes that could not be compared says why: the chain did not finish, ran in another environment than was asked for, or in one that is not known")
+world = period(29)
+for message in (ELSEWHERE,) * 5 + (NOT_KNOWN,) * 5:
+    world.add([notice(message)], hours=2)
+check(result_of(world)["criterion"]["state"] == "not-yet" and result_of(world)["outcomes"]["agree"] == 29, "P2.2: a yes next to a green chain that ran elsewhere, or nobody knows where, is not an agreeing run")
+world = period(3)
+for message in ("agree lookup=reusable rule=- actual=success authority=cache environment=same", "agree lookup=reusable rule=- actual=success authority=record environment=-",
+                "agree lookup=reusable rule=- actual=success authority=run-history", "agree lookup=reusable rule=- actual=success authority=run-history environment=differs"):
+    world.add([notice(message)], hours=2)
+result = result_of(world)
+check(result["without_statement"]["unreadable-notice"] == 4 and result["outcomes"]["agree"] == 3 and result["record"]["statements"] == 0,
+      "P2.3: a line that names another authority, names the record mechanism, names no environment or agrees where the chain ran elsewhere is no statement of either mechanism")
+code, out, err = cli(old_period(4, into=period(35)), "--since", "2027-01-04")
+check(code == 0 and "with a statement of the run-history authority 35" in out and "  the record mechanism (retired), not counted: 4 statement(s): agree 4   disagree 0   would-miss 0   not-comparable 0" in out,
+      "P2.3: the printed report says which mechanism its numbers are of, and shows the record mechanism's on a line of their own")
+check(tool.judge({**EMPTY, "agree": 30}, 2.0, 30, 7, {**EMPTY, "agree": 99})[0] == "met" and tool.judge({**EMPTY, "agree": 29}, 9.0, 30, 7, {**EMPTY, "agree": 99})[0] == "met"
+      and tool.judge({**EMPTY, "agree": 0}, 0.0, 30, 7, {**EMPTY, "agree": 99})[0] == "not-yet" and tool.judge({**EMPTY, "agree": 99}, 9.0, 30, 7, {**EMPTY, "disagree": 1})[0] == "disagreement"
+      and tool.SCHEMA == "kaliv-stage-b-shadow-report/v2" and (tool.AUTHORITY, tool.RETIRED) == ("run-history", "record") == tuple(reversed(chain_authorities := __import__("stage_b_chain").SHADOW_AUTHORITIES)),
+      "P2.3: the criterion is judged on the run-history authority's own outcomes; the record mechanism's agreements move nothing, its disagreement stops it; the schema says the report changed")
+
 # --- 4. runs without a readable statement ---------------------------------------------------
 for label, annotations, bucket in (
     ("no annotation at all", [], "no-notice"),
@@ -271,7 +360,7 @@ check(result["criterion"]["state"] == "disagreement" and result["outcomes"]["dis
       "a disagreement warning from a shadow job that was then cancelled is still a disagreement")
 world = period(30)
 world.add([notice(f"n{n}", "other") for n in range(130)] + [notice(MISS_INPUTS)], hours=2)
-check(result_of(world)["would_miss_by"] == {"not-reusable:fingerprint": 1}, "a notice on the second page of annotations is read")
+check(result_of(world)["would_miss_by"] == {"not-reusable:pending": 1}, "a notice on the second page of annotations is read")
 world = period(30)
 late = world.add([notice(DISAGREE)], hours=2, attempt=2)
 world.jobs[(late["id"], 1)] = [{"id": 7, "name": tool.SHADOW_JOB, "conclusion": "success"}]
@@ -362,9 +451,9 @@ world = period(40)
 world.add([WARNING], hours=4)
 world.add([notice(MISS_INPUTS)], hours=5)
 code, out, err = cli(world, "--since", "2027-01-04")
-check(code == 20 and "  DISAGREE run " in out and "DISAGREEMENT: 1 run(s)" in out and "    would-miss because not-reusable:fingerprint: 1" in out, f"a disagreement: exit 20, and the run is named ({code})")
+check(code == 20 and "  DISAGREE (run-history) run " in out and "DISAGREEMENT: 1 run(s)" in out and "    would-miss because not-reusable:pending: 1" in out, f"a disagreement: exit 20, and the run is named, with the mechanism it is of ({code})")
 code, out, err = cli(period(35), "--since", "2027-01-04", "--json")
-check(code == 0 and json.loads(out)["schema"] == tool.SCHEMA and json.loads(out)["criterion"]["state"] == "met" and out.startswith('{\n  "covered_days": 2.0,\n'),
+check(code == 0 and json.loads(out)["schema"] == tool.SCHEMA and json.loads(out)["criterion"]["state"] == "met" and out.startswith('{\n  "authority": "run-history",\n  "covered_days": 2.0,\n'),
       "--json prints the report itself, sorted and indented")
 code, out, err = cli(period(2), "--since", "2027-01-04", "--min-agree", "2")
 check(code == 0, "--min-agree reaches the criterion")

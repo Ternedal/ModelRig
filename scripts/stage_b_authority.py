@@ -68,6 +68,9 @@ Usage::
     python scripts/stage_b_authority.py accept --fingerprint <f> --environment <key> [<file>]
     python scripts/stage_b_authority.py look-back --as-of <UTC> [<sha>]   # never a verdict
     python scripts/stage_b_authority.py fingerprint-of <sha>              # via the API
+    python scripts/stage_b_authority.py ask --environment <key> [--outputs <file>] [<sha>]   # the wiring: decide, then accept
+    python scripts/stage_b_authority.py shadow --lookup <word> --rule <rule> --actual <result> \\
+        [--asked-in <key> --run-id <n> --run-attempt <n> --sha <sha>]
 
 ``decide`` prints one JSON object and exits 0 whatever happened: "no" is an
 answer, and so is every answer GitHub gave that could not be used. ``accept``
@@ -77,6 +80,15 @@ for a whole, fresh yes for exactly these inputs and this environment, and
 not where the answer came from: the caller must hand it an answer that a
 trusted step of the same job has just made. Both exit 2 only when called
 wrongly. Read-only.
+
+``ask`` is how the workflow asks (ADR D15.16): it decides and hands the answer
+to ``accept`` in the same process, and prints the answer with one word for
+what a job that may reuse would do with it; with ``--outputs`` it also writes
+the word, the rule of a no and the asker's environment as lines for the job's
+outputs. ``shadow`` holds that word against the full run that happened and
+exits 3 when a yes stood next to a red chain. For a yes it reads where the
+nine jobs of that run say they ran, and a green chain agrees only when that is
+the asker's environment. Neither gates anything.
 """
 from __future__ import annotations
 
@@ -172,6 +184,16 @@ Api = Callable[[str], Any]
 _OID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _REPO = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+# An environment that was identified: a runner image and a whole Python version (D15.6). A key whose image is
+# not known ("unknown-py3.12.1", "-py3.12.1") or whose Python is not whole is a plain key and names no environment.
+_KNOWN_ENVIRONMENT = re.compile(r"^(?!unknown-)[A-Za-z0-9][A-Za-z0-9._-]*-py[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.]*$")
+
+
+def known_environment(key: object) -> bool:
+    """Does this key name an identified environment? Two jobs that both could not say where they ran did not run in the same place."""
+    return isinstance(key, str) and bool(chain._ENVIRONMENT.fullmatch(key)) and bool(_KNOWN_ENVIRONMENT.fullmatch(key))  # fullmatch: "$" alone lets a trailing newline by
 
 
 class AuthorityError(RuntimeError):
@@ -894,13 +916,35 @@ def environment_of(api: Api, repo: str, green: Mapping[str, Any]) -> tuple[str |
     for name in chain.REQUIRED_CHAIN_JOBS:
         notes = notices_of(api, repo, green["job_ids"][name], run_id=green["run_id"], git_sha=green["git_sha"], name=f"{green['caller']} / {name}")
         said = [note["message"].strip() for note in notes if note["title"] == ENVIRONMENT_NOTICE_TITLE and note["level"] == "notice"]
-        if len(said) != 1 or not chain._ENVIRONMENT.match(said[0]):
+        if len(said) != 1 or not known_environment(said[0]):
             return None, f"{name} reported no single environment"
         seen[name] = said[0]
     kinds = sorted(set(seen.values()))
     if len(kinds) != 1:
         return None, f"the jobs ran in {len(kinds)} environments: {', '.join(kinds)}"
     return kinds[0], "one environment"
+
+
+def chain_environment(api: Api, repo: str, run_id: object, attempt: object, sha: object, *, caller: str = SOURCES[0].caller) -> tuple[str | None, str]:
+    """The one environment the nine chain jobs of one attempt of one run reported, or None and why not. Never an exception.
+
+    For the shadow (D15.16): a yes is held against the chain that ran next to
+    it, and that chain says itself where it ran. The reports are read the way
+    a source's are (``environment_of``): one notice from each of the nine check
+    runs, bound to its job.
+    """
+    try:
+        run = {"id": _number(run_id, "the run"), "head_sha": _oid(sha, "the commit")}
+        jobs = jobs_of(api, repo, run, _number(attempt, "the attempt"))
+        ids = {}
+        for name in chain.REQUIRED_CHAIN_JOBS:
+            mine = [job for job in jobs if job["name"] == f"{caller} / {name}"]
+            if len(mine) != 1:  # whether it has ended, its check run says (notices_of)
+                return None, f"{name} is not one job of this attempt"
+            ids[name] = mine[0]["id"]
+        return environment_of(api, repo, {"job_ids": ids, "run_id": run["id"], "git_sha": run["head_sha"], "caller": caller})
+    except Exception as exc:  # noqa: BLE001 - whatever went wrong, the environment is not known
+        return None, f"not readable: {exc}"[:200]
 
 
 # --------------------------------------------------------------- verdicts ---
@@ -1012,7 +1056,7 @@ def decide(api: Api, repo: str, sha: str, environment: str, *, now: datetime, ro
     try:
         if not isinstance(repo, str) or not _REPO.match(repo) or not isinstance(sha, str) or not sha or not isinstance(root, Path):
             raise AuthorityError("called without a repository, a commit or a clone")
-        if not isinstance(environment, str) or not chain._ENVIRONMENT.match(environment):
+        if not known_environment(environment):
             raise AuthorityError("called without the environment of the runner that asks")
         if isinstance(max_age_days, bool) or not isinstance(max_age_days, int) or not MAX_AGE_DAYS[0] <= max_age_days <= MAX_AGE_DAYS[1]:
             raise AuthorityError(f"the age limit must be {MAX_AGE_DAYS[0]} to {MAX_AGE_DAYS[1]} days")
@@ -1107,6 +1151,76 @@ def accept(text: object, *, fingerprint: str, environment: str, now: datetime, w
         return False, f"not a usable verdict: {exc}"[:200]
 
 
+# ----------------------------------------------------------------- wiring ---
+def ask(api: Api, repo: str, sha: str, environment: str, *, clock: Callable[[], datetime], root: Path, main_ref: str = MAIN_REF, max_age_days: int = chain.DEFAULT_MAX_AGE_DAYS) -> dict:
+    """One question, and what a job that may reuse would do with the answer: ``decide``, then ``accept`` on the answer just made.
+
+    For the wiring (ADR-SYS-005 D15.16). The answer does not leave this
+    process between the two: it is read from no file, cache or output. The
+    inputs ``accept`` binds the answer to are the asker's own reckoning, not
+    the answer's word for them. What comes out is the answer and one of three
+    words for it, the ones the shadow notice already has:
+
+    * ``reusable``: a whole, fresh yes for exactly these inputs and this
+      environment;
+    * ``not-reusable``: a whole no, with its rule;
+    * ``unreadable``: not a verdict, or a yes that ``accept`` does not take.
+
+    The fourth word, ``none``, is the wiring's own: nothing was asked. With the
+    word comes the environment the asker named, when it is an identified one:
+    the shadow holds it against the chain that ran.
+    """
+    said = decide(api, repo, sha, environment, now=clock(), root=root, main_ref=main_ref, max_age_days=max_age_days)
+    try:
+        mine = chain.compute(root, sha)["chain_fingerprint"]
+        taken, why = accept(json.dumps(said, sort_keys=True), fingerprint=mine, environment=environment, now=clock())
+    except Exception as exc:  # noqa: BLE001 - the asker cannot say what it asks about: nothing is taken
+        taken, why = False, f"not a usable verdict: {exc}"[:200]
+    asked_in = environment if known_environment(environment) else None
+    if taken:
+        return {"lookup": "reusable", "rule": None, "why": why, "environment": asked_in, "verdict": said}
+    try:
+        no = check_verdict(said)["reuse"] is False
+    except Exception:  # noqa: BLE001
+        no = False
+    return {"lookup": "not-reusable" if no else "unreadable", "rule": said["rule"] if no else None, "why": why, "environment": asked_in, "verdict": said}
+
+
+def shadow(lookup: object, rule: object, actual: object, *, asked_in: object = None, ran_in: object = None) -> dict:
+    """What the asking job said, held against the full chain run that happened: the report ``chain.shadow_notice`` writes as one line.
+
+    The two words come through a job output, as text. Empty text is nothing
+    said: ``none`` (the asking job did not ask, or did not get that far).
+    Anything else that is not one of the words, or does not hang together, is
+    ``unreadable``. Neither is ever a yes.
+
+    A yes is compared with the chain that ran, and that comparison is only of
+    the same thing when the chain ran where the asker asked for (P2.2 of
+    review 6579505844). ``asked_in`` is the asker's environment and ``ran_in``
+    the one the chain's nine jobs reported (``chain_environment``):
+
+    * ``same``: both identified, and equal;
+    * ``differs``: both identified, and not equal;
+    * ``unknown``: either is missing or is not an identified environment.
+
+    A green chain agrees with a yes only when they are the same. A red chain
+    next to a yes is a disagreement whatever is known of the environment: it
+    is never dropped for want of evidence, and the environment is part of its
+    explanation.
+    """
+    if actual not in chain.ACTUAL_RESULTS:
+        raise AuthorityError("actual must be one of " + ", ".join(chain.ACTUAL_RESULTS))
+    lookup, rule = "none" if lookup == "" else lookup, None if rule == "" else rule
+    if not isinstance(lookup, str) or lookup not in chain.SHADOW_LOOKUPS or ((isinstance(rule, str) and rule in RULES) if lookup == "not-reusable" else rule is None) is not True:
+        lookup, rule = "unreadable", None
+    environment = None
+    if lookup == "reusable" and actual in ("success", "failure"):
+        known = known_environment(asked_in) and known_environment(ran_in)
+        environment = "unknown" if not known else "same" if asked_in == ran_in else "differs"
+    return {"ok": True, "actual": actual, "lookup": lookup, "rule": rule, "outcome": chain.run_history_outcome(lookup, actual, environment), "authority": "run-history", "environment": environment,
+            "asked_in": asked_in if isinstance(asked_in, str) and asked_in else None, "ran_in": ran_in if isinstance(ran_in, str) and ran_in else None}
+
+
 def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Path | None = None, now: datetime | None = None) -> int:
     api = gh_api if api is None else api
     root = ROOT if root is None else root
@@ -1132,8 +1246,37 @@ def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Pat
     four = sub.add_parser("fingerprint-of")
     four.add_argument("sha")
     four.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    five = sub.add_parser("ask")
+    five.add_argument("sha", nargs="?", default="HEAD")
+    five.add_argument("--environment", required=True)
+    five.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    five.add_argument("--main-ref", default=MAIN_REF)
+    five.add_argument("--max-age-days", type=int, default=chain.DEFAULT_MAX_AGE_DAYS)
+    five.add_argument("--outputs")
+    six = sub.add_parser("shadow")
+    six.add_argument("--lookup", default="")
+    six.add_argument("--rule", default="")
+    six.add_argument("--actual", required=True)
+    six.add_argument("--asked-in", default="")
+    six.add_argument("--run-id", type=int)
+    six.add_argument("--run-attempt", type=int)
+    six.add_argument("--sha", default="")
+    six.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     args = parser.parse_args(list(argv) if argv is not None else None)
-    now = datetime.now(timezone.utc).replace(microsecond=0) if now is None else now
+    clock = (lambda: datetime.now(timezone.utc).replace(microsecond=0)) if now is None else (lambda: now)
+    now = clock()
+    if args.command == "shadow":
+        try:
+            report = shadow(args.lookup, args.rule, args.actual)
+            if report["environment"] is not None:
+                # A yes next to a chain that ended: read where that chain's nine jobs say they ran. Only then is GitHub asked.
+                ran_in, why = chain_environment(api, args.repo, args.run_id, args.run_attempt, args.sha) if _REPO.match(args.repo) else (None, "no repository named")
+                report = {**shadow(args.lookup, args.rule, args.actual, asked_in=args.asked_in, ran_in=ran_in), "ran_in_why": why}
+        except AuthorityError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return chain.SHADOW_DISAGREE_EXIT if report["outcome"] == "disagree" else 0
     if args.command == "accept":
         if not _HEX64.match(args.fingerprint) or not chain._ENVIRONMENT.match(args.environment) or not 1 <= args.window_minutes <= LANDING_WINDOW.total_seconds() // 60:
             print(f"--fingerprint must be 64 hex digits, --environment a plain key and --window-minutes 1 to {int(LANDING_WINDOW.total_seconds() // 60)}", file=sys.stderr)
@@ -1172,6 +1315,14 @@ def main(argv: Iterable[str] | None = None, *, api: Api | None = None, root: Pat
     if not chain._ENVIRONMENT.match(args.environment):
         print("--environment must be a plain key", file=sys.stderr)
         return 2
+    if args.command == "ask":
+        asked = ask(api, args.repo, args.sha, args.environment, clock=clock, root=root, main_ref=args.main_ref, max_age_days=args.max_age_days)
+        print(json.dumps(asked, indent=2, sort_keys=True))
+        if args.outputs:
+            # The two words and the asker's environment as a job's outputs (GITHUB_OUTPUT), written last: a question that did not get this far has said nothing.
+            with open(args.outputs, "a", encoding="utf-8") as outputs:
+                outputs.write(f"lookup={asked['lookup']}\nrule={asked['rule'] or ''}\nenvironment={asked['environment'] or ''}\n")
+        return 0
     print(json.dumps(decide(api, args.repo, args.sha, args.environment, now=now, root=root, main_ref=args.main_ref, max_age_days=args.max_age_days), indent=2, sort_keys=True))
     return 0
 
