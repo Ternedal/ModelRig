@@ -732,7 +732,56 @@ jobs:
           python tests/workflow_repository_authority_wrapper.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  # The Ollama egress lock contract on real Windows, in four parts on four machines.
+  # It is one script of 21 sections and takes 20 to 24 minutes in one piece, which was
+  # what every push waited for. tests/support/windows_ollama_egress_lock_parts.py runs
+  # the same script with the sections a part leaves out made blank, and fails a part
+  # unless every section it runs passed at least the checks it passes in the whole
+  # contract. This job is not a required check by itself: test-windows-tool-isolation
+  # needs it, asks for its success and judges the four summaries together.
+  test-windows-egress-lock:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [rules, watchdog, pull, lease]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install worker deps
+        run: pip install -r worker/requirements.txt
+
+      - name: One part of the Ollama egress lock contract
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PYTHONPATH = "worker;devcontrol/src"
+          python -u tests/support/windows_ollama_egress_lock_parts.py run --part $env:PART --summary "$env:RUNNER_TEMP/egress-lock-parts/$env:PART.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Keep the summary of the part
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: egress-lock-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/egress-lock-parts/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Needs the egress lock parts and runs also when one of them failed: a job that is
+  # skipped because a needed job failed would count as passed where this check is
+  # required. Its first steps fail unless all four parts succeeded and their summaries,
+  # taken together, prove every section of the contract.
   test-windows-tool-isolation:
+    needs: [test-windows-egress-lock]
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -740,6 +789,27 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
+      - name: Every part of the Ollama egress lock contract succeeded
+        shell: pwsh
+        env:
+          PARTS_RESULT: ${{ needs.test-windows-egress-lock.result }}
+        run: |
+          if ($env:PARTS_RESULT -ne "success") { throw "the parts of the egress lock contract ended '$env:PARTS_RESULT', not 'success'" }
+
+      - name: Fetch the summaries of the parts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: egress-lock-part-*
+          path: ${{ runner.temp }}/egress-lock-parts
+          merge-multiple: true
+
+      - name: The parts together prove the whole Ollama egress lock contract
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python tests/support/windows_ollama_egress_lock_parts.py verdict "$env:RUNNER_TEMP/egress-lock-parts"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install worker deps
         run: pip install -r worker/requirements.txt
@@ -772,8 +842,6 @@ jobs:
           python tests/support/windows_media_preflight_contract.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/support/windows_lease_dir_acl_contract.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/support/windows_ollama_egress_lock_contract.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/support/windows_media_env_set_contract.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

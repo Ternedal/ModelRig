@@ -881,6 +881,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_voicerig_cross_repo_contract.py`
 - `tests/workflow_wav_check.py`
 - `tests/workflow_web_research_parity.py`
+- `tests/workflow_windows_egress_lock_parts.py`
 - `tests/workflow_windows_lease_dir_acl_junction.py`
 - `tests/workflow_worker_entrypoints.py`
 - `tests/workflow_worker_package_parity.py`
