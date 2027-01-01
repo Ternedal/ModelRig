@@ -917,7 +917,9 @@ native_windows_contracts = (
     "tests/support/windows_media_work_area_contract.py",
     "tests/support/windows_media_preflight_contract.py",
     "tests/support/windows_lease_dir_acl_contract.py",
-    "tests/support/windows_ollama_egress_lock_contract.py",
+    # Run in four parts by the runner beside it; tests/workflow_windows_egress_lock_parts.py
+    # holds that the runner is bound to the contract and that the parts cover all of it.
+    "tests/support/windows_ollama_egress_lock_parts.py",
     "tests/support/windows_media_env_set_contract.py",
     "tests/workflow_media_release_preflight.py",
     "tests/worker_media_staged_video_sink.py",
