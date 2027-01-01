@@ -25,8 +25,22 @@ permissions:
   contents: read
 
 jobs:
-  exact-head-core:
+  # The repository's Python suite on the exact head, in five shards on five machines.
+  # It is the same loop over the same files as before, one test after another on each
+  # machine; a shard runs every fifth file, counted in the loop's own order. In one job
+  # the suite took 15 to 18 minutes, and it is what a pull request waits for after it is
+  # marked ready. This job is not a required check by itself: exact-head-core needs it,
+  # asks for its success, and checks from the shards' own records that every file of the
+  # suite was run exactly once, by the shard the loop gives it to, on this commit, and
+  # ended 0. Everything a shard writes is under its own RUNNER_TEMP: one of the suite's
+  # tests runs this very script on a stand-in tree, and must not touch the log of the
+  # run it is part of.
+  exact-head-suite:
     if: github.event_name != 'pull_request' || github.event.action != 'closed'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,6 +57,152 @@ jobs:
             exit 1
           }
           echo "exact checkout authority: $actual"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.23"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install worker deps
+        run: pip install -r worker/requirements.txt --break-system-packages
+      - name: Install exact DevControl packaging toolchain
+        run: pip install --quiet build==1.3.0 wheel==0.46.2 setuptools==75.8.2 --break-system-packages
+
+      - name: Build backend
+        run: cd backend && go build -o /tmp/modelrig-server ./cmd/modelrig-server
+
+      - name: Full repository Python suite on exact head, one shard
+        env:
+          MODELRIG_BIN: /tmp/modelrig-server
+          PYTHONUNBUFFERED: "1"
+          EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: "5"
+        shell: bash
+        run: |
+          set -o pipefail
+          case "$SHARD:$SHARDS" in
+            [1-9]:[1-9]) [ "$SHARD" -le "$SHARDS" ] || { echo "shard $SHARD of $SHARDS is not a shard" >&2; exit 1; } ;;
+            *) echo "SHARD and SHARDS must each be one digit from 1 to 9, got '$SHARD' and '$SHARDS'" >&2; exit 1 ;;
+          esac
+          record="$RUNNER_TEMP/exact-head-suite/shard-$SHARD-of-$SHARDS.tsv"
+          mkdir -p "$(dirname "$record")"
+          printf '#\t%s\t%s\t%s\n' "$EXPECTED_SHA" "$SHARD" "$SHARDS" > "$record"
+          log="$RUNNER_TEMP/exact-head-python.log"
+          : > "$log"
+          status=0
+          index=0
+          ran=0
+          for f in tests/backend_*.py tests/e2e.py tests/worker_*.py tests/workflow_*.py; do
+            [ -e "$f" ] || continue
+            if [ "$f" = "tests/workflow_stage_b_physical_gate.py" ]; then
+              echo "DELEGATED: $f -> _stage_b_slices.yml"
+              continue
+            fi
+            index=$((index + 1))
+            if [ $(( (index - 1) % SHARDS + 1 )) -ne "$SHARD" ]; then
+              continue
+            fi
+            ran=$((ran + 1))
+            echo "::group::$f"
+            echo "===== $f =====" | tee -a "$log"
+            timeout_seconds=1200
+            echo "TIMEOUT_BOUND: $f ${timeout_seconds}s" | tee -a "$log"
+            started_at="$(date +%s)"
+            set +e
+            timeout --signal=TERM --kill-after=30s "${timeout_seconds}s" env PYTHONPATH=worker PYTHONUNBUFFERED=1 python3 -u "$f" 2>&1 | tee -a "$log"
+            test_status=${PIPESTATUS[0]}
+            set -e
+            elapsed=$(( $(date +%s) - started_at ))
+            echo "TIMING: $f ${elapsed}s (exit $test_status)" | tee -a "$log"
+            printf '%s\t%s\t%s\n' "$f" "$test_status" "$elapsed" >> "$record"
+            if [ "$test_status" -ne 0 ]; then
+              status=$test_status
+              if [ "$test_status" -eq 124 ] || [ "$test_status" -eq 137 ]; then
+                echo "TIMEOUT: $f exceeded ${timeout_seconds}s per-file bound" | tee -a "$log"
+              fi
+              echo "FAILED: $f (exit $status)" | tee -a "$log"
+              echo "::endgroup::"
+              break
+            fi
+            echo "::endgroup::"
+          done
+          echo "SHARD: $SHARD of $SHARDS ran $ran of the $index tests of the suite (exit $status)"
+          exit "$status"
+
+      - name: Upload exact-head failed Python log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exact-head-python-failure-${{ matrix.shard }}
+          path: ${{ runner.temp }}/exact-head-python.log
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep the record of what the shard ran
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exact-head-suite-${{ matrix.shard }}
+          path: ${{ runner.temp }}/exact-head-suite/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Needs the suite's shards and runs also when one of them failed: a job that is
+  # skipped because a needed job failed would count as passed where this check is
+  # required. Its first steps after the checkout fail unless every shard succeeded and
+  # the shards' records, taken together, are the whole suite on this commit.
+  exact-head-core:
+    needs: [exact-head-suite]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || github.event.action != 'closed')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - name: Assert exact checkout authority
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$EXPECTED_SHA" || {
+            echo "checkout authority mismatch: expected $EXPECTED_SHA, got $actual" >&2
+            exit 1
+          }
+          echo "exact checkout authority: $actual"
+
+      - name: Every shard of the Python suite succeeded
+        shell: bash
+        env:
+          SUITE_RESULT: ${{ needs.exact-head-suite.result }}
+        run: |
+          if [ "$SUITE_RESULT" != "success" ]; then
+            echo "the shards of the Python suite ended '$SUITE_RESULT', not 'success'" >&2
+            exit 1
+          fi
+          echo "the shards of the Python suite ended: $SUITE_RESULT"
+
+      - name: Fetch the records of the shards
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: exact-head-suite-*
+          path: ${{ runner.temp }}/exact-head-suite
+          merge-multiple: true
+
+      - name: The shards together ran every test of the suite once, on this commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 scripts/python_suite_shards.py verdict --records "$RUNNER_TEMP/exact-head-suite" --shards 5 --sha "$EXPECTED_SHA" \
+            --delegated tests/workflow_stage_b_physical_gate.py -- \
+            tests/backend_*.py tests/e2e.py tests/worker_*.py tests/workflow_*.py
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -85,54 +245,6 @@ jobs:
           Get-ChildItem -Path . -Recurse -File -Filter *.ps1 | ForEach-Object {
             [void][scriptblock]::Create((Get-Content -LiteralPath $_.FullName -Raw))
           }
-
-      - name: Full repository Python suite on exact head
-        env:
-          MODELRIG_BIN: /tmp/modelrig-server
-          PYTHONUNBUFFERED: "1"
-        shell: bash
-        run: |
-          set -o pipefail
-          : > /tmp/exact-head-python.log
-          status=0
-          for f in tests/backend_*.py tests/e2e.py tests/worker_*.py tests/workflow_*.py; do
-            [ -e "$f" ] || continue
-            if [ "$f" = "tests/workflow_stage_b_physical_gate.py" ]; then
-              echo "DELEGATED: $f -> _stage_b_slices.yml"
-              continue
-            fi
-            echo "::group::$f"
-            echo "===== $f =====" | tee -a /tmp/exact-head-python.log
-            timeout_seconds=1200
-            echo "TIMEOUT_BOUND: $f ${timeout_seconds}s" | tee -a /tmp/exact-head-python.log
-            started_at="$(date +%s)"
-            set +e
-            timeout --signal=TERM --kill-after=30s "${timeout_seconds}s" env PYTHONPATH=worker PYTHONUNBUFFERED=1 python3 -u "$f" 2>&1 | tee -a /tmp/exact-head-python.log
-            test_status=${PIPESTATUS[0]}
-            set -e
-            elapsed=$(( $(date +%s) - started_at ))
-            echo "TIMING: $f ${elapsed}s (exit $test_status)" | tee -a /tmp/exact-head-python.log
-            if [ "$test_status" -ne 0 ]; then
-              status=$test_status
-              if [ "$test_status" -eq 124 ] || [ "$test_status" -eq 137 ]; then
-                echo "TIMEOUT: $f exceeded ${timeout_seconds}s per-file bound" | tee -a /tmp/exact-head-python.log
-              fi
-              echo "FAILED: $f (exit $status)" | tee -a /tmp/exact-head-python.log
-              echo "::endgroup::"
-              break
-            fi
-            echo "::endgroup::"
-          done
-          exit "$status"
-
-      - name: Upload exact-head failed Python log
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: exact-head-python-failure
-          path: /tmp/exact-head-python.log
-          if-no-files-found: error
-          retention-days: 7
 
       - name: DevControl DC-L01 through DC-L13 tests on exact head
         env:
@@ -261,7 +373,7 @@ jobs:
   # once: a verdict that has aged out must be replaceable by a newer one, and
   # restore-keys picks the most recently created match.
   stage-b-chain-shadow:
-    needs: [exact-head-core, release-class, stage-b-slices, stage-b-verdict]
+    needs: [exact-head-core, exact-head-suite, release-class, stage-b-slices, stage-b-verdict]
     if: >-
       !cancelled() &&
       (needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result == 'failure')
@@ -340,7 +452,7 @@ jobs:
         id: mint
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          needs.exact-head-core.result == 'success' &&
+          needs.exact-head-core.result == 'success' && needs.exact-head-suite.result == 'success' &&
           (needs.release-class.result == 'success' || needs.release-class.result == 'skipped') &&
           needs.stage-b-slices.result == 'success' && needs.stage-b-verdict.result == 'success' &&
           steps.shadow.outputs.lookup != '' && steps.shadow.outputs.lookup != 'reusable'
