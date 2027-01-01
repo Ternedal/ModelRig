@@ -214,7 +214,7 @@ class PersonRuntimeTests(unittest.TestCase):
         real = Path.read_text
 
         def refused(path, *args, **kwargs):
-            if str(path) == str(self.store):
+            if os.path.realpath(path) == os.path.realpath(self.store):  # on Windows the folder can have two names
                 raise PermissionError(13, "refused")
             return real(path, *args, **kwargs)
 
