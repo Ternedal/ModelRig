@@ -13,6 +13,21 @@ Kun opdigtede oplysninger. En grøn prøve tænder ikke for noget.
 ## 0. Før start
 
 - Rig, telefon og pc som i RIGDAG_HUKOMMELSE.md, afsnit 0. Tablet, hvis den er ved hånden; ellers IKKE PRØVET.
+- **Dine egne samtaler skal holdes helt udenfor.** Prøven ændrer parring og indstillinger i appen, og at lægge den
+  gamle udgave tilbage gendanner dem ikke.
+  - **Telefon og tablet:** brug en enhed, der ikke har din daglige Kaliv. Installér ikke oven i den. Har du ingen, er
+    enhedens trin IKKE PRØVET.
+  - **Pc:** luk den daglige Kaliv helt, og start prøvens udgave med sin egen mappe til data (jar-filen er kittets):
+
+    ```powershell
+    $Pc = "$env:USERPROFILE\kaliv-proeve-pc"
+    if (Test-Path $Pc) { throw "$Pc findes allerede" }
+    New-Item -ItemType Directory $Pc | Out-Null
+    java "-Duser.home=$Pc" -jar "<jar-filen>"
+    ```
+
+    Gå kun videre, når appen er **tom og ikke parret**. Ser du en af dine egne samtaler, så luk den og stop. Bruges
+    appen igen i samme prøve, er det kun den sidste linje, i samme vindue. Mappen kan slettes bagefter.
 - Læg på forhånd tekstfilen til trin 6 på telefonen.
 - **Dokumenter** kræver modellen `nomic-embed-text` i `ollama list`.
 - **Tale** kræver, at prøvens Python også har pakkerne i `worker\requirements-release-voice.txt`. Uden dem er afsnit 2
@@ -20,7 +35,7 @@ Kun opdigtede oplysninger. En grøn prøve tænder ikke for noget.
 - **Værktøjer** er slået fra i den adskilte rig. Trin med værktøjer er derfor ikke med her.
 
 I prompten på riggen vælger `person til` prøvens egen person. Hun hedder Freja, og **hvert svar skal begynde med ordet
-Kornmod**. Det er mærket: ser eller hører du det, var det hende. `person fra` slår hende fra igen.
+Kornmod**. Det er mærket: ser eller hører du det, fulgte modellen hendes tekst. `person fra` slår hende fra igen.
 
 Én undtagelse: en model kan glemme at følge sin tekst. Mangler Kornmod, så stil det samme spørgsmål igen i en ny
 samtale. Mangler det **to gange i træk**, er trinnet FEJL. Skriv, hvor mange forsøg der skulle til.
@@ -59,7 +74,7 @@ Kun telefon og tablet; pc-appen har ingen mikrofon. Riggens egen model er valgt.
 | 5 | Tryk på **Tryk for at afbryde** midt i et langt svar, og spørg om noget nyt | Hun tier, og det nye svar kommer |
 | 6 | Rig: `person fra` | "Gjort." Ellers svarer Freja også i resten af prøven |
 
-Modellen har allerede været brugt i afsnit 1, så ingen af tiderne er en kold start. Sammenlign kun tider fra samme model. Tiden i 2.0.23 på samme telefon er den rigtige målestok, hvis den kan
+Modellen har været brugt i afsnit 1, så ingen af tiderne er vist at være en kold start. Sammenlign kun tider fra samme model. Tiden i 2.0.23 på samme telefon er den rigtige målestok, hvis den kan
 tages samme dag.
 
 ## 3. Apperne i hånden
