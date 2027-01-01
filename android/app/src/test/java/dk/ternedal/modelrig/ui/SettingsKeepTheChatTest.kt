@@ -5,12 +5,16 @@ import android.content.Intent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -25,6 +29,7 @@ import dk.ternedal.modelrig.MainActivity
 import dk.ternedal.modelrig.data.ChatDb
 import dk.ternedal.modelrig.data.FakeKeystore
 import dk.ternedal.modelrig.data.TokenStore
+import dk.ternedal.modelrig.logic.LocalSave
 import dk.ternedal.modelrig.net.UpdateChecker
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -63,11 +68,15 @@ class SettingsKeepTheChatTest {
     private val reads = AtomicInteger()
     private val updates = AtomicInteger()
     private val asked = AtomicInteger()
+    @Volatile private var lastChat = ""
     private val mayAnswer = CountDownLatch(1)
     @Volatile private var toolsOn = true
     @Volatile private var changeFails = false
     @Volatile private var changeIsLost = false
     @Volatile private var readsFail = false
+    @Volatile private var slowReads = false
+    @Volatile private var rigIsUp = true
+    private val mayRead = CountDownLatch(1)
 
     private fun tools() = MockResponse().setBody("""{"enabled":$toolsOn,"tools":[{"name":"notes","risk":"read","description":"d","enabled":true}]}""")
 
@@ -75,7 +84,13 @@ class SettingsKeepTheChatTest {
     fun setUp() {
         rig.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                "/api/v1/tools" -> if (readsFail) MockResponse().setResponseCode(502) else tools().also { reads.incrementAndGet() }
+                "/api/v1/models" -> MockResponse().setBody("""{"models":[{"name":"m","size":1},{"name":"standard","size":1}]}""")
+                "/api/v1/models/running" -> MockResponse().setBody("""{"models":[]}""")
+                "/api/v1/tools" -> if (slowReads) {
+                    val old = tools() // what is so when it is asked, not when it is answered
+                    mayRead.await(20, TimeUnit.SECONDS)
+                    old
+                } else if (readsFail) MockResponse().setResponseCode(502) else tools().also { reads.incrementAndGet() }
                 "/api/v1/tools/enabled" -> {
                     changes += request.body.readUtf8()
                     mayAnswer.await(20, TimeUnit.SECONDS)
@@ -83,8 +98,9 @@ class SettingsKeepTheChatTest {
                     if (changeFails) MockResponse().setResponseCode(502) else tools()
                 }
                 "/api/v1/rag/sources" -> MockResponse().setBody("""{"sources":["Brygning.pdf"]}""")
-                "/healthz" -> MockResponse().setBody("{}")
+                "/healthz" -> MockResponse().setResponseCode(if (rigIsUp) 200 else 503)
                 "/api/v1/chat" -> {
+                    lastChat = request.body.readUtf8()
                     asked.incrementAndGet()
                     mayAnswer.await(20, TimeUnit.SECONDS)
                     MockResponse().setBody("""{"message":{"role":"assistant","content":"Her er det."},"done":true}""" + "\n")
@@ -96,6 +112,7 @@ class SettingsKeepTheChatTest {
         UpdateChecker.ask = { updates.incrementAndGet(); dk.ternedal.modelrig.BuildConfig.VERSION_NAME }
         FakeKeystore.install()
         context.deleteDatabase("modelrig.db")
+        context.getSharedPreferences("kaliv_queue", Context.MODE_PRIVATE).edit().clear().commit()
         store.onboardingSeen = true
         store.lastUpdateCheckAt = System.currentTimeMillis()
         assertTrue(store.saveRigConnection(rig.url("/").toString().trimEnd('/'), "token"))
@@ -106,6 +123,7 @@ class SettingsKeepTheChatTest {
     @After
     fun tearDown() {
         mayAnswer.countDown()
+        mayRead.countDown()
         if (::app.isInitialized) app.pause().stop().destroy()
         rig.shutdown()
         UpdateChecker.ask = UpdateChecker::askGitHub
@@ -206,6 +224,73 @@ class SettingsKeepTheChatTest {
         gone(UNCONFIRMED)
         assertEquals(2, changes.size)
         assertEquals("""{"enabled":false}""", changes.last())
+    }
+
+    private fun brakeUnderAReadThatHangs() {
+        mayAnswer.countDown()
+        until(BRAKE)
+        compose.onNodeWithText(BRAKE).performClick()
+        until("Slået fra — intet tool kan køre")
+        gone(WAITING)
+        gone(BRAKE) // the rig itself has said it
+    }
+
+    private fun theOldAnswerChangesNothing() {
+        mayRead.countDown()
+        compose.waitForIdle()
+        Thread.sleep(300)
+        compose.waitForIdle()
+        assertTrue(shown("Slået fra — intet tool kan køre"))
+    }
+
+    @Test
+    fun theBrakeIsThereBeforeTheRigHasSaidAnything() {
+        slowReads = true
+        start()
+        more("Værktøjer på riggen")
+        until("Henter…")
+        brakeUnderAReadThatHangs()
+        theOldAnswerChangesNothing()
+        assertEquals(1, changes.size)
+    }
+
+    /** What was known says "off", but someone else has turned them on again. */
+    @Test
+    fun theBrakeIsThereWhenTheLastKnownIsOff() {
+        mayAnswer.countDown()
+        toolsOn = false
+        start()
+        openTools()
+        gone(WAITING)
+        compose.onNodeWithText("Luk").performClick()
+        gone("Tool-laget på riggen")
+        toolsOn = true
+        slowReads = true
+        openTools()
+        assertTrue("it is marked as old", shown(WAITING))
+        brakeUnderAReadThatHangs()
+        theOldAnswerChangesNothing()
+    }
+
+    @Test
+    fun theBrakeIsThereWhileALostChangeIsLookedInto() {
+        changeFails = true
+        changeIsLost = true
+        mayAnswer.countDown()
+        start()
+        openTools()
+        gone(WAITING)
+        slowReads = true
+        compose.onNodeWithText(BRAKE).performClick()
+        compose.waitUntil("the first is lost", 10_000) { shown(WAITING) && changes.size == 1 }
+        changeFails = false
+        changeIsLost = false
+        compose.waitUntil("it can be pulled again", 10_000) {
+            compose.onAllNodes(hasText(BRAKE) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        brakeUnderAReadThatHangs()
+        theOldAnswerChangesNothing()
+        assertEquals(2, changes.size)
     }
 
     /** P2.1a: another rig is looked at while the change is on its way to the first. */
@@ -384,6 +469,113 @@ class SettingsKeepTheChatTest {
         until("Kladden var til cloud")
     }
 
+    private fun queue() = dk.ternedal.modelrig.data.OfflineQueue(context.getSharedPreferences("kaliv_queue", Context.MODE_PRIVATE))
+
+    /** Nor into the queue for a rig that is away: what is queued is sent without a question. */
+    @Test
+    fun aHeldDraftIsNotQueuedUnasked() {
+        rigIsUp = false
+        queue().add("Fra i går", System.currentTimeMillis())
+        store.chatMode = "cloud"
+        start()
+        compose.onNodeWithText("Send nu").assertIsNotEnabled() // for the rig, and the cloud is chosen
+        write("Kun til cloud")
+        menu("Indstillinger")
+        until("Til chat →")
+        compose.onNodeWithText("Ollama Cloud").performScrollTo().performClick()
+        until("Ryd")
+        compose.onNodeWithText("Ryd").performScrollTo().performClick()
+        compose.waitForIdle()
+        back()
+        compose.waitUntil("the rig is seen to be away", 10_000) { shown("Din rig svarer ikke") }
+        send()
+        until("Kladden var til cloud")
+        compose.onNodeWithText("Behold kladden").performClick()
+        gone("Kladden var til cloud")
+        assertEquals(listOf("Fra i går"), queue().all().map { it.text })
+        assertTrue(shown("Kun til cloud"))
+
+        // The one that was queued already goes as itself, when the rig is back.
+        mayAnswer.countDown()
+        rigIsUp = true
+        compose.onNodeWithText("Prøv nu").performClick()
+        compose.waitUntil("the rig is back", 10_000) {
+            compose.onAllNodes(hasText("Send nu") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Send nu").performClick()
+        compose.waitUntil("the rig is asked", 10_000) { asked.get() == 1 }
+        compose.waitForIdle()
+        assertFalse(shown("Kladden var til cloud"))
+        assertTrue("the draft is where it was", shown("Kun til cloud"))
+    }
+
+    @Test
+    fun aHeldDraftIsQueuedWhenItIsSaidSo() {
+        rigIsUp = false
+        store.chatMode = "cloud"
+        start()
+        write("Så til riggen")
+        assertTrue(store.clearCloud())
+        menu("Modeller"); back()
+        compose.waitUntil("the rig is seen to be away", 10_000) { shown("Din rig svarer ikke") }
+        send()
+        until("Kladden var til cloud")
+        compose.onNodeWithText("Send til riggen").performClick()
+        compose.waitUntil("queued", 10_000) { queue().all().map { it.text } == listOf("Så til riggen") }
+        assertEquals(0, asked.get())
+    }
+
+    private fun inModels(name: String, action: String) {
+        menu("Modeller")
+        until(name)
+        compose.onNodeWithText(name).performTouchInput { longClick() }
+        until(action)
+        compose.onNodeWithText(action).performClick()
+        compose.waitForIdle()
+        back()
+    }
+
+    /** P2.3c: the conversation has "m", and the standard is chosen for it although it is the standard. */
+    @Test
+    fun theStandardCanBeChosenForAConversationWithAnother() {
+        store.model = "standard"
+        conversation("rig", "Ferie", 1)
+        start("Om Ferie")
+        until("m")
+        inModels("standard", "Brug i den åbne samtale")
+        until("Om Ferie")
+        until("standard")
+        mayAnswer.countDown()
+        write("Med hvilken?")
+        send()
+        compose.waitUntil("the rig is asked", 10_000) { asked.get() == 1 }
+        assertEquals("standard", org.json.JSONObject(lastChat).getString("model"))
+    }
+
+    /** The same, chosen while the conversation was still being read. */
+    @Test
+    fun aChoiceMadeBeforeTheConversationWasReadCounts() {
+        store.model = "standard"
+        conversation("rig", "Ferie", 1)
+        val mayOpen = CountDownLatch(1)
+        LocalSave.cards.add { mayOpen.await(30, TimeUnit.SECONDS); LocalSave.Outcome.STORED }
+        try {
+            app = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).setup()
+            compose.waitUntil("the chat", 10_000) {
+                compose.onAllNodes(hasContentDescription("Åbn menu")).fetchSemanticsNodes().isNotEmpty()
+            }
+            inModels("standard", "Brug i den åbne samtale")
+            menu("Modeller"); back() // through the chat once more, still not read
+            assertFalse(shown("Om Ferie"))
+        } finally {
+            mayOpen.countDown()
+        }
+        until("Om Ferie")
+        compose.waitForIdle()
+        assertTrue(shown("standard"))
+        assertFalse(shown("m"))
+    }
+
     /** "Fortsæt" takes the draft along (#2788), and asks when that conversation has another source. */
     @Test
     fun continuingWithAnotherSourceAsks() {
@@ -472,7 +664,8 @@ class SettingsKeepTheChatTest {
     private companion object {
         const val START = "Hvad kan jeg hjælpe med?"
         const val UNCONFIRMED = "Sidst kendt. Riggen har ikke bekræftet det."
-        const val WAITING = "Venter på riggen…"
+        const val WAITING = "Sidst kendt. Venter på riggen…"
+        const val BRAKE = "Slå alle værktøjer fra"
         val MENU = SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Menu")
     }
 }

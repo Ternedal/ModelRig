@@ -31,7 +31,7 @@ internal class RigTools private constructor(private val url: String, private val
     var busy by mutableStateOf(false)
         private set
 
-    /** A change is on its way. A read never holds the brake back. */
+    /** A change is on its way. A read never holds the brake back, nor does asking how a change ended. */
     var changing by mutableStateOf(false)
         private set
 
@@ -57,15 +57,16 @@ internal class RigTools private constructor(private val url: String, private val
         error = null
         scope.launch {
             val answer = withContext(Dispatchers.IO) { runCatching { ask(client) } }
+            if (mine != latest) return@launch // a newer question has taken over
+            changing = false
+            error = answer.exceptionOrNull()
             // No answer to a change says nothing about whether it was made: the rig is asked.
             val now = answer.getOrNull()
                 ?: if (change) withContext(Dispatchers.IO) { runCatching { client.toolsList() }.getOrNull() } else null
-            if (mine != latest) return@launch // a newer question has taken over
+            if (mine != latest) return@launch
             busy = false
-            changing = false
             if (now != null) registry = now
             confirmed = now != null
-            error = answer.exceptionOrNull()
         }
     }
 

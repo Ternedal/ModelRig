@@ -207,14 +207,17 @@ internal fun ToolControlDialog(store: TokenStore, onDismiss: () -> Unit) {
                 if (reg == null && registryError == null) {
                     Text("Henter…", color = KalivTheme.colors.textMuted, fontSize = 13.sp)
                 }
-                if (!rigTools.busy && !rigTools.confirmed) {
-                    if (reg != null) {
-                        Text("Sidst kendt. Riggen har ikke bekræftet det.", color = KalivTheme.colors.amber, fontSize = 13.sp)
+                // The brake is there from the first moment, whatever is being read and whatever the
+                // switches show. It is gone only when the rig itself has said that all are off.
+                if (!rigTools.confirmed || reg?.enabled == true) {
+                    TextButton(enabled = !rigTools.changing, onClick = { rigTools.set(false, null) }) {
+                        Text("Slå alle værktøjer fra", color = KalivTheme.colors.signal)
                     }
-                    // Whatever the switches show, and also when there are none.
-                    TextButton(onClick = { rigTools.set(false, null) }) { Text("Slå alle værktøjer fra", color = KalivTheme.colors.signal) }
                 }
-                if (reg != null && rigTools.busy) Text("Venter på riggen…", color = KalivTheme.colors.textMuted, fontSize = 13.sp)
+                if (reg != null && !rigTools.confirmed && !rigTools.busy) {
+                    Text("Sidst kendt. Riggen har ikke bekræftet det.", color = KalivTheme.colors.amber, fontSize = 13.sp)
+                }
+                if (reg != null && rigTools.busy) Text("Sidst kendt. Venter på riggen…", color = KalivTheme.colors.textMuted, fontSize = 13.sp)
                 reg?.let { r ->
                     // The kill switch. Turning tools OFF is never
                     // confirmed and never delayed: an emergency

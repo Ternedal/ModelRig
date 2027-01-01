@@ -1730,7 +1730,8 @@ private fun ChatScreen(
         // reloads; the id this screen just minted is already on screen.
         // P2.3 on #2689: the decision, and no turn until the conversation is on screen: ConversationOpen.
         val published = opening.open(openConvId, shown = convId, clear = {
-            if (openConvId != returnedTo) asLeft = false // another conversation since: it has its own
+            // Another conversation since: it has its own, and what was chosen was not for it.
+            if (openConvId != returnedTo) { asLeft = false; draft.chosen() }
             voiceNavigationRevision++
             pendingToolOwner = null
             // A voice turn belongs to the conversation it started in.
@@ -1774,9 +1775,15 @@ private fun ChatScreen(
                 if (meta.source == "cloud" && hasCloud) { mode = "cloud"; ragMode = false }
                 if (meta.source == "rag" && hasRig) { mode = "rig"; ragMode = true; if (meta.model.isNotBlank()) { currentModel = meta.model } }
                 if (meta.source == "rig" && hasRig) { mode = "rig"; ragMode = false; if (meta.model.isNotBlank()) { currentModel = meta.model } }
+                // Chosen in Indstillinger or Modeller before this was read: that is newer.
+                val (source, model) = draft.over(mode to currentModel)
+                if (if (source == "cloud") hasCloud else hasRig) mode = source
+                if (mode == "cloud") ragMode = false
+                currentModel = model
                 // What was written for the one is not sent to the other unasked.
                 if (mode != before) draft.hold()
             }
+            draft.chosen()
             // Cloud model always reflects the current default, even after
             // loading an old conversation.
             cloudModel = store.cloudModel
@@ -2915,6 +2922,22 @@ private fun ChatScreen(
         }
 
         val rigOffline = mode == "rig" && store.hasRig && rigOnline == false
+        // The composer's Send. Whom the draft is for is settled before it is sent or queued.
+        val submit = {
+            when {
+                // U1-S3c: read-only; nothing is sent or queued. Nor while a
+                // conversation is being opened: the draft waits for it.
+                rigDeleted || opening.closed -> Unit
+                draft.held -> askAboutSource = true
+                // Riggen er væk: beskeden LÆGGES i kø. Den sendes først når du selv
+                // trykker Send nu bagefter — se OfflineQueueCard for hvorfor.
+                rigOffline -> {
+                    queued = queueStore.add(input, System.currentTimeMillis())
+                    input = ""
+                }
+                else -> onSend()
+            }
+        }
         if (rigOffline) {
             dk.ternedal.modelrig.ui.chat.RigOfflineBanner(
                 lastSeenLabel = lastOnlineAt?.let {
@@ -2958,7 +2981,8 @@ private fun ChatScreen(
             dk.ternedal.modelrig.ui.chat.OfflineQueueCard(
                 items = queued,
                 nowMillis = System.currentTimeMillis(),
-                rigBack = !rigOffline,
+                // Written for the rig: with the cloud chosen they wait, and are not sent there.
+                rigBack = mode == "rig" && !rigOffline,
                 onSend = { item ->
                     // Ét tryk = én besked. Vi tømmer ALDRIG køen i ét hug,
                     // og vi sender kun den du valgte.
@@ -2974,6 +2998,7 @@ private fun ChatScreen(
                 onEdit = { item ->
                     queued = queueStore.remove(item)
                     input = if (input.isBlank()) item.text else input + "\n" + item.text
+                    if (mode == "cloud") draft.hold() // it was written for the rig
                 },
                 onDiscard = { item -> queued = queueStore.remove(item) },
                 modifier = Modifier.padding(horizontal = 15.dp, vertical = 6.dp),
@@ -3304,7 +3329,7 @@ private fun ChatScreen(
                     AlertDialog(
                         onDismissRequest = { askAboutSource = false },
                         confirmButton = {
-                            TextButton(onClick = { askAboutSource = false; draft.release(); onSend() }) {
+                            TextButton(onClick = { askAboutSource = false; draft.release(); submit() }) {
                                 Text(if (cloud) "Send til cloud" else "Send til riggen", color = KalivTheme.colors.signal)
                             }
                         },
@@ -3651,20 +3676,7 @@ private fun ChatScreen(
                             },
                         )
                     }) else null,
-                    onSend = {
-                        if (rigDeleted || opening.closed) {
-                            // U1-S3c: read-only; nothing is sent or queued. Nor while a
-                            // conversation is being opened: the draft waits for it.
-                        } else if (rigOffline) {
-                            // Riggen er væk: beskeden LÆGGES i kø. Den sendes
-                            // først når du selv trykker Send nu bagefter —
-                            // se OfflineQueueCard for hvorfor.
-                            queued = queueStore.add(input, System.currentTimeMillis())
-                            input = ""
-                        } else {
-                            onSend()
-                        }
-                    },
+                    onSend = submit,
                     sendEnabled = canSendNow && !busy && !opening.closed &&
                         dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null),
                     busy = busy,
@@ -4568,12 +4580,13 @@ private fun ModelsScreen(store: TokenStore, onChosen: (String) -> Unit, onBack: 
                             onLongPress = { rowMenuFor = m.name },
                         )
                         DropdownMenu(expanded = rowMenuFor == m.name, onDismissRequest = { rowMenuFor = null }) {
-                            if (m.name != store.model) {
-                                DropdownMenuItem(
-                                    text = { Text("S\u00e6t som standard", fontSize = 13.sp) },
-                                    onClick = { rowMenuFor = null; store.model = m.name; onChosen(m.name) },
-                                )
-                            }
+                            // Also for the one that is the standard: the open conversation can have another.
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (m.name != store.model) "S\u00e6t som standard" else "Brug i den åbne samtale", fontSize = 13.sp)
+                                },
+                                onClick = { rowMenuFor = null; store.model = m.name; onChosen(m.name) },
+                            )
                             DropdownMenuItem(
                                 text = { Text("Slet", color = KalivTheme.colors.danger, fontSize = 13.sp) },
                                 onClick = { rowMenuFor = null; confirmDelete = m.name },

@@ -51,6 +51,20 @@ class ChatDraftTest {
         assertEquals("rig", draft.mode("cloud", hasRig = true, hasCloud = true))
     }
 
+    /** The saved conversation is read after the choice was made; the choice is newer. */
+    @Test
+    fun aChoiceMadeBeforeItWasReadIsNotOverruled() {
+        draft.choose("cloud")
+        draft.leave(1, null, null) // left again before it was read
+        assertFalse(draft.returnTo(1))
+        assertEquals("cloud" to "saved", draft.over("rig" to "saved"))
+        draft.chosen()
+        assertEquals("rig" to "saved", draft.over("rig" to "saved"))
+        draft.chooseModel("y")
+        draft.clear()
+        assertEquals("not for another conversation", "rig" to "saved", draft.over("rig" to "saved"))
+    }
+
     @Test
     fun withItsSourceGoneItIsHeldUntilSomeoneChooses() {
         draft.leave(1, "rig", "m1")

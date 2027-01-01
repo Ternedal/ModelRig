@@ -45,9 +45,17 @@ internal class ChatDraft {
 
     fun leave(conversation: Long?, mode: String?, model: String?) {
         left = Left(conversation, mode, model)
+        if (mode != null) chosen() // otherwise it has not been used yet, and still counts
+    }
+
+    /** What was chosen in another screen is in the chat now. */
+    fun chosen() {
         chosenMode = null
         chosenModel = null
     }
+
+    /** The source and the model of a saved conversation, unless something was chosen for it since. */
+    fun over(saved: Pair<String, String>): Pair<String, String> = (chosenMode ?: saved.first) to (chosenModel ?: saved.second)
 
     fun choose(mode: String) { chosenMode = mode; release() }
     fun chooseModel(model: String) { chosenModel = model }
@@ -57,6 +65,7 @@ internal class ChatDraft {
 
     fun clear() {
         left = null
+        chosen()
         text = ""
         picture = null
         documents = false
