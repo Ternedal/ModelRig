@@ -757,6 +757,7 @@ for was, now in (("Ingen endnu.", "Ikke set: x"), ("Kode: HMJ8-PXN7", "Ingen kod
 check(judge.trial(GOOD + "prøve> x\n"), "one answer too many is seen")
 check(not judge.speech("Warning: x\nHEARD Hej, jeg hedder Caliv. Hvad kan jeg hjælpe med dig?\n"), "the sentence is known, though the name is heard otherwise")
 check(judge.speech("") and judge.speech("HEARD Tak fordi du så med.\n"), "no word and another sentence are seen")
+check(judge.speech("HEARD Hej, jeg hedder Kaliv, hjælpe.\n" * 2), "the sentence is heard once")
 check(judge.speech("HEARD Hjælpe hedder hej.\n") and judge.speech("HEARD Hejsa, hedder du hjælper?\n"), "the words in another order, or in others, are not the sentence")
 
 with tempfile.TemporaryDirectory() as temp:

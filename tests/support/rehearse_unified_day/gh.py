@@ -42,9 +42,9 @@ def answer(asked: list[str]) -> str | None:
         return json.dumps({"artifacts": [{"expired": RUNS[run].get("expired", False), "created_at": f"2027-01-0{run}T00:00:00Z",
                                           "workflow_run": {"id": run}} for run in (1, 9, 3, 8, 4, 7, 5, 6)]})
     found = re.fullmatch(re.escape(API) + r"/runs/([1-9])(/jobs\?per_page=100)?", asked[1])
-    if not found or int(found[1]) not in RUNS:
+    if not found:
         return None
-    run = int(found[1])
+    run = int(found[1])  # one that is not there is a KeyError below, and so a refusal
     if not found[2]:
         return json.dumps({"id": run, **{key: RUNS[run].get(key, good) for key, good in RIGHT.items()}})
     rehearsed = RUNS[run].get("rehearsed", "success")
