@@ -54,6 +54,11 @@ def itself(path: str | os.PathLike[str], *, folder: bool = False) -> str:
             raise OSError(errno.EINVAL, "this name does not lead to the file it seems to", name) from why
         if for_a_folder and not folder:
             raise OSError(errno.EINVAL, "this is the name of a folder, and is to be a file", name) from why
+        above = os.path.dirname(real)
+        while not os.path.lexists(above) and os.path.dirname(above) != above:
+            above = os.path.dirname(above)
+        if os.path.lexists(above) and not os.path.isdir(above):  # Windows only says that it is not there
+            raise NotADirectoryError(errno.ENOTDIR, f"{above} is a file", name) from why
         if os.name == "nt":
             _of_its_kind(os.path.abspath(name), folder)
     return real
