@@ -106,5 +106,5 @@ komme fra skyen; eller hvis noget, du har skrevet, forsvinder.
   af 26/10.
 - **Hvem der svarede**, er ikke vist i apperne endnu. Derfor mærket.
 - **En persons egen stemme** kræver en stemmepakke fra VoiceRig; Freja har ingen.
-- **Appernes to standardtekster** er ikke ens (Androids har flere eksempler). Små forskelle mellem telefon og pc i
-  afsnit 1, trin 1, er derfor ventet og er U4-P3.
+- **Appernes standardtekst** er den samme fra U4-P3. I en ældre udgave havde pc-appen en kortere, så små forskelle på
+  trin 1 i afsnit 1 er ventet dér.
