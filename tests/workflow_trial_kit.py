@@ -21,6 +21,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests" / "support"))
+from source_code import code_of  # noqa: E402
+
 spec = importlib.util.spec_from_file_location("trial_kit", ROOT / "scripts" / "trial_kit.py")
 kit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kit)
@@ -211,8 +214,7 @@ with tempfile.TemporaryDirectory() as temp:
     check(kit.said("a-program-nobody-has") is None, "a program that is not there is None")
 
 # --- the workflow builds what it says and can release nothing -----------------------------
-flow = (ROOT / ".github/workflows/trial-kit.yml").read_text(encoding="utf-8")
-code = "\n".join(line for line in flow.splitlines() if not line.lstrip().startswith("#"))
+code = code_of(ROOT / ".github/workflows/trial-kit.yml")
 check(re.findall(r"^\s*permissions:\s*\n((?:\s+\S.*\n)+?)\n", code + "\n", re.M) == ["  contents: read\n"], "the workflow may only read")
 check(not re.search(r"secrets\.|gh release|git tag|git push|action-gh-release|: write", code), "it holds no secret and releases nothing")
 check(not re.search(r"^\s*(push|schedule|workflow_run|pull_request_target):", code, re.M), "it starts by hand or on its own pull request")
@@ -224,14 +226,14 @@ check(len(scripts) >= 8 and not any("${{" in script for script in scripts), "no 
 check("name: kaliv-trial-kit-${{ needs.which.outputs.sha }}" in code, "the artefact is named after the SHA that was built")
 
 # --- the page's commands fit the tools ----------------------------------------------------
-page = (ROOT / "docs/RIGDAG_UNIFIED.md").read_text(encoding="utf-8")
+page = code_of(ROOT / "docs/RIGDAG_UNIFIED.md")
 used = re.findall(r"trial_kit\.py (.+)", page)
 words = [{"$Sha": A, "$Model": "no-such-model", "$Dag\\kit": "x"}.get(w.strip('"'), w) for w in "".join(used).split()]
 check(len(used) == 1 and "$" not in "".join(words) and run(*words)[0] == 1, "the page's ready command is one the tool takes")
 check("-f sha=$Sha" in page and '"kaliv-trial-kit-$Sha"' in page, "the page asks for and fetches that SHA's kit")
 for path in set(re.findall(r"`(docs/[\w.]+\.md)`", page)):
     check((ROOT / path).is_file(), f"{path} is there")
-trial = (ROOT / "scripts/personal_memory_trial.py").read_text(encoding="utf-8")
+trial = code_of(ROOT / "scripts/personal_memory_trial.py")
 check(int(re.search(r"^PORT = (\d+)", trial, re.M)[1]) in kit.PORTS, "the trial's port is among those looked at")
 
 print(f"\n===== TRIAL KIT: {passed} passed, {failed} failed =====")
