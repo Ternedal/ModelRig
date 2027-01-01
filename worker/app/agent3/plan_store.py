@@ -14,6 +14,14 @@ class PlanStoreError(RuntimeError):
     pass
 
 
+def _device_in(payload: str) -> str:
+    try:
+        device = json.loads(payload).get("device_id")
+    except (ValueError, AttributeError):
+        return ""
+    return device if isinstance(device, str) else ""
+
+
 class PlanStore:
     """Short-lived, single-use storage for reviewed Agent 3.0 plans.
 
@@ -167,13 +175,15 @@ class PlanStore:
         """The device that made the plan, empty if the plan does not say, and None if there is no such plan."""
         with self._lock, self._connection() as connection:
             row = connection.execute("SELECT payload FROM agent_plans WHERE id=?", (plan_id,)).fetchone()
-        if row is None:
-            return None
-        try:
-            device = json.loads(row[0]).get("device_id")
-        except (ValueError, AttributeError):
-            device = None
-        return device if isinstance(device, str) else ""
+        return None if row is None else _device_in(row[0])
+
+    def starts_without_a_device(self) -> tuple[tuple[str, str | None], ...]:
+        """Plan and run of each start that was begun and not accepted, by a version that did not write whose it was."""
+        with self._lock, self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id,result_run_id,payload FROM agent_plans WHERE consumed_at IS NOT NULL AND (start_result='pending' OR start_result IS NULL)"
+            ).fetchall()
+        return tuple((plan_id, run_id) for plan_id, run_id, payload in rows if not _device_in(payload))
 
     def refuse_unconsumed(self, plan_id: str) -> bool:
         """Consume an unclaimed reviewed plan into a definitive refusal."""

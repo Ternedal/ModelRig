@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
-from .core import AgentRunStore
+from .core import AgentRun, AgentRunStore
 
 DEVICE_HEADER = "X-Kaliv-Device"
 TASKS_HEADER = "X-Kaliv-Tasks"
@@ -53,6 +53,20 @@ class TaskAccess:
             return True
         see_or_stop = request.method == "GET" or request.url.path.endswith("/cancel")
         return who.all_tasks and see_or_stop
+
+    def recent(self, request: Request, limit: int) -> list[AgentRun]:
+        """For the developer routes' list: what [may] allows to be seen there, and as many of them as are asked for."""
+        who = caller_of(request)
+        return self._store.recent(limit, only_for=None if who.all_tasks else who.device)
+
+    def start_from_before(self, run_id: str | None, request: Request) -> None:
+        """A plan from before this does not say whose it is, and that is not guessed from who has its id. One that was not
+        started is not started now. One that became a task can be had again as any task whose owner is not known: with the
+        grant. Else the answer is another than "refused", which the apps take for the end of it."""
+        if run_id is None or self._store.load(run_id) is None:
+            raise HTTPException(status_code=409, detail={"reason": "task_start_refused"})
+        if not self.may(run_id, request, task_surface=True):
+            raise HTTPException(status_code=409, detail={"reason": "task_owner_unknown"})
 
     def guard(self, request: Request) -> None:
         """For every route with a run in its path, whatever router it is in: a task may not be reached by another door."""

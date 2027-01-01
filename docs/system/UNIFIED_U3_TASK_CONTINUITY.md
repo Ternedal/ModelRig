@@ -15,7 +15,7 @@ Under #2264, requirements in Ternedal/Kaliv#2, register entry J4 in #2541. Broug
 | Which tasks? | The ones on the task surface: reads on the rig itself. No cloud, no documents, no memory, and nothing that must be approved. |
 | Can another device find it? | **No.** Each app knows only its own last task. A list was written in December and put away, because nothing said who may see what. |
 | Who can open it with its id? | Before section 2: **every paired device**, to see it and to stop it. |
-| Is it in the rig's backup? | Yes, `agent3-runs.db`, and with it whose each task is. |
+| Is it in the rig's backup? | Yes, `agent3-runs.db`. (Whose each task is comes in the same file with section 2.) |
 
 ## 2. Slice M1a: whose a task is
 
@@ -33,7 +33,14 @@ Under #2264, requirements in Ternedal/Kaliv#2, register entry J4 in #2541. Broug
   their own have no owner, and are as they were.
 - **A plan is started by the device that made it.** Another one cannot start it, and does not use it up by trying.
 - **A task from before this has no owner that is known.** It can be seen on the task surface only with the grant, also by
-  the device that started it.
+  the device that started it. Nobody's is guessed, also not from who has its id or its plan's.
+- **When the rig is upgraded to this:**
+
+  | What the older version left | What becomes of it |
+  |---|---|
+  | A plan that was not started | It is refused. The device makes a new one |
+  | A start that had not become a task | It is refused when the worker starts, and never runs |
+  | A start that had become a task, ended or not | The task, its id, revision and history are as they were. Asked for with the plan again, a device with the grant gets that task; another gets 409 `task_owner_unknown`, and the plan is kept until the grant is given. A read that was cut off goes on then, in the same task |
 
 What is already sent when a grant is taken back cannot be called back; the next request is refused.
 

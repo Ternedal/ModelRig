@@ -464,11 +464,14 @@ class AgentRunStore:
             row = self._conn.execute("SELECT payload FROM agent_runs WHERE id=?", (run_id,)).fetchone()
         return AgentRun.from_json(row[0]) if row else None
 
-    def recent(self, limit: int = 50) -> list[AgentRun]:
+    def recent(self, limit: int = 50, *, only_for: str | None = None) -> list[AgentRun]:
+        """The latest. With [only_for], the latest of those that have no owner or belong to that device (an empty name is
+        nobody's): chosen before the limit, so that tasks that may not be seen take no room from runs that may."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT payload FROM agent_runs ORDER BY updated_at DESC LIMIT ?",
-                (max(1, min(limit, 200)),),
+                "SELECT payload FROM agent_runs LEFT JOIN agent_run_owners ON run_id = id "
+                "WHERE ?1 IS NULL OR device_id IS NULL OR device_id = ?1 ORDER BY updated_at DESC LIMIT ?2",
+                (only_for, max(1, min(limit, 200))),
             ).fetchall()
         return [AgentRun.from_json(row[0]) for row in rows]
 

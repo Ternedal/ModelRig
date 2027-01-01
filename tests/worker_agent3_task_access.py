@@ -58,7 +58,8 @@ def readiness():
 class Rig:
     """The task surface as the worker mounts it, over files that outlive it."""
 
-    def __init__(self, root, gate):
+    def __init__(self, root, gate, *, older=False):
+        """[older]: as the version before this wrote, with nobody's name on anything."""
         tool = SimpleNamespace(
             name="rig_status", risk="read", impact="read", sensitivity="operational", idempotent=True, description="status", params={"type": "object", "properties": {}},
             isolate=False, schedulable=True, unschedulable_because="", env_allow=(), network="none", network_destinations=(), cancellation="none", human_summary=lambda _args: "status")
@@ -70,7 +71,9 @@ class Rig:
         self.plans, self.pool = PlanStore(str(root / "plans.db")), TaskExecutionPool(2)
         app = FastAPI()
         app.include_router(build_task_surface_router(
-            adapter, Agent3Orchestrator(self.store, adapter.execute), self.plans, readiness, self.pool, planner=TypedPlanner(adapter, chat_fn=plans), access=TaskAccess(self.store)))
+            adapter, Agent3Orchestrator(self.store, adapter.execute), self.plans, readiness, self.pool, planner=TypedPlanner(adapter, chat_fn=plans), access=None if older else TaskAccess(self.store)))
+        if older:
+            self.store._conn.execute("DROP TABLE agent_run_owners")
         self.client = TestClient(app)
 
     def close(self):
@@ -177,6 +180,71 @@ class Access(unittest.TestCase):
         self.rig.store._conn.commit()
         self.assertEqual([self.ask("GET", f"/runs/{run}", who).status_code for who in (PHONE, PC, NOBODY, PC_ALL)], [404, 404, 404, 200])
 
+    def upgraded(self):
+        self.rig.close()
+        self.rig = Rig(self.root, self.gate)
+
+    def older(self):
+        self.rig.close()
+        for path in self.root.iterdir():
+            path.unlink()
+        self.rig = Rig(self.root, self.gate, older=True)
+
+    def test_what_an_older_version_left_when_the_rig_is_upgraded(self):
+        # A task that is accepted, and ended: as it was, for who may see it, by its plan too.
+        self.older()
+        plan = self.plan(NOBODY)
+        run = self.ask("POST", f"/plans/{plan}/start", NOBODY).json()["task_id"]
+        before = self.done(run, NOBODY)
+        unstarted = self.plan(NOBODY)
+        self.upgraded()
+        for who in (PHONE, PC):
+            refused = self.ask("POST", f"/plans/{plan}/start", who)
+            self.assertEqual((refused.status_code, refused.json()["detail"]), (409, {"reason": "task_owner_unknown"}))
+            self.assertEqual(self.ask("GET", f"/runs/{run}", who).status_code, 404)
+        self.assertEqual(self.ask("POST", f"/plans/{plan}/start", NOBODY).status_code, 403)
+        for again in (self.ask("POST", f"/plans/{plan}/start", PC_ALL), self.ask("GET", f"/runs/{run}", PC_ALL)):
+            self.assertEqual({name: again.json()[name] for name in ("task_id", "revision", "events", "run")}, {name: before[name] for name in ("task_id", "revision", "events", "run")})
+        self.assertIsNone(self.rig.store.owner(run))  # and it is still nobody's
+        # A plan that was not started is not started now, by anybody.
+        for who in (PHONE, PC_ALL):
+            self.assertEqual(self.ask("POST", f"/plans/{unstarted}/start", who).json()["detail"], {"reason": "task_start_refused"})
+        self.assertEqual(len(self.rig.store.recent(200)), 1)
+
+    def test_a_start_that_an_older_version_did_not_get_to_the_end(self):
+        for where, became in (("save_with_event", False), ("event", True)):
+            with self.subTest(where):
+                self.older()
+                plan = self.plan(NOBODY)
+                with mock.patch.object(self.rig.store, where, side_effect=OSError("cut off")):
+                    self.assertEqual(self.ask("POST", f"/plans/{plan}/start", NOBODY).status_code, 503)
+                self.upgraded()
+                left = [run.id for run in self.rig.store.recent(200)]
+                self.assertEqual(len(left), int(became))
+                for who in (PHONE, PC):
+                    self.assertEqual(self.ask("POST", f"/plans/{plan}/start", who).json()["detail"], {"reason": "task_owner_unknown" if became else "task_start_refused"})
+                self.assertEqual([run.id for run in self.rig.store.recent(200)], left)
+                answer = self.ask("POST", f"/plans/{plan}/start", PC_ALL)
+                if not became:
+                    self.assertEqual((answer.status_code, answer.json()["detail"], self.rig.store.recent(200)), (409, {"reason": "task_start_refused"}, []))
+                    self.assertEqual(self.rig.plans.start_recovery(plan)[0], "refused")  # settled, and not pending for ever
+                else:
+                    self.assertEqual((answer.status_code, answer.json()["task_id"]), (202, left[0]))
+                    self.assertEqual(self.done(left[0], PC_ALL)["run"]["state"], RunState.COMPLETED.value)
+                    self.assertIsNone(self.rig.store.owner(left[0]))
+
+    def test_a_read_that_was_cut_off_by_the_upgrade_goes_on_in_the_same_task(self):
+        self.older()
+        plan = self.plan(NOBODY)
+        with mock.patch.object(self.rig.pool, "submit_reserved", lambda *_args: self.rig.pool.release_reserved()):  # it ended before the read began
+            run = self.ask("POST", f"/plans/{plan}/start", NOBODY).json()["task_id"]
+        self.upgraded()
+        self.assertEqual(self.ask("POST", f"/plans/{plan}/start", PHONE).json()["detail"], {"reason": "task_owner_unknown"})
+        self.assertEqual(self.rig.store.load(run).state, RunState.RUNNING)
+        self.assertEqual(self.ask("POST", f"/plans/{plan}/start", PC_ALL).json()["task_id"], run)
+        self.assertEqual(self.done(run, PC_ALL)["run"]["state"], RunState.COMPLETED.value)
+        self.assertEqual([one.id for one in self.rig.store.recent(200)], [run])
+
     def test_a_task_does_not_change_hands(self):
         run = self.started(PHONE)
         self.assertRaises(ValueError, self.rig.store.set_owner, run, "pc")
@@ -233,6 +301,15 @@ class EveryDoor(unittest.TestCase):
         def seen(who):
             return {run["id"] for run in self.client.get(RUNS, headers=who).json()["runs"]}
         self.assertEqual([seen(who) for who in (NOBODY, PC, PHONE, PC_ALL)], [{self.other}, {self.other}, {self.task, self.other}, {self.task, self.other}])
+
+    def test_tasks_that_may_not_be_seen_take_no_room_in_the_list(self):
+        for number in range(12):
+            self.run_of((None, "phone", "pc", "phone")[number % 4])
+        runs = [(run.id, self.store.owner(run.id)) for run in self.store.recent(200)]  # the latest first
+        for who, may in ((NOBODY, lambda owner: owner is None), (PHONE, lambda owner: owner in (None, "phone")), (PC, lambda owner: owner in (None, "pc")), (PC_ALL, lambda _owner: True)):
+            for limit in (-1, 0, 1, 2, 3, 5, 50, 500):
+                seen = [run["id"] for run in self.client.get(RUNS, headers=who, params={"limit": limit}).json()["runs"]]
+                self.assertEqual(seen, [run for run, owner in runs if may(owner)][:max(1, limit)], (who, limit))
 
     def test_the_developers_own_runs_are_as_they_were(self):
         for who in (NOBODY, PC):

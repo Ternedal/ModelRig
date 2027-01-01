@@ -340,7 +340,7 @@ def build_router(
 
     @router.get("/runs")
     def list_runs(request: Request, limit: int = 50) -> dict[str, Any]:
-        return {"runs": [_run_payload(run) for run in orchestrator.store.recent(limit) if access.may(run.id, request)]}
+        return {"runs": [_run_payload(run) for run in access.recent(request, limit)]}
 
     @router.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:
