@@ -1,0 +1,105 @@
+# RIGDAG — første brugbare Unified-udgave
+
+Én rækkefølge for dagen. Den peger på de prøver, der findes, og gentager dem ikke. Kriterierne er de fire i
+[#2264, 30/12](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237).
+
+> **Ikke kørt på riggen.** Alt her er **[repo]**: kittet er bygget og læst i CI, og kontrollen er prøvet mod
+> efterlignede programmer. En grøn kontrol siger, at prøven kan begynde. Den er ikke et bevis, og ingen gate læser den.
+
+**Dagen kan først lægges fast, når** Unified og Experience har nævnt én fuld SHA på #2275, og den SHA er reviewet
+og grøn. Kittet er **ikke en release**: der er intet tag, ingen updater, og releasens egne beviser skal tages på
+releasens egne filer.
+
+## 1. Dagen før
+
+Kræver Git, `gh` (logget ind), Go 1.23, Java 21, Python, `adb` og Ollama. PowerShell 7. Et nyt worktree og et eget
+Python-miljø, så hverken kampagne-checkouten eller riggens Python ændres:
+
+```powershell
+$Sha = "<hele SHA>"
+$Model = "<en model fra ollama list>"
+$Repo = "C:\Users\an001\Desktop\ModelRig-git"
+$Dag = "C:\Rig\unified-$($Sha.Substring(0,10))"
+& {
+  $ErrorActionPreference = "Stop"
+  if ($Sha -notmatch '^[0-9a-f]{40}$') { throw "skriv hele SHA'en" }
+  if (Test-Path $Dag) { throw "$Dag findes allerede" }
+  git -C $Repo fetch origin $Sha
+  if ($LASTEXITCODE -ne 0) { throw "fetch fejlede" }
+  git -C $Repo worktree add --detach "$Dag\kode" $Sha
+  if ($LASTEXITCODE -ne 0) { throw "worktree fejlede" }
+  python -m venv "$Dag\python"
+  if ($LASTEXITCODE -ne 0) { throw "python-miljoeet fejlede" }
+  & "$Dag\python\Scripts\python.exe" -m pip install -r "$Dag\kode\worker\requirements.txt"
+  if ($LASTEXITCODE -ne 0) { throw "pip fejlede" }
+  gh workflow run trial-kit.yml -R Ternedal/ModelRig --ref main -f sha=$Sha
+  if ($LASTEXITCODE -ne 0) { throw "kittet blev ikke bestilt" }
+}
+```
+
+Når kørslen er grøn på GitHub, hentes kittet, og riggen ses efter. Samme vindue:
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $Navn = "kaliv-trial-kit-$Sha"
+  $Svar = gh api "repos/Ternedal/ModelRig/actions/artifacts?name=$Navn&per_page=100" | ConvertFrom-Json
+  $Run = $Svar.artifacts | Where-Object {
+    -not $_.expired -and $_.workflow_run.head_branch -eq "main" -and
+    $_.workflow_run.head_repository_id -eq $_.workflow_run.repository_id
+  } | Sort-Object created_at -Descending | Select-Object -First 1
+  if (-not $Run) { throw "kittet er ikke bygget faerdigt endnu" }
+  gh run download $Run.workflow_run.id -R Ternedal/ModelRig -n $Navn -D "$Dag\kit"
+  if ($LASTEXITCODE -ne 0) { throw "kittet blev ikke hentet" }
+  cd "$Dag\kode"
+  & "$Dag\python\Scripts\python.exe" -I scripts\trial_kit.py ready --sha $Sha --model $Model --kit "$Dag\kit"
+}
+```
+
+Hver linje siger `OK` eller `MANGLER` og hvad der skal til. Porte må gerne mangle dagen før, hvis appliancen kører.
+Den skal være stoppet, når prøven begynder.
+
+## 2. På dagen
+
+Kør `ready` igen. Fortsæt kun, når der står "Klar til prøven."
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  $Apk = @(Get-ChildItem "$Dag\kit" -Filter *.apk)
+  if ($Apk.Count -ne 1) { throw "der er ikke netop en APK i kittet" }
+  adb install -r $Apk[0].FullName
+  if ($LASTEXITCODE -ne 0) { throw "telefonen tog ikke imod appen" }
+}
+```
+
+Windows-appen startes med `java -jar` og jar-filen i kittet. Luk først den Kaliv, der allerede kører. Siger adb, at
+signaturen ikke passer, så **stop**: afinstallér ikke, for så ryger telefonens data.
+
+| # | Prøve | Kriterium | Hvor |
+|---|---|---|---|
+| 1 | Start prøvens rig, og par telefon og pc | 1 | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 0. Brug `$Dag\python\Scripts\python.exe` som Python |
+| 2 | Begynd en samtale på telefonen, og fortsæt den på pc'en med "Fortsæt". Derefter omvendt | 1, 4 | Her |
+| 3 | Skriv `genstart` midt i en samtale. Den er hel bagefter på begge | 1 | Her |
+| 4 | Slet en samtale på pc'en, og skriv `genstart`. Den er væk på begge og kommer ikke igen | 1 | Her |
+| 5 | Husk, brug, ret og glem, også på en enhed uden adgang | 2 | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 1 |
+| 6 | Når noget går i stykker | 2 | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 2 |
+| 7 | Telefon: det rigtige tastatur, stor tekst med et billede, og små trykflader | 4 | Her. Notér skærmen, hvis noget dækkes eller er svært at ramme |
+| 8 | Skriv `stop`, start appliancen, og par telefonen med den igen | | `docs/RIGDAG_HUKOMMELSE.md`, afsnit 3 |
+| 9 | Det, der er ændret siden sidste release | | [Riglisten, A0](https://github.com/Ternedal/ModelRig/issues/2390#issuecomment-7836505622) |
+
+**Stop dagen**, hvis en enhed uden adgang ser en samtale eller et minde, hvis noget slettet kommer igen, eller hvis
+prøven skriver `STOPPET`. Skriv SHA og trin på #2275. Ret intet på riggen: en rettelse er en ny SHA og et nyt kit.
+
+## 3. Det, kittet ikke dækker endnu
+
+- **Backup, gendannelse og 30 dage** (kriterium 2): prøven er på vej i #2803 og er ikke på `main`.
+- **Samtaler i prøvens egen tabel:** #2800 er ikke på `main`. Derfor står trin 2–4 her.
+- **Opgaver på tværs og samme persona og stemme** (kriterium 3): ingen fysisk prøve endnu.
+- **Tablet** (kriterium 4): kør trin 7 på den også, hvis den er ved hånden.
+- **Ingen privat trafik til skyen** (kriterium 2): prøven bruger riggens model, men måler ikke trafikken.
+
+## 4. Tilbage igen
+
+Prøven skriver kun i sin egen mappe og ændrer ikke riggens data. Telefonens app lægges tilbage ved at installere
+releasens APK på samme måde. Worktree'et fjernes med `git -C $Repo worktree remove "$Dag\kode"`, når resultatet er skrevet ned.

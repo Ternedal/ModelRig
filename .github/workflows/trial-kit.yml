@@ -1,0 +1,172 @@
+name: trial-kit
+
+# The candidate's phone app and Windows app from ONE commit, for a trial on the rig.
+#
+# candidate-apk.yml builds the phone app alone. The rig has no Android SDK, and building there
+# has cost a rig day before (19 August 2026). Here both apps come from the SHA that is given,
+# in one folder with their sums. `python -I scripts/trial_kit.py check` reads it on the rig.
+#
+# It RELEASES NOTHING: no tag, no GitHub release, no updater. The apps are fetched by hand. It
+# is no evidence either: the physical proofs take the release's own apps.
+#
+#   gh workflow run trial-kit.yml -R Ternedal/ModelRig --ref main -f sha=<full SHA>
+#
+# The run on a pull request builds its head, so that a fault in the kit is seen before the day.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Hele SHA'en, der skal bygges (40 tegn)"
+        required: true
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/trial-kit.yml"
+      - "scripts/trial_kit.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-kit-${{ inputs.sha || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  which:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.which.outputs.sha }}
+      version: ${{ steps.which.outputs.version }}
+    steps:
+      - name: A full SHA and nothing else
+        id: asked
+        env:
+          ASKED: ${{ inputs.sha || github.event.pull_request.head.sha }}
+        run: |
+          [[ "$ASKED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha skal være hele SHA'en, 40 tegn"; exit 1; }
+          echo "sha=$ASKED" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.asked.outputs.sha }}
+          persist-credentials: false
+      - name: Its version
+        id: which
+        env:
+          SHA: ${{ steps.asked.outputs.sha }}
+        run: |
+          [ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "::error::checkouten er ikke $SHA"; exit 1; }
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION har en forkert form"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: which
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.which.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install platform + build-tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build the app as a release builds it
+        working-directory: android
+        run: |
+          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
+          ./gradlew :app:assembleRelease --no-daemon --console=plain
+      - name: Signed, the right package and version, not debuggable
+        working-directory: android
+        env:
+          VERSION: ${{ needs.which.outputs.version }}
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          "$BT/apksigner" verify "$APK"
+          BADGING="$("$BT/aapt2" dump badging "$APK")"
+          grep -qF "package: name='dk.ternedal.modelrig'" <<< "$BADGING"
+          grep -qF "versionName='$VERSION'" <<< "$BADGING"
+          if grep -q "application-debuggable" <<< "$BADGING"; then echo "::error::appen er debuggable"; exit 1; fi
+          mkdir ../built && cp "$APK" ../built/android.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-kit-part-android
+          path: built/android.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: which
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.which.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build the app as a release builds it
+        working-directory: desktop
+        shell: bash
+        run: ./gradlew :composeApp:packageUberJarForCurrentOS --no-daemon --console=plain
+      - name: One jar, with the version in its name
+        shell: bash
+        env:
+          VERSION: ${{ needs.which.outputs.version }}
+        run: |
+          set -euo pipefail
+          mapfile -t JARS < <(find desktop/composeApp/build/compose/jars -name "*.jar")
+          [ "${#JARS[@]}" = 1 ] || { echo "::error::${#JARS[@]} jar-filer, ikke én"; exit 1; }
+          [[ "${JARS[0]}" == *"$VERSION"* ]] || { echo "::error::${JARS[0]} er ikke $VERSION"; exit 1; }
+          mkdir built && cp "${JARS[0]}" built/windows.jar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-kit-part-windows
+          path: built/windows.jar
+          if-no-files-found: error
+          retention-days: 1
+
+  kit:
+    needs: [which, android, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The tool is this workflow's own: the SHA that is built may be older than it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: trial-kit-part-*
+          merge-multiple: true
+          path: parts
+      - name: Put the kit together and read it back
+        env:
+          SHA: ${{ needs.which.outputs.sha }}
+          VERSION: ${{ needs.which.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/trial_kit.py write --sha "$SHA" --version "$VERSION" --run "$GITHUB_RUN_ID" \
+            --apk parts/android.apk --jar parts/windows.jar --out kit
+          python3 -I scripts/trial_kit.py check kit --sha "$SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kaliv-trial-kit-${{ needs.which.outputs.sha }}
+          path: kit/
+          if-no-files-found: error
+          retention-days: 30
