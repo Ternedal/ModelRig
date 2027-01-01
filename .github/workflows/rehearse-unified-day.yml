@@ -1,0 +1,37 @@
+name: rehearse-unified-day
+
+# A rehearsal, for this branch alone and never for main: the PowerShell blocks of docs/RIGDAG_UNIFIED.md,
+# taken from the page as they stand and run on a real Windows machine, in the order of the day.
+# Played: Ollama, the tablet, and who started the kit's build. Real: everything else.
+on:
+  push:
+    branches: ["rehearsal/unified-day"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  day:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.23"
+          cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: The day
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./rehearsal/day.ps1
