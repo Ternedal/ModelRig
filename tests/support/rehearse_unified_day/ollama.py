@@ -1,29 +1,28 @@
-"""Ollama's list of models, and nothing else: no model answers here. Any other question is refused, and written
-down in unknown.txt beside this file, which the rehearsal reads at the end. The file no-embedder, when it is
-there, takes the documents' model off the list."""
+"""Ollama's list of models, and nothing else: no model answers here. The file no-embedder beside this one, when it
+is there, takes the documents' model off the list."""
 import json
-import pathlib
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-HERE = pathlib.Path(__file__).resolve().parent
+from book import HERE, write_down
 
 
 class Played(BaseHTTPRequestHandler):
-    def answer(self):
-        known = (self.command, self.path) == ("GET", "/api/tags")
+    def do_GET(self):
+        if self.path != "/api/tags":
+            self.send_error(404)
+            return
         names = ["played:7b"] + ([] if (HERE / "no-embedder").exists() else ["nomic-embed-text:latest"])
-        if not known:
-            with (HERE / "unknown.txt").open("a", encoding="utf-8") as book:
-                book.write(f"ollama: {self.command} {self.path}\n")
-        body = json.dumps({"models": [{"name": name} for name in names]} if known else {"error": "not played"}).encode()
-        self.send_response(200 if known else 404)
+        body = json.dumps({"models": [{"name": name} for name in names]}).encode()
+        self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        self.wfile.write(body)
 
-    do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = answer
+    def send_error(self, code, message=None, explain=None):
+        """Every refusal ends here, also the server's own: a method it has no answer for, a line it cannot read."""
+        write_down("ollama", f"{self.requestline!r} ({code})")
+        super().send_error(code, message, explain)
 
     def log_message(self, *args):
         pass

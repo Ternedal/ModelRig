@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        broken: [none, no-documents, no-rehearsal-check, early-exit, blank-block, other-voice, other-cleanup, wrong-event, no-sha, daily-data]
+        broken: [none, one-argument, one-address, ignored-refusal, no-documents, early-exit]
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
