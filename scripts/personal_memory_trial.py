@@ -180,6 +180,7 @@ class Trial:
             raise Refused(f"Prøven må ikke bruge port {self.port} og {self.worker_port}.")
         self.admin, self.lost, self._table = {"X-Admin-Key": admin_key}, None, windows_table(source)
         self._reader = None, None  # id and token of the script's own device
+        self._root = self._which_folder()  # this very one, also if something else gets its name
         self.backups = {}  # those that this trial has made: name and sha256
         self._uses = [Path(path).resolve() for path in (folder, source, backend)]
         # All that were started and not yet seen to end, and those of them that have been found alone on their port.
@@ -379,10 +380,20 @@ class Trial:
         status, body = self.ask("POST", "/api/v1/pair/start", headers=self.admin)
         if status != 200:
             raise Refused(f"Ingen parringskode ({status}).")
-        return json.loads(body)["code"]
+        try:
+            return read_json(body)["code"]
+        except (ValueError, KeyError, TypeError) as why:
+            raise Refused("Riggens svar om en parringskode kan ikke læses.") from why
 
     def grant(self, device, give=True, what="personal-memory"):
         return self.ask("PUT" if give else "DELETE", f"/api/v1/admin/devices/{device}/grants/{what}", headers=self.admin)[0]
+
+    def _which_folder(self):
+        """As personal_memory_trial_backup.root_of reads it, when the tool is to begin."""
+        if not self.folder.is_dir():
+            return ""
+        there = os.stat(self.folder)
+        return f"{there.st_dev}:{there.st_ino}:{os.path.realpath(self.folder)}"
 
     def _backup_tool(self, *args):
         """The rig's own tool, on the trial's files and no others: personal_memory_trial_backup.py. What came of it, and its own words."""
@@ -390,7 +401,7 @@ class Trial:
         python, env = self._python
         unknown = {"result": UNKNOWN}
         try:
-            done = subprocess.run([*python, str(Path(__file__).resolve().with_name("personal_memory_trial_backup.py")), str(self.folder), *args], cwd=self.folder,
+            done = subprocess.run([*python, "-P", str(Path(__file__).resolve().with_name("personal_memory_trial_backup.py")), str(self.folder), self._root, *args], cwd=self.folder,
                                   env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
         except subprocess.TimeoutExpired:
             return unknown, "Ikke færdig efter ti minutter, og stoppet. Hvor langt den nåede, vides ikke."
@@ -398,7 +409,7 @@ class Trial:
             return unknown, f"Værktøjet kunne ikke køres: {why}"
         told, mark, last = done.stdout.decode("utf-8", "replace").rpartition("\x1eresult ")
         try:
-            came = json.loads(last) if mark and done.returncode == 0 else None
+            came = read_json(last) if mark and done.returncode == 0 else None
         except ValueError:
             came = None
         if not isinstance(came, dict) or came.get("result") not in RESULTS:
@@ -433,7 +444,7 @@ class Trial:
 
     def _paired(self):
         file = Path(self.env["MODELRIG_DATA"])
-        return json.loads(file.read_text(encoding="utf-8")).get("devices") or [] if file.exists() else []
+        return read_json(file.read_text(encoding="utf-8")).get("devices") or [] if file.exists() else []
 
     def devices(self):
         """Id, name and saved access of each but the script's own, from one reading: the words of the prompt."""
@@ -445,8 +456,8 @@ class Trial:
         where = f"{method} {path.partition('?')[0]}"
         try:
             status, answer = self.ask(method, path, body, token, headers)
-            said = json.loads(answer) if status == 200 else None
-        except (http.client.HTTPException, OSError, ValueError) as why:
+            said = read_json(answer) if status == 200 else None
+        except (http.client.HTTPException, OSError, ValueError, RecursionError) as why:
             raise Refused(f"Intet helt svar på {where} ({type(why).__name__}).") from why
         if not isinstance(said, dict):
             raise Refused(f"Riggen svarede {status} på {where}.")
@@ -536,6 +547,19 @@ def _about(one):
     if one["unavailable"]:
         raise Refused(f"Riggen kan ikke læse samtalen {one['id']}.")
     return one
+
+
+def read_json(text):
+    """As Python reads it, but with one meaning: no name twice in the same object, of which Python would keep the last,
+    and no number that is not JSON."""
+    def once(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a name is there twice")
+        return dict(pairs)
+
+    def no(name):
+        raise ValueError(f"{name} is not JSON")
+    return json.loads(text, object_pairs_hook=once, parse_constant=no)
 
 
 def _with(said, **fields):

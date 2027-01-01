@@ -3,12 +3,12 @@
 
 personal_memory_trial.py runs this as a process of its own, with the trial's environment:
 
-    python personal_memory_trial_backup.py <the trial's folder> create
-    python personal_memory_trial_backup.py <the trial's folder> look <archive> <sha256>
-    python personal_memory_trial_backup.py <the trial's folder> restore <archive> <sha256>
+    python personal_memory_trial_backup.py <the trial's folder> <which folder it is> create
+    python personal_memory_trial_backup.py <the trial's folder> <which folder it is> look <archive> <sha256>
+    python personal_memory_trial_backup.py <the trial's folder> <which folder it is> restore <archive> <sha256>
 
-Before anything is done, every path the tool will use is looked at, and all that lies below it: a link, a file with more
-than one name, or a place outside the folder, and nothing is done. While the tool works, Python asks [_Border] before it
+Before anything is done, every path the tool has a name for is looked at, and then the whole of the trial's folder: a link,
+a file with more than one name, or a place outside the folder, and nothing is done. While the tool works, Python asks [_Border] before it
 opens, lists, moves or deletes anything. The last line on stdout is what came of it, as JSON after [MARK].
 
 What this does not stop: somebody else who exchanges a folder for a link between the question and the act. In the trial
@@ -46,7 +46,10 @@ def _within(folder, path):
 
 
 class _Border:
-    """Python's own questions (PEP 578) about files, answered: in the trial's folder, or code that is read."""
+    """Python's own questions (PEP 578) about files, answered: yes in the trial's folder. Outside it only two things, both
+    for Python's import: to list a folder that it imports from, and to read a file there that is code by its name."""
+
+    CODE = (".py", ".pyc", ".pyd", ".so", ".dll", ".zip")
 
     WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
     # How many of the first arguments are paths.
@@ -63,7 +66,7 @@ class _Border:
         self.denied.append(what)
         raise Outside(f"{what}: uden for prøvens mappe, eller ikke kun dens")
 
-    def _ask(self, path, *, reads=False):
+    def _ask(self, path, *, reads=False, lists=False):
         if path is None or isinstance(path, int):  # one that is open already, and was asked about then
             return
         name = os.fsdecode(path)
@@ -75,7 +78,7 @@ class _Border:
                 return
             if stat.S_ISREG(there.st_mode) and there.st_nlink > 1:
                 self._no(name)
-        elif not (reads and any(_within(code, real) for code in self.code)) and os.path.normcase(name) != os.path.normcase(os.devnull):
+        elif not (reads and any(_within(code, real) for code in self.code) and (lists or real.endswith(self.CODE))) and os.path.normcase(name) != os.path.normcase(os.devnull):
             self._no(name)
 
     def __call__(self, event, args):
@@ -91,38 +94,69 @@ class _Border:
                     self._ask(one)
         elif event in self.PATHS:
             for path in args[:self.PATHS[event]]:
-                self._ask(path, reads=event in ("os.listdir", "os.scandir"))
+                self._ask(path, reads=event in ("os.listdir", "os.scandir"), lists=True)
         elif event.startswith(self.NEVER):
             self._no(event)
 
 
-def look(ours, paths):
-    """Why the tool may not be let loose on these, or ""."""
+def root_of(folder):
+    """Which folder it is: where it lies, and the number it has on the disk. personal_memory_trial.py notes it when the trial is made."""
+    there = os.stat(folder)
+    return f"{there.st_dev}:{there.st_ino}:{os.path.realpath(folder)}"
+
+
+def _plain(there, *, file=None):
+    """A folder or a file, and no other name for something else. [file]: which of the two it must be."""
+    if stat.S_ISLNK(there.st_mode) or getattr(there, "st_reparse_tag", 0) & 0x20000000:  # the second is a junction or the like on Windows
+        return False
+    return stat.S_ISDIR(there.st_mode) and not file or stat.S_ISREG(there.st_mode) and there.st_nlink == 1 and file is not False
+
+
+def look(ours, files, folders):
+    """Why the tool may not be let loose on these, or "". Each must lie in [ours] by its plain name, with no link on the
+    way, and be what it is to be, if it is there. And there may be nothing at all in the whole of [ours] that is a link, has
+    more than one name, or is neither file nor folder: so also a name that the tool makes up by itself is safe."""
     real = _norm(ours)
-
-    def wrong(path):
-        plain = os.path.normcase(os.path.abspath(path))
-        way = [os.path.relpath(plain, base) for base in (os.path.normcase(os.path.abspath(ours)), real) if _within(base, plain)]
-        if not any(_norm(path) == os.path.normpath(os.path.join(real, rel)) for rel in way):  # no link on the way, and none at the end
-            return True
+    for paths, file in ((files, True), (folders, False)):
+        for path in paths:
+            plain = os.path.normcase(os.path.abspath(path))
+            way = [os.path.relpath(plain, base) for base in (os.path.normcase(os.path.abspath(ours)), real) if _within(base, plain)]
+            if not any(_norm(path) == os.path.normpath(os.path.join(real, rel)) for rel in way):
+                return f"{path} ligger uden for prøvens mappe, eller vejen dertil er et link."
+            try:
+                if not _plain(os.lstat(path), file=file):
+                    return f"{path} er ikke en almindelig {'fil' if file else 'mappe'} med ét navn."
+            except FileNotFoundError:
+                pass
+    todo = [os.path.realpath(ours)]
+    while todo:
+        folder = todo.pop()
         try:
-            there = os.lstat(path)
-        except FileNotFoundError:
-            return False
-        return not (stat.S_ISDIR(there.st_mode) or stat.S_ISREG(there.st_mode) and there.st_nlink == 1)
-
-    def cannot(error):
-        if not isinstance(error, FileNotFoundError):  # it went while we looked: both processes may be running
-            raise error
-
-    for path in map(os.path.abspath, paths):
-        if wrong(path):
-            return f"{path} ligger uden for prøvens mappe, eller er ikke kun dens."
-        for folder, folders, files in os.walk(path, onerror=cannot) if os.path.isdir(path) else ():
-            for name in folders + files:
-                if wrong(os.path.join(folder, name)):
-                    return f"{os.path.join(folder, name)} fører uden for prøvens mappe, eller er ikke kun dens."
+            names = os.listdir(folder)
+        except FileNotFoundError:  # it went while we looked: both processes may be running
+            continue
+        for name in names:
+            path = os.path.join(folder, name)
+            try:
+                there = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if not _plain(there):
+                return f"{path} er et link, har flere navne, eller er hverken fil eller mappe."
+            if stat.S_ISDIR(there.st_mode):
+                todo.append(path)
     return ""
+
+
+def places(backup):
+    """Every file and folder the tool uses by a name of its own, from its own list of them (backup._reserved)."""
+    from app import conversation_logs as logs
+
+    targets = {item.key: backup._by_its_one_name(item) for item in backup.items()}
+    files = {*backup._reserved(targets), *(item.path for item in backup.items() if item.kind == "file")}
+    folders = {item.path for item in backup.items() if item.kind != "file"}
+    files |= {os.path.join(targets[backup.CONVERSATIONS_KEY].path, name) for name in (logs._OWNER, logs.DELETED, logs.DELETED + ".tmp")}
+    return files, folders | {os.path.dirname(path) for path in files}
 
 
 def _sha256(path):
@@ -133,12 +167,11 @@ def _sha256(path):
 def run(border, backup, what, archive=None, sha256=None):
     ours = border.ours
     out = os.path.join(sys.argv[1], "backups")
-    paths = [item.path for item in backup.items()]
-    paths += [path + beside for path in paths for beside in BESIDE] + [backup._folders_file(), backup._folders_file() + ".tmp", backup._alone_file(), out]
-    why = look(ours, [*paths, *([archive] if archive else [])])
+    files, folders = places(backup)
+    why = look(ours, [*files, *([archive] if archive else [])], [*folders, out])
     if not why:
         try:
-            why = look(ours, backup._made())  # the folders the tool remembers: it deletes old backups in them
+            why = look(ours, [], backup._made())  # the folders the tool remembers: it deletes old backups in them
         except backup.FoldersUnknown as error:
             why = str(error)
     if not why and archive and _sha256(archive) != sha256:
@@ -187,7 +220,7 @@ def run(border, backup, what, archive=None, sha256=None):
     return {"result": PARTLY if any(found[name] for name in ("skipped", "left_out", "unreadable")) else WHOLE}
 
 
-def main(ours, what, *more):
+def main(ours, root, what, *more):
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     from app import backup
@@ -195,7 +228,10 @@ def main(ours, what, *more):
     border, came = _Border(ours), {"result": UNKNOWN}
     sys.addaudithook(border)
     try:
-        came = run(border, backup, what, *more)
+        if root_of(ours) != root:
+            print("Prøvens mappe er ikke den, prøven lavede.")
+        else:
+            came = run(border, backup, what, *more)
     except BaseException:  # noqa: B036 -- whatever it was, what it did is not known
         traceback.print_exc()
     if border.denied:  # the tool may have gone on without it

@@ -851,6 +851,25 @@ class AtTheRig(unittest.TestCase):
                     self.assertEqual(it.on_the_rig()[0][1], about_revision)
                 else:
                     self.assertRaises(trial.Refused, it.on_the_rig)
+        # Said twice, in the text itself: Python's own reading keeps the last, which is the one that fits.
+        text = [json.dumps(said) for _, said in good]
+        self.assertEqual(self._asked(*((200, one) for one in text))[0].on_the_rig(), whole)
+        for n in range(3):
+            for name in ('"schema": ', '"has_more": ', '"title": ', '"revision": ', '"source": ', '"unavailable": ', '"id": ') + (('"content": ', '"seq": ', '"role": ', '"messages": ') if n == 1 else ('"next_cursor": ',)):
+                for first in ('"x", ', "null, ", "0, "):
+                    twice = list(text)
+                    self.assertIn(name, twice[n])
+                    twice[n] = twice[n].replace(name, name + first + name, 1)
+                    with self.subTest(answer=n, twice=name, first=first), self.assertRaises(trial.Refused):
+                        self._asked(*((200, one) for one in twice * 3), *[(500, "{}")] * 3)[0].on_the_rig()
+        for unknown, right in (('{"deep": [{"q": 1}]}', True), ('{"deep": [{"q": 1, "q": 1}]}', False), ('{"q": 1, "\\u0071": 1}', False), ("NaN", False), ("-Infinity", False), ("[" * 100000, False)):
+            answers = [one.replace('"title": ', f'"new": {unknown}, "title": ') for one in text]
+            it = self._asked(*((200, one) for one in answers * 3), *[(500, "{}")] * 3)[0]
+            with self.subTest(unknown[:40]):
+                if right:
+                    self.assertEqual(it.on_the_rig(), whole)
+                else:
+                    self.assertRaises(trial.Refused, it.on_the_rig)
         empty = (listed(a=1), read(1), listed(a=1))
         self.assertEqual(self._asked(*empty)[0].on_the_rig(), [(a, 1, "T", [])])
         for told in (good, empty):  # and the same wrong thing all three times
@@ -879,7 +898,7 @@ class AtTheRig(unittest.TestCase):
         self.assertEqual(list(given), [])
         Path(it.env["MODELRIG_DATA"]).write_text(json.dumps({"devices": [{"id": "s1", "name": "scriptet selv"}, {"id": "a1", "name": "pc"}]}), encoding="utf-8")
         self.assertEqual(it.devices(), [("a1", "pc", [])])
-        for answers in ([(500, "")], [code, TimeoutError()], [code, (200, "{")], [code, (200, {"device_id": "s1"})], [code, (429, "{}")],
+        for answers in ([(500, "")], [(200, "{")], [(200, "{}")], [(200, "[]")], [(200, '{"code": "A", "code": "B"}')], [code, TimeoutError()], [code, (200, "{")], [code, (200, {"device_id": "s1"})], [code, (429, "{}")],
                         [code, (200, {"device_id": "s1", "token": ""})], [code, ours, (503, "{}")], [code, ours, ConnectionResetError()], [code, ours, (200, {})], [code, ours, (200, said), (404, "{}")], [code, ours, (200, said), (200, said)],
                         *([code, ours, (200, {**said, key: other})] for key, other in (("device_id", "s2"), ("grant", "personal_memory"), ("enabled", False), ("enabled", 1)))):
             with self.subTest(answers), self.assertRaises((trial.Refused, OSError)):
@@ -1002,7 +1021,7 @@ class OnlyOurs(unittest.TestCase):
         (self.others / "secret.md").write_text("en andens", encoding="utf-8")
         it = trial.Trial(self.ours, "backend", model="m", admin_key="k")
         it.commands()
-        self.python, self.env = it._python
+        self.python, self.env, self.root = *it._python, it._root
         self.was = self._others()
 
     def _others(self):
@@ -1019,8 +1038,8 @@ class OnlyOurs(unittest.TestCase):
     def _run(self, *args, first=""):
         """[first] is code that is run before the tool, with the tool as [tool] and app.backup as [backup]."""
         code = f"import runpy, sys\nfrom app import backup\nimport importlib.util as u\nspec = u.spec_from_file_location('tool', {str(self.TOOL)!r})\ntool = u.module_from_spec(spec); spec.loader.exec_module(tool)\n{first}\nsys.exit(tool.main(*sys.argv[1:]))"
-        start = [*self.python, "-c", code] if first else [*self.python, str(self.TOOL)]
-        done = subprocess.run([*start, str(self.ours), *args], cwd=self.ours, env=self.env, capture_output=True, timeout=120)
+        start = [*self.python, "-c", code] if first else [*self.python, "-P", str(self.TOOL)]
+        done = subprocess.run([*start, str(self.ours), self.root, *args], cwd=self.ours, env=self.env, capture_output=True, timeout=120)
         out = done.stdout.decode("utf-8")
         told, mark, last = out.rpartition("\x1eresult ")
         self.assertTrue(mark and done.returncode == 0, (out, done.stderr.decode("utf-8", "replace")))
@@ -1080,6 +1099,71 @@ class OnlyOurs(unittest.TestCase):
         self.was = self._others()
         self.assertEqual(self._run("look", str(outside), archive[1])[0], {"result": "afvist"})
         self.assertEqual(self._run("create")[0]["result"], "hel")  # and it was not for another reason
+
+    def test_every_name_the_tool_makes_is_looked_at_before_anything_is_stopped(self):
+        """Each file the tool opens by a name of its own, as the tool itself does it: with two names, as a link, as a folder."""
+        _, archive, _ = self._backup()
+        (self.ours / "devices.json").write_text("{}", encoding="utf-8")
+        _, archive, _ = self._backup()
+        opened = self._run("restore", *archive, first="import os\nnames = set()\n"
+                           "def see(event, args):\n    if event == 'open' and isinstance(args[0], str): names.add(os.path.abspath(args[0]))\n"
+                           "sys.addaudithook(see)\nimport atexit\natexit.register(lambda: print('OPENED ' + repr(sorted(names)), file=sys.stderr))")[1]
+        opened = [Path(name) for name in eval(opened.rpartition("OPENED ")[2])]
+        ours = {path for path in opened if self.ours in path.parents and path.is_file()}
+        locks = {path for path in ours if path.name.endswith(".lock")}
+        self.assertGreaterEqual(len(locks), 3, opened)
+        for path in sorted(ours) + [Path(str(self.ours / "devices.json") + ".lock"), self.ours / "conversations" / ".owner.lock", self.ours / "rag.db-wal", self.ours / "rag.db-wal.before-restore",
+                                    self.ours / "a name that nobody thought of"]:
+            content = path.read_bytes() if path.exists() else None
+            other = self.ours / "another name"
+
+            def two():
+                if content is None:
+                    path.write_bytes(b"")
+                os.link(path, other)
+
+            def gone():
+                if path.is_dir() and not path.is_symlink():
+                    path.rmdir()
+                elif os.path.lexists(path):
+                    self._unlink(path) if path.is_symlink() or getattr(path, "is_junction", lambda: False)() else path.unlink()
+
+            def folder():
+                gone()
+                path.mkdir()
+
+            def link():
+                gone()
+                self._link(path, self.others)
+            for what, begin in (("two names", two), ("a folder", folder), ("a link", link)):
+                if what == "a folder" and path.name.startswith("a name"):
+                    continue  # an ordinary folder
+                begin()
+                with self.subTest(what, path=path.name):
+                    came, told = self._run("look", *archive)
+                    self.assertEqual(came, {"result": "afvist"}, told)
+                gone()
+                other.unlink(missing_ok=True)
+                if content is not None:
+                    path.write_bytes(content)
+        self.assertEqual(self._run("look", *archive)[0], {"result": "hel"})
+
+    def test_it_is_the_very_folder_the_trial_made(self):
+        _, archive, _ = self._backup()
+        away = self.ours.with_name("was ours")
+        self.ours.rename(away)
+        shutil.copytree(away, self.ours)
+        for asked in (("create",), ("look", *archive), ("restore", *archive)):
+            self.assertEqual(self._run(*asked)[0], {"result": "afvist"})
+        shutil.rmtree(self.ours)
+        self._link(self.ours, away)
+        for asked in (("create",), ("look", *archive), ("restore", *archive)):
+            self.assertEqual(self._run(*asked)[0], {"result": "afvist"})
+        self._unlink(self.ours)
+        away.rename(self.ours)
+        self.assertEqual(self._run("look", *archive)[0], {"result": "hel"})
+        self.root = ""
+        self.assertEqual(self._run("look", *archive)[0], {"result": "afvist"})
 
     def test_the_folder_of_backups_is_looked_at_also_for_the_first_one(self):
         away = self.ours / "away"
@@ -1152,6 +1236,8 @@ with open(j(ours, "own"), "w") as f: f.write("x")
 os.replace(j(ours, "own"), j(ours, "own2")); os.mkdir(j(ours, "d")); os.listdir(ours); os.rmdir(j(ours, "d")); os.remove(j(ours, "own2"))
 sqlite3.connect(j(ours, "db", "a.db")).close(); sqlite3.connect(":memory:").close(); open(os.devnull).close(); open(os.__file__).close()
 no("code is not written to", lambda: open(os.__file__, "a"))
+beside = j(os.path.dirname(os.__file__), "LICENSE.txt")
+no("what is not code is not read, also where code lies", lambda: open(beside))
 print(json.dumps(went))
 """
         (self.ours / "own").write_text("x", encoding="utf-8")
