@@ -96,8 +96,8 @@ class Home(unittest.TestCase):
                 with self.assertLogs("app.person_api", "ERROR") as said:
                     self.assertEqual(self.start(), str(self.home))
                 self.assertIn(str(self.old), said.output[0])
-                for keep in (True, False):
-                    self.assertEqual(migrate_data.run(True, keep), 1)
+                for apply, keep in ((False, False), (True, True), (True, False)):
+                    self.assertEqual(migrate_data.run(apply, keep), 1)
                 self.assertEqual((self.home.read_bytes(), self.old.read_bytes()), (new, old))
             if new != b"{":
                 self.assertEqual(self.chosen(), who)
@@ -211,13 +211,16 @@ class Home(unittest.TestCase):
         app.include_router(build_person_router())
         api = TestClient(app)
         a = api.post("/persons", json={"display_name": "A"}).json()["person_id"]
-        held = PersonRegistry(registry_path())  # and an object that was made before
         archive = backup.create(str(self.root / "backups"))
         b = api.post("/persons", json={"display_name": "B"}).json()["person_id"]
         self.assertEqual(api.post("/persons/select", json={"person_id": b}).status_code, 200)
+        held = PersonRegistry(registry_path())  # somebody who has read both and keeps them
+        self.assertEqual(held.get(b).display_name, "B")
         backup.restore(archive, force=True)
         self.assertEqual([person["person_id"] for person in api.get("/persons").json()["persons"]], [a])
         self.assertEqual(api.post("/persons/select", json={"person_id": b}).status_code, 404)
+        for change in (lambda: held.select(b), lambda: held.add_body_revision(b, "x")):
+            self.assertRaises(person_registry.NotFound, change)
         held.add_body_revision(a, "x")
         self.assertEqual(api.post("/persons/select", json={"person_id": a}).status_code, 200)
         again = PersonRegistry.open_whole(registry_path())
