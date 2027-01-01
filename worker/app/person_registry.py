@@ -36,13 +36,14 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import paths as _paths
 
 PERSONS_STORE_ENV = "KALIV_PERSONS_STORE"
 DEFAULT_STORE = "persons-registry.json"
 MOVED = ".moved-to-the-data-root"
+MOVING = ".being-moved"
 LOCK_WAIT = 2.0  # seconds; who has it writes one small file, or is a restore
 
 PERSON_ID_RE = re.compile(r"^person-[0-9a-f]{32}$")
@@ -65,13 +66,13 @@ class NotMoved(RuntimeError):
     """There are persons from before that are not in their place, or not only there. The worker does not go on past it."""
 
 
-def publish(source: str | os.PathLike[str]) -> bool:
+def publish(source: str | os.PathLike[str], content: bytes | None = None) -> bool:
     """A registry from elsewhere put in its place, if there is none. Never over one that is there, also not one that came
     meanwhile: then it is False if they are the same, and [TwoRegistries] if not, and both are as they were."""
     from .memory.one_writer import hold
 
     _there(registry_path())
-    home, content = Path(_paths.itself(registry_path())), Path(source).read_bytes()
+    home, content = Path(_paths.itself(registry_path())), Path(source).read_bytes() if content is None else content
     home.parent.mkdir(parents=True, exist_ok=True)
     with hold(home, wait=LOCK_WAIT):
         if not os.path.lexists(home):
@@ -97,29 +98,65 @@ def publish(source: str | os.PathLike[str]) -> bool:
     raise TwoRegistries(f"{home} and {source} are two different registries of persons. Nothing is changed")
 
 
+def move(source: str | os.PathLike[str]) -> bool:
+    """[publish], and then the old one gets another name, so that no older version goes on with it unseen. True if it came.
+
+    An older version knows of no lock, and can save while this goes on. So nothing is deleted, and what lies under the old
+    name is only called moved when it has been seen, under a name nobody writes to, to be what is in the data root. A move
+    that is cut off, or that somebody saved into, leaves that name behind ([MOVING]): it is found again, and the worker does
+    not start past it."""
+    from .memory.one_writer import StoreInUse, hold
+
+    source = Path(source)
+    old = source.with_name(DEFAULT_STORE)
+    moving = old.with_name(DEFAULT_STORE + MOVING)
+    try:
+        held = hold(old, wait=LOCK_WAIT)
+    except (StoreInUse, OSError) as why:
+        raise NotMoved(f"{old} is in use, or its folder cannot be written in ({type(why).__name__}), so it cannot be moved from there. Nothing is changed") from why
+    with held:
+        content = source.read_bytes()
+        came = publish(source, content)
+        try:
+            if source != moving:
+                if os.path.lexists(moving):
+                    raise NotMoved(f"{moving} is from a move that was not done to the end. That one first")
+                os.rename(source, moving)
+            if moving.read_bytes() != content:
+                raise NotMoved(f"{old} was changed while it was moved. The newest is in {moving}, and what was there before is in the data root. Stop the "
+                               "older version, and decide which is right")
+            aside, n = old.with_name(old.name + MOVED), 1
+            while os.path.lexists(aside):
+                n += 1
+                aside = old.with_name(f"{old.name}{MOVED}-{n}")
+            os.rename(moving, aside)
+        except OSError as why:
+            raise NotMoved(f"the persons are in the data root, but {source} could not be given another name ({type(why).__name__}), and an older version would go on "
+                           f"with it. Rename it, or set {PERSONS_STORE_ENV} to {registry_path()}") from why
+        if source != moving and os.path.lexists(old):
+            raise NotMoved(f"{old} was made again while it was moved: an older version is running. Stop it. What it has saved is there, and not in the data root")
+    return came
+
+
 def take_home() -> bool:
     """Before, the file lay in whatever folder the worker was started from. One that is there is what this same start has
-    used until now: it is put in the data root, and then gets another name, so that no older version goes on with it unseen.
-    True if it was done. An error if it was not done to the end, also if only the new name is missing; what is in the data
-    root is then whole, and the next start goes on from there."""
-    old = Path(os.path.abspath(DEFAULT_STORE))
-    if os.getenv(PERSONS_STORE_ENV) or str(old) not in old_ones() or os.path.realpath(old) == os.path.realpath(registry_path()):
+    used until now: it is moved to the data root. True if it was done. An error if it was not done to the end; then nothing
+    is lost, and the next start goes on from there."""
+    old = os.path.abspath(DEFAULT_STORE)
+    if os.getenv(PERSONS_STORE_ENV) or os.path.realpath(old) == os.path.realpath(registry_path()):
         return False
+    mine = [path for path in (old + MOVING, old) if path in old_ones()]
     try:
-        _there(registry_path())
+        if not mine or (not _there(registry_path()) and len({Path(path).read_bytes() for path in mine}) > 1):
+            return False  # two that differ: [unmoved] says so
     except OSError:
-        return False  # [unmoved] says so: it may not be settled by putting another one there
-    came = publish(old)
-    aside, n = old.with_name(old.name + MOVED), 1
-    while os.path.lexists(aside):
-        n += 1
-        aside = old.with_name(f"{old.name}{MOVED}-{n}")
-    try:
-        os.rename(old, aside)
-    except OSError as why:
-        raise NotMoved(f"the persons are in the data root, but {old} could not be given another name ({type(why).__name__}), and an older version would go on "
-                       f"with it. Rename it, or set {PERSONS_STORE_ENV} to {registry_path()}") from why
-    return came
+        return False  # the same: it may not be settled by putting another one there
+    return any([move(path) for path in mine])
+
+
+def unfinished() -> list[str]:
+    """What is left of moves that were not done to the end."""
+    return [path for path in old_ones() if path.endswith(MOVING)]
 
 
 def _look(path: str) -> bool:
@@ -180,7 +217,7 @@ def _from_before() -> tuple[list[str], list[str]]:
     if os.getenv(PERSONS_STORE_ENV):
         return old, unseen
     home = os.path.realpath(registry_path())
-    for path in (os.path.join(folder, DEFAULT_STORE) for folder in _known_dirs()):
+    for path in (os.path.join(folder, name) for folder in _known_dirs() for name in (DEFAULT_STORE, DEFAULT_STORE + MOVING)):
         if os.path.realpath(path) == home:
             continue
         try:
@@ -355,12 +392,9 @@ _PERSON_V1 = {
 }
 
 
-def _require_whole(doc: Any) -> None:
-    """Raise unless doc is a registry as this version writes it: every name there, each
-    value of its own kind, and every reference to something the file holds. An explicit
-    null for who is chosen, or for what is activated, is an answer. Names this version
-    does not know are let through beside those of the file and of a person, as they are
-    when it is loaded; in a revision they are not, there either."""
+def _require_listed(doc: Any) -> None:
+    """Raise unless it can be told from doc who there is and who is chosen: every name of the file and of a person there,
+    with a value of its own kind. What is in a person's revisions is not looked at; see [_require_whole]."""
     _must(isinstance(doc, dict) and doc.get("schema") == SCHEMA, "schema")
     _must("selected_person_id" in doc and isinstance(doc.get("persons"), list), "its own fields")
     ids = set()
@@ -370,10 +404,24 @@ def _require_whole(doc: Any) -> None:
             _must(name in person and holds(person[name]), name)
         _must(person["person_id"] not in ids, "the same person twice")
         ids.add(person["person_id"])
+        for listed, _fields in _REVISIONS_V1.values():
+            _must(isinstance(person.get(listed), list), listed)
+        _must("active_person_revision" in person, "active_person_revision")
+    chosen = doc["selected_person_id"]
+    _must(chosen is None or (isinstance(chosen, str) and chosen in ids), "selected_person_id")
+
+
+def _require_whole(doc: Any) -> None:
+    """Raise unless doc is a registry as this version writes it: every name there, each
+    value of its own kind, and every reference to something the file holds. An explicit
+    null for who is chosen, or for what is activated, is an answer. Names this version
+    does not know are let through beside those of the file and of a person, as they are
+    when it is loaded; in a revision they are not, there either."""
+    _require_listed(doc)
+    for person in doc["persons"]:
         known: dict[str, dict[str, Any]] = {}
         for kind, (listed, fields) in _REVISIONS_V1.items():
-            revisions = person.get(listed)
-            _must(isinstance(revisions, list), listed)
+            revisions = person[listed]
             for number, revision in enumerate(revisions, 1):
                 _must(isinstance(revision, dict) and set(revision) == set(fields), listed)
                 for name, holds in fields.items():
@@ -383,12 +431,9 @@ def _require_whole(doc: Any) -> None:
         for revision in known["person"].values():
             for kind in ("body", "voice", "personality"):
                 _must(revision[kind] in known[kind], f"person_revisions.{kind}")
-        _must("active_person_revision" in person, "active_person_revision")
         active = person["active_person_revision"]
         _must(active is None or (isinstance(active, str) and active in known["person"]
                                  and known["person"][active]["approved"]), "active_person_revision")
-    chosen = doc["selected_person_id"]
-    _must(chosen is None or (isinstance(chosen, str) and chosen in ids), "selected_person_id")
 
 
 def _each_name_once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -417,9 +462,9 @@ class PersonRegistry:
 
     # ---- persistence -------------------------------------------------------
 
-    def _load(self, *, locked: bool = False) -> dict[str, Any] | None:
+    def _load(self, held_to: Callable[[Any], None] | None = None, *, locked: bool = False) -> dict[str, Any] | None:
         """All of it, or an error and nothing is changed. None, and nobody, if it is known that there is no file yet: one
-        that cannot be read, or says nothing, is not that."""
+        that cannot be read, or says nothing, is not that. Held to a rule, what is missing is an error and not a default."""
         itself, content = _read(self._asked)
         if locked and itself != self._path:
             raise OSError(errno.EAGAIN, "the link was changed, and leads to another file", self._asked)
@@ -427,14 +472,17 @@ class PersonRegistry:
         if content is None:
             self._persons, self._selected = {}, None
             return None
-        doc = json.loads(content.decode("utf-8"))
+        doc = json.loads(content.decode("utf-8"), object_pairs_hook=_each_name_once if held_to else None)
+        if held_to:
+            held_to(doc)
         self._take(doc)
         return doc
 
-    def read_again(self) -> "PersonRegistry":
-        """What is in the file now: a restore, or another process, can have put something else there."""
+    def read_again(self, *, whole: bool = False) -> "PersonRegistry":
+        """What is in the file now: a restore, or another process, can have put something else there. For one who tells others
+        who there is, so the constructor's defaults are not for it: it must be there in the file, and with [whole] all of it."""
         with self._lock:
-            self._load()
+            self._load(_require_whole if whole else _require_listed)
         return self
 
     @classmethod
@@ -497,7 +545,7 @@ class PersonRegistry:
                 try:
                     if why := two_names(self._path):
                         raise Conflict(why)
-                    was = self._load(locked=True)
+                    was = self._load(_require_whole, locked=True)  # or what is damaged would be written over, and be gone
                 except Conflict:
                     raise
                 except Exception as why:

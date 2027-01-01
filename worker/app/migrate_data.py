@@ -84,7 +84,7 @@ def _persons(apply: bool, keep: bool) -> int:
     """The persons, by another rule than the rest: which file is newer says nothing of which has the right ones. So one that
     is in the data root is never replaced, and of several that differ none is chosen. Returns how many there are that a
     person has to see to."""
-    from .person_registry import PERSONS_STORE_ENV, TwoRegistries, old_ones, publish, registry_path, unmoved, unseen
+    from .person_registry import PERSONS_STORE_ENV, NotMoved, TwoRegistries, move, old_ones, publish, registry_path, unmoved, unseen
 
     home, old = registry_path(), {}
     if os.getenv(PERSONS_STORE_ENV):
@@ -105,6 +105,8 @@ def _persons(apply: bool, keep: bool) -> int:
     elif len(set(old.values())) == 1 and not not_seen:
         right = next(iter(old.values()))
     left = len(not_seen)
+    if apply and old and not keep:
+        print("  An older version that still runs can save while this is done: stop it first. Nothing is deleted; what is moved gets another name where it is.")
     for src, content in old.items():
         if content != right:
             left += 1
@@ -119,9 +121,13 @@ def _persons(apply: bool, keep: bool) -> int:
             print("     (dry run: --apply does it)")
             continue
         try:
-            publish(src)
-            if not keep:
-                os.remove(src)
+            if keep:
+                publish(src, content)
+            else:
+                move(src)
+        except NotMoved as why:
+            print(f"  NOT DONE  {why}")
+            left += 1
         except TwoRegistries as why:  # it came meanwhile
             print(f"  CONFLICT  {why}")
             left += 1

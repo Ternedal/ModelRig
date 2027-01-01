@@ -313,7 +313,7 @@ class Home(unittest.TestCase):
         self.assertEqual((migrate_data.run(False, False), self.home.exists()), (0, False))
         self.assertEqual((migrate_data.run(True, True), self.home.read_bytes(), self.old.read_bytes()), (0, before, before))
         self.assertEqual((migrate_data.run(True, True), self.old.exists()), (0, True))  # the same twice is no conflict
-        with mock.patch("app.migrate_data.os.remove", side_effect=PermissionError("no")):
+        with self.no_rename():
             self.assertEqual((migrate_data.run(True, False), self.old.exists()), (1, True))
         self.assertEqual((migrate_data.run(True, False), self.old.exists()), (0, False))  # and then it is really gone from there
         self.assertEqual(self.chosen(), who)
@@ -610,7 +610,7 @@ class Home(unittest.TestCase):
                 self.assertEqual(ask(None) + ask(held), [503] * 8)
                 self.assertRaises(person_registry.Unreadable, held.select, who)
                 self.assertEqual((held.chosen_and_active(), self.home.read_bytes()), (before, bad))
-                with mock.patch.object(PersonRegistry, "read_again", lambda it: it):  # it became so after the first look
+                with mock.patch.object(PersonRegistry, "read_again", lambda it, **_: it):  # it became so after the first look
                     self.assertEqual(ask(held)[2:], [503] * 2)
                 self.assertEqual(self.home.read_bytes(), bad)
         # One whose active body is not there can be listed, but nobody can say what is active.
@@ -633,6 +633,149 @@ class Home(unittest.TestCase):
             self.start()
         self.assertRaises(OSError, person_registry.publish, self.old)
         self.assertEqual((migrate_data.run(True, False), gone.exists(), self.old.exists()), (1, False, True))
+
+    def test_what_is_missing_is_not_nobody_and_is_not_written_over(self):
+        """Each name that has to be there, taken out, and each choice of something that is not in the file."""
+        import copy
+        import json
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.person_api import build_person_router
+        who = self.with_text("A")
+        whole = json.loads(self.home.read_bytes())
+
+        def without(*path):
+            doc = copy.deepcopy(whole)
+            at = doc
+            for step in path[:-1]:
+                at = at[step]
+            del at[path[-1]]
+            return doc
+
+        def with_(value, *path):
+            doc = copy.deepcopy(whole)
+            at = doc
+            for step in path[:-1]:
+                at = at[step]
+            at[path[-1]] = value
+            return doc
+        nobody = [{"schema": person_registry.SCHEMA}, without("persons"), without("selected_person_id"), with_("person-" + "0" * 32, "selected_person_id"), with_([], "persons")]
+        nobody += [without("persons", 0, name) for name in whole["persons"][0]]
+        part = [with_("person-r0009", "persons", 0, "active_person_revision"), with_([], "persons", 0, "person_revisions"), with_([], "persons", 0, "body_revisions"),
+                with_(False, "persons", 0, "person_revisions", 0, "approved"), with_("body-r0009", "persons", 0, "person_revisions", 0, "body")]
+        for docs, listed in ((nobody, 503), (part, 200)):
+            for doc in docs:
+                self.home.write_text(json.dumps(whole), encoding="utf-8")
+                for held in (None, PersonRegistry(registry_path())):
+                    bad = json.dumps(doc).encode()
+                    self.home.write_bytes(bad)
+                    app = FastAPI()
+                    app.include_router(build_person_router(held))
+                    api = TestClient(app, raise_server_exceptions=False)
+                    with self.subTest(bad[:150]):
+                        self.assertEqual([api.get(path).status_code for path in ("/persons", f"/persons/{who}", "/persons/active", "/persons/active/prompt")], [listed, listed, 503, 503])
+                        for path, body in (("/persons", {"display_name": "B"}), ("/persons/select", {"person_id": who}), (f"/persons/{who}/body-revisions", {"source_id": "x"}),
+                                           (f"/persons/{who}/activate", {"person_revision": "person-r0001"})):
+                            self.assertEqual(api.post(path, json=body).status_code, 503, path)
+                        if held:  # whoever asks, also without the API
+                            self.assertRaises(person_registry.Unreadable, held.create_person, "B")
+                        self.assertEqual(self.home.read_bytes(), bad)
+        # None at all, and one with nobody in it, are no damage.
+        for content in (None, {"schema": person_registry.SCHEMA, "selected_person_id": None, "persons": []}):
+            self.home.unlink()
+            if content:
+                self.home.write_text(json.dumps(content), encoding="utf-8")
+            app = FastAPI()
+            app.include_router(build_person_router())
+            api = TestClient(app)
+            self.assertEqual((api.get("/persons").json(), api.get("/persons/active").json()), ({"selected_person_id": None, "persons": []}, {"selected_person_id": None, "active": None}))
+            self.assertEqual(api.post("/persons", json={"display_name": "B"}).status_code, 201)
+
+    def everywhere(self):
+        """Every registry there is, by its folder and what it is called."""
+        return {f"{folder.name}/{path.name}": path.read_bytes() for folder in (self.repo, self.data) if folder.is_dir() for path in folder.iterdir() if path.name.startswith(DEFAULT_STORE) and not path.name.endswith(".lock")}
+
+    def test_what_an_older_version_saves_during_the_move_is_not_lost(self):
+        """It knows of no lock. Whenever it saves, the move does not say that it is done, and what it saved is there."""
+        rename, publish = os.rename, person_registry.publish
+        for way in ("start", "tool"):
+            for when in ("after it was read", "right before the new name", "right after it"):
+                for path in (*self.repo.iterdir(), *(self.data.iterdir() if self.data.exists() else ())):
+                    path.unlink()
+                self.choose(self.old, "A")
+                older, saved = PersonRegistry(self.old), []
+
+                def save():
+                    if not saved:
+                        person = person_registry.Person(person_id=person_registry.new_person_id(), display_name="B", created_at=person_registry._now())
+                        older._persons[person.person_id] = person
+                        older._save()  # as it does: all it has, to the name it knows, and no lock
+                        saved.append(self.old.read_bytes())
+
+                def published(*args):
+                    if when == "after it was read":
+                        save()
+                    return publish(*args)
+
+                def renamed(source, to):
+                    first = Path(source) == self.old
+                    if first and when == "right before the new name":
+                        save()
+                    rename(source, to)
+                    if first and when == "right after it":
+                        save()
+                with self.subTest(f"{way}, {when}"), mock.patch.object(migrate_data, "_known_dirs", return_value=[str(self.repo)]):
+                    with mock.patch.object(person_registry, "publish", published), mock.patch("app.person_registry.os.rename", renamed):
+                        if way == "start":
+                            self.assertRaises(person_registry.NotMoved, self.start)
+                        else:
+                            self.assertEqual(migrate_data.run(True, False), 1)
+                    self.assertIn(saved[0], self.everywhere().values())
+                    self.assertEqual(migrate_data.run(True, False), 1)  # and it goes on saying so
+                    self.assertIn(saved[0], self.everywhere().values())
+                    if when == "right after it":  # it is called what it always was: said at each start, as any old one
+                        with self.assertLogs("app.person_api", "ERROR") as said:
+                            self.start()
+                        self.assertIn(str(self.old), "".join(said.output))
+                    else:
+                        with self.assertRaisesRegex(person_registry.NotMoved, "CONFLICT"):
+                            self.start()
+
+    def test_a_move_that_is_cut_off_is_done_to_the_end_later(self):
+        rename = os.rename
+        for cut in (1, 2):
+            for after in (False, True):
+                for then in ("start", "start elsewhere", "tool"):
+                    os.chdir(self.repo)
+                    for path in (*self.repo.iterdir(), *(self.data.iterdir() if self.data.exists() else ())):
+                        path.unlink()
+                    who, count = self.choose(self.old, "A"), []
+                    before = self.old.read_bytes()
+
+                    def renamed(source, to):
+                        if Path(source).parent == self.repo:
+                            count.append(1)
+                            if len(count) == cut:
+                                if after:
+                                    rename(source, to)
+                                raise KeyboardInterrupt
+                        rename(source, to)
+                    with self.subTest(f"{cut}, {after}, {then}"), mock.patch.object(migrate_data, "_known_dirs", side_effect=lambda: list(dict.fromkeys([os.getcwd(), str(self.repo)]))):
+                        with mock.patch("app.person_registry.os.rename", renamed), self.assertRaises(KeyboardInterrupt):
+                            self.start()
+                        if then == "start elsewhere":
+                            os.chdir(self.other)
+                            if (cut, after) in ((1, True), (2, False)):
+                                self.assertRaises(person_registry.NotMoved, self.start)
+                        if then == "start":
+                            self.start()
+                        else:
+                            self.assertEqual(migrate_data.run(True, False), 0)
+                            self.start()
+                        self.assertEqual(self.chosen(), who)
+                        self.assertEqual(self.everywhere(), {f"data/{DEFAULT_STORE}": before, f"repo/{DEFAULT_STORE}{person_registry.MOVED}": before})
 
     def test_the_plan_sees_a_lock_that_cannot_be_one(self):
         self.choose(registry_path(), "Kaliv")

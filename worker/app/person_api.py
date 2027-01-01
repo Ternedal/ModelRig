@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, NotMoved, TwoRegistries, old_ones, registry_path, take_home, two_names, unmoved, unseen
+from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, NotMoved, TwoRegistries, old_ones, registry_path, take_home, two_names, unfinished, unmoved, unseen
 
 __all__ = ["PERSONS_STORE_ENV", "build_person_router", "compose_person_store_lifespan", "registry_path"]
 log = logging.getLogger(__name__)
@@ -42,6 +42,9 @@ def compose_person_store_lifespan(inner_lifespan: Callable[[Any], Any]) -> Calla
         if missed := unmoved():
             raise NotMoved("there are persons from an older version, or there can be, in " + ", ".join(missed) + ", and none are seen in the data root. Give access to "
                            "what cannot be looked at, and put the right one there with python -m app.migrate_data --apply, or set KALIV_PERSONS_STORE to the one that is to be used")
+        if left := unfinished():
+            raise NotMoved("the persons were being moved to the data root, and it was not done to the end: " + ", ".join(left) + ". Stop any older version, "
+                           "and run python -m app.migrate_data --apply. If it says CONFLICT, decide which is right, and move the other away")
         if why := two_names(registry_path()):
             log.error("the persons can be read, and not changed: %s", why)
         for old in old_ones():
@@ -62,10 +65,10 @@ def _person_json(person: Any) -> dict[str, Any]:
 def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
     router = APIRouter(prefix="/persons", tags=["persons"])
 
-    def reg() -> PersonRegistry:
+    def reg(*, whole: bool = False) -> PersonRegistry:
         # Read for each call: route construction stays side-effect free, and
         # what is answered is what is in the file, also after a restore.
-        return read(lambda: PersonRegistry(registry_path()) if registry is None else registry.read_again())
+        return read(lambda: (registry or PersonRegistry(registry_path())).read_again(whole=whole))
 
     def read(fn):
         """What cannot be read is not nobody, and is no fault of who asks."""
@@ -102,7 +105,7 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
 
     @router.get("/active")
     def active() -> dict[str, Any]:
-        r = reg()
+        r = reg(whole=True)
         selected, bindings = read(r.chosen_and_active)
         return {"selected_person_id": selected, "active": bindings}
 

@@ -105,8 +105,16 @@ Den starter ikke, fordi den ellers ville sige, at der ingen personer er, og lade
 nye blive lavet ved siden af. `app.migrate_data` vælger aldrig mellem filer, der
 er forskellige: den viser dem som `CONFLICT`. Med `--keep` beholder den gamle
 sit navn, og en ældre version, der startes dér, går videre med den; kør igen
-uden `--keep` for at gøre en ende på det. En fil i en mappe, ingen kender, bliver
-ikke fundet.
+uden `--keep` for at gøre en ende på det.
+
+**Stop den ældre version, før du flytter.** Den kender ikke låsen og kan gemme
+imens. Gør den det, siges flytningen ikke at være færdig, og intet slettes:
+den gamle fil får et andet navn, og først når det er set, at den er magen til
+den i datamappen, er det `…moved-to-the-data-root`. Ligger der en fil med navnet
+`…being-moved`, blev flytningen ikke færdig. Så starter workeren ikke, før
+`app.migrate_data --apply` har gjort den færdig, eller du har valgt mellem de to.
+
+En fil i en mappe, ingen kender, bliver ikke fundet.
 
 **Tilbage til en ældre version:** sæt `KALIV_PERSONS_STORE` til hele stien til
 filen i datamappen, *før* den startes. Ellers finder den ingen personer, og dem,
@@ -118,8 +126,10 @@ link), kan personerne læses, men ikke ændres eller gendannes, før der kun er 
 ellers ville de to navne blive til to registre. Loggen siger det ved starten, og
 hvad de andre navne i mappen er. Kaliv sletter dem ikke selv; et, der hedder
 `.persons-registry.json-` og nogle tilfældige tegn, kan være efterladt af en
-flytning, der blev afbrudt. Et register, der er der, men ikke kan læses, giver
-`503` og ikke "ingen personer", og der skrives ikke i det.
+flytning, der blev afbrudt. Et register, der er der, men ikke kan læses, eller
+som mangler noget, der skal stå i det, giver `503` og ikke "ingen personer", og
+der skrives ikke i det. Er det kun en af personernes udgaver, der er noget galt
+med, kan listen stadig hentes. Chatten går videre uden personen, som før.
 
 Registret er med i riggens backup. En backup lavet af denne version eller en
 senere kan ikke gendannes af en ældre, der ikke kender filen: den afviser. En
