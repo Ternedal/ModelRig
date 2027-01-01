@@ -1,7 +1,9 @@
 name: ci-time-probe
 
 # A measurement on a probe branch. Not for main, starts nothing there, and gates nothing.
-# Second probe: the egress lock contract in four parts, each on a machine of its own.
+# Third probe: what the job that needs the parts does when one part fails. The guard step is
+# the one in _tests.yml, word for word. `with-guard` is built as test-windows-tool-isolation
+# is; `as-before` has no `if`, to show what a plain `needs` would have done.
 on:
   push:
     branches: [probe/ci-time]
@@ -10,60 +12,37 @@ permissions:
   contents: read
 
 jobs:
-  egress-part:
+  parts:
     strategy:
       fail-fast: false
       matrix:
         part: [rules, watchdog, pull, lease]
-    runs-on: windows-latest
-    timeout-minutes: 40
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Install worker deps
-        run: pip install -r worker/requirements.txt
-
-      - name: One part of the egress lock contract
-        shell: pwsh
+      - name: One part; the lease part fails
         env:
           PART: ${{ matrix.part }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $env:PYTHONPATH = "worker;devcontrol/src"
-          python -u tests/support/windows_ollama_egress_lock_parts.py run --part $env:PART --summary "$env:RUNNER_TEMP/egress-parts/$env:PART.json"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if [ "$PART" = "lease" ]; then echo "this part fails on purpose"; exit 1; fi
+          echo "part $PART is fine"
 
-      - name: Keep the part's summary
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: egress-part-${{ matrix.part }}
-          path: ${{ runner.temp }}/egress-parts/
-          if-no-files-found: warn
-          retention-days: 3
-
-  egress-verdict:
-    needs: [egress-part]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  with-guard:
+    needs: [parts]
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: egress-part-*
-          path: ${{ runner.temp }}/egress-parts
-          merge-multiple: true
-
-      - name: The parts taken together
+      - name: Every part of the Ollama egress lock contract succeeded
+        shell: pwsh
         env:
-          PARTS_RESULT: ${{ needs.egress-part.result }}
+          PARTS_RESULT: ${{ needs.parts.result }}
         run: |
-          echo "the parts' jobs ended: $PARTS_RESULT"
-          python3 tests/support/windows_ollama_egress_lock_parts.py check
-          python3 tests/support/windows_ollama_egress_lock_parts.py verdict "$RUNNER_TEMP/egress-parts"
+          if ($env:PARTS_RESULT -ne "success") { throw "the parts of the egress lock contract ended '$env:PARTS_RESULT', not 'success'" }
+
+      - name: Not reached when a part failed
+        run: echo "the job's own contracts would run here"
+
+  as-before:
+    needs: [parts]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "only runs when every part succeeded"
