@@ -23,7 +23,7 @@ import weakref
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from . import improvement_pilot_exact_task_remote_publication_plan as plan_boundary
 from .improvement_pilot_exact_task_remote_publication_plan import (
@@ -436,7 +436,12 @@ def _live_registry():
             weakref.ref(plan),
         )
 
-    def get(receipt: Any) -> Mapping[str, Any] | None:
+    def observe(
+        receipt: Any,
+        below_is_live: Callable[[Any], bool] | None,
+        below_inputs: Callable[[Any], Mapping[str, Any] | None] | None,
+    ) -> Mapping[str, Any] | None:
+        """One look at this layer; see the execution transaction for the two walks."""
         entry = records.get(id(receipt))
         if entry is None:
             return None
@@ -446,26 +451,46 @@ def _live_registry():
             pid != os.getpid()
             or receipt_ref() is not receipt
             or plan is None
-            or plan.plan_authenticated is not True
+            or (
+                below_is_live is not None
+                and below_is_live(plan) is not True
+            )
             or receipt.sha256 != digest
             or receipt.remote_publication_plan_sha256 != plan.sha256
         ):
             return None
-        inputs = plan_boundary._get_live_remote_publication_plan_inputs(plan)
+        if below_inputs is None:
+            return None if below_is_live is None else MappingProxyType({})
+        inputs = below_inputs(plan)
         if inputs is None:
             return None
         result = dict(inputs)
         result["remote_publication_plan"] = plan
         return MappingProxyType(result)
 
+    def get(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(
+            receipt,
+            plan_boundary._observe_live_upwards,
+            plan_boundary._observe_live_downwards,
+        )
+
+    def upwards(receipt: Any) -> bool:
+        return observe(receipt, plan_boundary._observe_live_upwards, None) is not None
+
+    def downwards(receipt: Any) -> Mapping[str, Any] | None:
+        return observe(receipt, None, plan_boundary._observe_live_downwards)
+
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=records.clear)
-    return mark, get
+    return mark, get, upwards, downwards
 
 
 (
     _mark_remote_state_observation_authenticated,
     _get_live_remote_state_observation_inputs,
+    _observe_live_upwards,
+    _observe_live_downwards,
 ) = _live_registry()
 
 
