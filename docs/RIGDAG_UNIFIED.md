@@ -63,11 +63,13 @@ Når kørslen er grøn på GitHub, hentes kittet, og riggen ses efter. Samme vin
 ```
 
 Hver linje siger `OK` eller `MANGLER` og hvad der skal til. Til sidst kører den selve prøven frem til dens prompt og
-stopper den igen. Prøven sletter selv sin mappe; kan den ikke det, står mappen på linjen. Det tager et par minutter og
-sker kun, når checkout, pakker, model og prøvens port er i orden. Spørger Windows Firewall, så tillad private netværk.
-Porte må gerne mangle dagen før, hvis appliancen kører. Den skal være stoppet, når prøven begynder. Modellens navn
-skal skrives, som det står i `ollama list`, også det efter kolon: prøven starter ikke med andet. Pakkerne til tale
-fylder meget; springes talen over, så udelad den anden liste og `--speech`.
+stopper den igen. Prøven sletter selv sin mappe; kan den ikke det, står mappen på linjen. Med `--speech` siger riggen
+også en sætning og hører den igen med de samme funktioner som i prøven; første gang hentes talegenkendelsen, som
+fylder flere GB. Det tager ellers et par minutter og sker kun, når checkout, pakker, model og prøvens port er i orden.
+Spørger Windows Firewall, så tillad private netværk. Porte må gerne mangle dagen før, hvis appliancen kører. Den skal
+være stoppet, når prøven begynder. Modellens navn skal skrives, som det står i `ollama list`, også det efter kolon:
+prøven starter ikke med andet. Pakkerne til tale fylder meget; springes talen over, så udelad den anden liste og
+`--speech`.
 
 ## 2. På dagen
 

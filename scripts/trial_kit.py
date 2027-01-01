@@ -41,6 +41,7 @@ KEYS = {"schema", "commit", "version", "run", "files", "evidence"}
 EMBED = "nomic-embed-text:latest"  # the worker asks for it without the tag, and Ollama reads that as latest
 # The trial's own backend, and the appliance, which has to be stopped.
 START = "Prøven kan starte"
+VOICE = "Pakkerne til tale"
 PORTS = {8180: "prøvens backend", 8080: "appliancens backend", 8099: "appliancens worker"}
 
 
@@ -189,27 +190,60 @@ def look_model(model: str, ollama: str | None = None) -> tuple[bool, str]:
     return True, model
 
 
-def look_start(sha: str, model: str) -> tuple[bool, str]:
+# The worker's own two functions, in a process with the trial's own surroundings: whatever voice, model and card
+# the trial would speak and listen with. What is missing there, a file or a library, is missing here too.
+SPEAK = """
+import sys
+from app import voice_asr, voice_tts
+try:
+    voice_tts.synthesize_to_wav("Hej, jeg hedder Kaliv. Hvad kan jeg hjælpe med?", sys.argv[1])
+    heard = voice_asr.transcribe_wav(sys.argv[1])["text"]
+except Exception as why:
+    sys.exit(f"{type(why).__name__}: {why}")
+print("HEARD", " ".join(heard.split()))
+"""
+
+
+def speak(run) -> None:
+    """Let the trial that runs say one sentence and hear it again. The first time, the recogniser is fetched."""
+    run.commands()
+    python, env = run._python
+    try:
+        done = subprocess.run([*python, "-P", "-c", SPEAK, str(run.folder / "tale.wav")], cwd=run.folder, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600)
+    except subprocess.TimeoutExpired:
+        raise trial.Refused("talen blev ikke færdig på en time") from None
+    heard = re.search(r"^HEARD (.*\w.*)$", done.stdout, re.M)
+    if done.returncode != 0 or not heard:
+        raise trial.Refused(f"talen virker ikke: {' '.join(done.stderr.split())[-600:] or 'der blev ikke hørt et ord'}")
+
+
+def look_start(sha: str, model: str, speech: bool = False) -> tuple[bool, str]:
     """The trial itself, by its own ``main``, with somebody at the prompt who only says stop. So there is no
     second account here of what belongs to a start: what is added to the trial's is tried here too."""
     asked: list[str] = []
     prompt = trial.at_the_rig
+    heard, wrong = (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) for _ in range(2))
 
     def stop(question: str) -> str:
         asked.append(question)
         return "stop"
 
-    trial.at_the_rig = lambda run: prompt(run, say=lambda _text: None, read=stop)
-    heard, wrong = (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) for _ in range(2))
+    def at_the_rig(run):
+        if speech:
+            speak(run)
+        return prompt(run, say=lambda _text: None, read=stop)
+
     try:
+        trial.at_the_rig = at_the_rig
         with contextlib.redirect_stdout(heard), contextlib.redirect_stderr(wrong):
             status = trial.main(["--sha", sha, "--model", model])
     finally:
         trial.at_the_rig = prompt
-    said_wrong = " ".join(wrong.buffer.getvalue().decode("utf-8", "replace").split())
-    if status != 0 or len(asked) != 1 or said_wrong:
-        return False, said_wrong or "den kom ikke til sin prompt og sagde ikke hvorfor"
-    return True, "bygget, startet, klar ved prompten og stoppet igen"
+    diagnosis = wrong.buffer.getvalue()
+    if status != 0 or len(asked) != 1 or diagnosis:
+        return False, " ".join(diagnosis.decode("utf-8", "replace").split()) or "den kom ikke til sin prompt og sagde ikke hvorfor"
+    return True, "bygget, startet, klar ved prompten og stoppet igen" + (", og den kunne tale og høre" if speech else "")
 
 
 def look_phone() -> tuple[bool, str]:
@@ -240,7 +274,7 @@ def ready(sha: str, model: str, kit: Path | None, documents: bool = False, speec
         ("Modellen", lambda: look_model(model)),
         ("Telefonen", look_phone),
         *([("Modellen til dokumenter", lambda: look_model(EMBED))] if documents else []),
-        *([("Pakkerne til tale", lambda: look_packages("requirements-release-voice.txt"))] if speech else []),
+        *([(VOICE, lambda: look_packages("requirements-release-voice.txt"))] if speech else []),
         *((f"Port {port}, {use}", lambda port=port: look_port(port)) for port, use in PORTS.items()),
     ]
     load_trial()
@@ -259,11 +293,12 @@ def ready(sha: str, model: str, kit: Path | None, documents: bool = False, speec
 
     for name, look in looks:
         line(name, look)
-    if {"Checkout", "Workerens pakker", "Modellen", f"Port {trial.PORT}, {PORTS[trial.PORT]}"} & set(missing):
+    if {"Checkout", "Workerens pakker", "Modellen", VOICE, f"Port {trial.PORT}, {PORTS[trial.PORT]}"} & set(missing):
         line(START, lambda: (False, "ikke forsøgt, før checkout, pakker, model og port er på plads"))
     else:
-        say("Bygger og starter prøven for at se, om den kan. Det tager et par minutter ...")
-        line(START, lambda: look_start(sha, model))
+        say("Bygger og starter prøven for at se, om den kan. Det tager et par minutter"
+            + (", og første gang hentes talegenkendelsen, som fylder flere GB" if speech else "") + " ...")
+        line(START, lambda: look_start(sha, model, speech))
     say("Klar til prøven." if not missing else f"{len(missing)} ting mangler. Ret dem, og kør igen.")
     return 1 if missing else 0
 

@@ -267,7 +267,7 @@ with tempfile.TemporaryDirectory() as temp:
             return result
         return step
 
-    def start(fails="", gone=True, lost=None, why=None):
+    def start(fails="", gone=True, lost=None, why=None, speech=False):
         done.clear()
         play = lambda name, result=None: fake(name, fails, result, why)  # noqa: E731
         running = type("Running", (), {"lost": lost, "port": 1, **{n: staticmethod(play(n)) for n in ("start", "begin_reading", "stop")}})()
@@ -277,7 +277,7 @@ with tempfile.TemporaryDirectory() as temp:
         for name, value in mine.items():
             setattr(trial, name, value)
         try:
-            return kit.look_start(A, "m")
+            return kit.look_start(A, "m", speech)
         finally:
             check(trial.at_the_rig is before["at_the_rig"], "the trial's prompt is its own again")
             for name, value in before.items():
@@ -295,6 +295,48 @@ with tempfile.TemporaryDirectory() as temp:
     real_main, trial.main = trial.main, lambda argv: 0
     check(kit.look_start(A, "m")[0] is False, "a main that never came to its prompt is not ready")
     trial.main = real_main
+
+    # --speech: one sentence said and heard by the worker's own functions, in the trial's own surroundings.
+    def speaking(tts, asr, worker=None):
+        """A run whose worker has these two functions, or the real one's."""
+        home = Path(tempfile.mkdtemp(dir=temp))
+        if worker is None:
+            worker = home / "worker"
+            (worker / "app").mkdir(parents=True)
+            (worker / "app" / "__init__.py").write_text("")
+            (worker / "app" / "voice_tts.py").write_text("def synthesize_to_wav(text, out_path):\n    " + tts, encoding="utf-8")
+            (worker / "app" / "voice_asr.py").write_text("def transcribe_wav(path):\n    " + asr, encoding="utf-8")
+        more = {**trial.surroundings(PYTHONPATH=str(worker), PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1"), "HOME": str(home), "USERPROFILE": str(home)}
+        return type("Run", (), {"folder": home, "_python": ([sys.executable], more), "commands": lambda self: None})()
+
+    says, hears = "open(out_path, 'w').write(text)", "return {'text': open(path).read()}"
+    try:
+        kit.speak(speaking(says, hears))
+        check(True, "what was said is heard: speech is ready")
+    except trial.Refused as why:
+        check(False, f"what was said is heard: {why}")
+    for what, tts, asr, part in (("no voice file", "raise RuntimeError('ingen\\nstemme')", hears, "RuntimeError: ingen stemme"),
+                                 ("no recogniser", says, "raise OSError('cublas')", "OSError: cublas"),
+                                 ("nothing heard", says, "return {'text': ' . '}", "ikke hørt et ord"),
+                                 ("a worker that dies", says, "import os; os._exit(3)", "virker ikke"),
+                                 ("a worker that dies after the word", says, "print('HEARD x', flush=True); import os; os._exit(3)", "virker ikke")):
+        check(says_no(lambda: kit.speak(speaking(tts, asr)), part), f"{what}: not ready, and it says why")
+    try:
+        kit.speak(speaking("", "", ROOT / "worker"))
+        check(False, "the real worker without a voice is not ready")
+    except trial.Refused as why:
+        check("piper" in str(why).lower(), f"the real worker without a voice is not ready, in its own words: {str(why)[:90]}")
+    real_speak, spoken = kit.speak, []
+    kit.speak = lambda run: spoken.append(run)
+    check(start()[0] and not spoken and start(speech=True)[0] and len(spoken) == 1, "the trial speaks only with --speech")
+
+    def dumb(run):
+        raise trial.Refused("stum")
+
+    kit.speak = dumb
+    good_start, text = start(speech=True)
+    check(not good_start and "stum" in text and done == steps, "a trial that cannot speak is not ready, and is stopped and deleted")
+    kit.speak = real_speak
 
     # ready() as a whole: 0 only when every line is OK.
     names = ("look_checkout", "look_packages", "look_model", "look_port", "look_start")
@@ -339,7 +381,13 @@ with tempfile.TemporaryDirectory() as temp:
     check(kit.ready(A, "m", good, documents=True, say=lines.append) == 1, "with --documents it is")
     rig(look_packages=lambda name: (name == base, "x"))
     check(kit.ready(A, "m", good, say=lines.append) == 0, "speech is not asked for without --speech")
-    check(kit.ready(A, "m", good, speech=True, say=lines.append) == 1, "with --speech it is")
+    started.clear()
+    check(kit.ready(A, "m", good, speech=True, say=lines.append) == 1 and not started, "with --speech it is, and nothing is started without its packages")
+    asked_for: list[bool] = []
+    rig(look_start=lambda sha, model, speech: (asked_for.append(speech) or True, "x"))
+    kit.ready(A, "m", good, say=lines.append)
+    kit.ready(A, "m", good, speech=True, say=lines.append)
+    check(asked_for == [False, True], "the start is told whether it has to speak")
     real_ready, kit.ready = kit.ready, lambda *given: given
     got = [kit.main(["ready", "--sha", A, "--model", "m", *more])[3:] for more in ([], ["--documents"], ["--speech"])]
     check(got == [(False, False), (True, False), (False, True)], "each flag asks for its own")
@@ -358,16 +406,18 @@ if MUST_RUN:  # the real thing: this commit, built, started, looked at in the sy
     def nothing_left():
         return kit.look_port(trial.PORT)[0] and not trial._living and set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*")) == old
 
-    def start_here():
+    def start_here(speech=False):
         real_check, trial.check_model = trial.check_model, lambda _model: None  # no Ollama here; it is tried above
         try:
-            return kit.look_start(here_sha, "m")
+            return kit.look_start(here_sha, "m", speech)
         finally:
             trial.check_model = real_check
 
     for when in ("starts from this commit, comes to its prompt and stops", "does so again right after"):
         good_start, text = start_here()
         check(good_start and nothing_left(), f"the trial {when}, and nothing is left of it: {text}")
+    good_start, text = start_here(speech=True)  # these machines have no voice, so the real worker has to say so
+    check(not good_start and "piper" in text.lower() and nothing_left(), f"the rig that runs has no voice: not ready, and nothing is left of it: {text[:120]}")
     for what, name in (("pairing", "pairing_code"), ("access", "_told")):
         real_step = getattr(trial.Trial, name)
 
