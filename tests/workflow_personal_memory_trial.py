@@ -94,7 +94,7 @@ class Stranger:
             def do_GET(self):
                 asked.append((self.command, self.path, self.headers.get("X-Admin-Key")))
                 self.rfile.read(int(self.headers.get("Content-Length") or 0))  # left unread, Windows can throw the answer away
-                body = b'{"code":"NOT-OURS","models":[{"name":"m"}]}'
+                body = b'{"code":"NTRS-NTRS","models":[{"name":"m"}]}'
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -404,7 +404,7 @@ s.server_close(); open(sys.argv[2] + ".done", "w").close(); time.sleep(60)
         handler, answer = stranger.server.RequestHandlerClass, stranger.server.RequestHandlerClass.do_GET
         handler.do_POST = lambda h: (seen.append((h.headers.get("Connection"), h.headers.get("Content-Length"))), answer(h))
         with mock.patch.object(it, "port", stranger.server.server_port), mock.patch.object(it, "may_be_asked"):
-            self.assertEqual(it.pairing_code(), "NOT-OURS")
+            self.assertEqual(it.pairing_code(), "NTRS-NTRS")
             self.assertEqual(it.ask("POST", "/x", {"a": 1})[0], 200)
         self.assertEqual(seen, [(None, "0"), (None, "8")])
 
@@ -736,6 +736,35 @@ class AtTheRig(unittest.TestCase):
         self.assertIn("2 enheder hedder 'pc'", said[0])
         self.assertIn("0 enheder hedder ''", said[-1])
 
+    def test_a_code_is_shown_only_if_it_is_one(self):
+        for code in ("23AZ-89YW", "AAAA-BBBB"):
+            it, _ = self._asked((200, {"code": code, "expires_in_seconds": 300}))
+            self.assertEqual(self._said(it, "par"), [f"  Kode: {code}"])
+        for answer in (*({"code": code} for code in (None, 123456, 1.5, True, "", "123456", "AAAA-BBB", "AAAABBBB", "aaaa-bbbb", "AAAA-BBBO", "AAAA-BBB1", " AAAA-BBBB", "AAAA-BBBB\n", "ＡAAA-BBBB", ["AAAA-BBBB"], {})),
+                       {}, [], None, "AAAA-BBBB", "{", "[" * 100000):
+            with self.subTest(str(answer)[:40]):
+                it, _ = self._asked((200, answer if isinstance(answer, str) and answer != "AAAA-BBBB" else json.dumps(answer)))
+                [said] = self._said(it, "par")
+                self.assertTrue(said.startswith("  Ingen kode: "), said)
+
+    def test_a_list_of_devices_that_cannot_be_read_is_not_nobody(self):
+        it, _ = self._asked()
+        file = Path(it.env["MODELRIG_DATA"])
+        one = {"id": "a1", "name": "pc"}
+        for text in ("{}", '{"devices": null}', '{"devices": []}'):
+            file.write_text(text, encoding="utf-8")
+            self.assertEqual(self._said(it, "enheder"), ["  Ingen endnu."])
+        for what in ("", "{", "[]", "null", "[" * 100000, '{"devices": [], "devices": []}', *(json.dumps({"devices": devices}) for devices in (
+                {}, "", 0, False, [None], [{}], [{"id": "a1"}], [{"id": 1, "name": "pc"}], [{"id": "", "name": "pc"}], [{"id": "a1", "name": None}], [one, one],
+                [{**one, "grants": "conversations"}], [{**one, "grants": {"conversations": True}}], [{**one, "grants": [1]}]))):
+            file.write_text(what, encoding="utf-8")
+            with self.subTest(what[:60]), mock.patch.object(it, "grant") as grant:
+                said = self._said(it, "enheder", "adgang samtaler pc")
+                self.assertTrue(said[0].startswith("  Ikke set: ") and said[1].startswith("  Ikke gjort: "), said)
+                grant.assert_not_called()
+        file.write_bytes(b'{"devices": [{"id": "a1", "name": "\xff"}]}')
+        self.assertTrue(self._said(it, "enheder")[0].startswith("  Ikke set: "))
+
     def test_what_the_rig_has_is_shown_or_it_is_said_that_it_was_not_seen(self):
         it, long = mock.Mock(lost=None), "ord " * 39 + "sidst"
         there = [("i1", 5, "Digt", [("user", "a"), ("assistant", "b"), ("user", "Et\nkort  digt"), ("assistant", long)]), ("i2", 1, "", [])]
@@ -862,7 +891,9 @@ class AtTheRig(unittest.TestCase):
                     twice[n] = twice[n].replace(name, name + first + name, 1)
                     with self.subTest(answer=n, twice=name, first=first), self.assertRaises(trial.Refused):
                         self._asked(*((200, one) for one in twice * 3), *[(500, "{}")] * 3)[0].on_the_rig()
-        for unknown, right in (('{"deep": [{"q": 1}]}', True), ('{"deep": [{"q": 1, "q": 1}]}', False), ('{"q": 1, "\\u0071": 1}', False), ("NaN", False), ("-Infinity", False), ("[" * 100000, False)):
+        for unknown, right in (('{"deep": [{"q": 1}]}', True), ('{"deep": [{"q": 1, "q": 1}]}', False), ('{"q": 1, "\\u0071": 1}', False), ("NaN", False), ("-Infinity", False), ("[" * 100000, False),
+                               ("0.1", True), ("-1.5e300", True), ("1.0", True), ("1E5", True), ("12345678901234567890123", True), ("1e400", False), ("-1e400", False), ("1e-400", False),
+                               ("0.10000000000000000001", False), ("9007199254740993.0", False), ("1e99999999999999999999", False), ("1e-99999999999999999999", False), ("9" * 5000, False)):
             answers = [one.replace('"title": ', f'"new": {unknown}, "title": ') for one in text]
             it = self._asked(*((200, one) for one in answers * 3), *[(500, "{}")] * 3)[0]
             with self.subTest(unknown[:40]):
@@ -870,6 +901,11 @@ class AtTheRig(unittest.TestCase):
                     self.assertEqual(it.on_the_rig(), whole)
                 else:
                     self.assertRaises(trial.Refused, it.on_the_rig)
+        for three in (("1e400", "1e401", "1e402"), ("0.1", "0.10000000000000000001", "0.1"), ("9007199254740992", "9007199254740993", "9007199254740992"),
+                      ("12345678901234567890123", "12345678901234567890124", "12345678901234567890123"), ("0.0", "-0.0", "0.0"), ("1", "1.0", "1"), ("true", "1", "true")):
+            answers = [one.replace('"title": ', f'"new": [{number}], "title": ') for one, number in zip(text, three)]
+            with self.subTest(three), self.assertRaises(trial.Refused):
+                self._asked(*((200, one) for one in answers * 3), *[(500, "{}")] * 3)[0].on_the_rig()
         empty = (listed(a=1), read(1), listed(a=1))
         self.assertEqual(self._asked(*empty)[0].on_the_rig(), [(a, 1, "T", [])])
         for told in (good, empty):  # and the same wrong thing all three times
@@ -897,7 +933,7 @@ class AtTheRig(unittest.TestCase):
         self.assertEqual(list(given), [])
         Path(it.env["MODELRIG_DATA"]).write_text(json.dumps({"devices": [{"id": "s1", "name": "scriptet selv"}, {"id": "a1", "name": "pc"}]}), encoding="utf-8")
         self.assertEqual(it.devices(), [("a1", "pc", [])])
-        for answers in ([(500, "")], [(200, "{")], [(200, "{}")], [(200, "[]")], [(200, '{"code": "A", "code": "B"}')], [code, TimeoutError()], [code, (200, "{")], [code, (200, {"device_id": "s1"})], [code, (429, "{}")],
+        for answers in ([(500, "")], [(200, "{")], [(200, "{}")], [(200, "[]")], [(200, '{"code": "AAAA-BBBB", "code": "AAAA-BBBB"}')], [code, TimeoutError()], [code, (200, "{")], [code, (200, {"device_id": "s1"})], [code, (429, "{}")],
                         [code, (200, {"device_id": "s1", "token": ""})], [code, ours, (503, "{}")], [code, ours, ConnectionResetError()], [code, ours, (200, {})],
                         *([code, ours, (200, {**said, key: other})] for key, other in (("device_id", "s2"), ("grant", "personal_memory"), ("enabled", False), ("enabled", 1)))):
             with self.subTest(answers), self.assertRaises((trial.Refused, OSError)):
@@ -949,7 +985,7 @@ class Whole(unittest.TestCase):
         self.assertEqual(said.count("Kode: "), 2, said)
         for line in (f"Kører {sha} med m", "Ingen endnu.", "Startet igen.", "Intet endnu.", "dens mappe er slettet"):
             self.assertIn(line, said)
-        self.assertNotIn("NOT-OURS", said)
+        self.assertNotIn("NTRS-NTRS", said)
         self.assertEqual(proxy.asked, [])
         self.assertEqual(set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*")) - before, set())
 

@@ -28,9 +28,11 @@ if __name__ == "__main__" and not sys.flags.isolated:  # before any import that 
     sys.exit("STOPPET: Start med: python -I scripts/personal_memory_trial.py --sha <SHA> --model <model>")
 
 import argparse
+import decimal
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import secrets
@@ -377,17 +379,32 @@ class Trial:
         status, body = self.ask("POST", "/api/v1/pair/start", headers=self.admin)
         if status != 200:
             raise Refused(f"Ingen parringskode ({status}).")
-        try:
-            return read_json(body)["code"]
-        except (ValueError, KeyError, TypeError) as why:
-            raise Refused("Riggens svar om en parringskode kan ikke læses.") from why
+        code = _with(_read(body), code=str)["code"]
+        if not PAIRING_CODE.fullmatch(code):
+            raise Refused("Riggens parringskode har ikke den form, den skal have.")
+        return code
 
     def grant(self, device, give=True, what="personal-memory"):
         return self.ask("PUT" if give else "DELETE", f"/api/v1/admin/devices/{device}/grants/{what}", headers=self.admin)[0]
 
     def _paired(self):
+        """The devices as the backend has written them down; or [Refused], and then it is not known who has what."""
         file = Path(self.env["MODELRIG_DATA"])
-        return read_json(file.read_text(encoding="utf-8")).get("devices") or [] if file.exists() else []
+        try:
+            said = _with(_read(file.read_text(encoding="utf-8"))) if file.exists() else {}
+        except (OSError, ValueError) as why:
+            raise Refused(f"Enhedslisten kan ikke læses ({type(why).__name__}).") from why
+        found = said.get("devices")
+        if found is not None and type(found) is not list:
+            raise Refused("Enhedslisten har ikke den form, den skal have.")
+        for one in found or []:
+            _with(one, id=str, name=str)
+            may = one.get("grants")
+            if not one["id"] or may is not None and (type(may) is not list or any(type(grant) is not str for grant in may)):
+                raise Refused("Enhedslisten har ikke den form, den skal have.")
+        if len({one["id"] for one in found or []}) != len(found or []):
+            raise Refused("Den samme enhed står to gange på enhedslisten.")
+        return found or []
 
     def devices(self):
         """Id, name and saved access of each but the script's own, from one reading: the words of the prompt."""
@@ -400,7 +417,7 @@ class Trial:
         try:
             status, answer = self.ask(method, path, body, token, headers)
             said = read_json(answer) if status == 200 else None
-        except (http.client.HTTPException, OSError, ValueError, RecursionError) as why:
+        except (http.client.HTTPException, OSError, ValueError) as why:
             raise Refused(f"Intet helt svar på {where} ({type(why).__name__}).") from why
         if not isinstance(said, dict):
             raise Refused(f"Riggen svarede {status} på {where}.")
@@ -468,8 +485,8 @@ def _about(one):
 
 
 def read_json(text):
-    """As Python reads it, but with one meaning: no name twice in the same object, of which Python would keep the last,
-    and no number that is not JSON."""
+    """As Python reads it, but what it says is kept whole, or it is a ValueError: no name twice in the same object, of
+    which Python would keep the last, no number that is not JSON, and none that Python would make into another."""
     def once(pairs):
         if len(dict(pairs)) != len(pairs):
             raise ValueError("a name is there twice")
@@ -477,7 +494,26 @@ def read_json(text):
 
     def no(name):
         raise ValueError(f"{name} is not JSON")
-    return json.loads(text, object_pairs_hook=once, parse_constant=no)
+
+    def same(text):
+        number = float(text)
+        try:
+            if math.isfinite(number) and decimal.Decimal(repr(number)) == decimal.Decimal(text):
+                return number
+        except ArithmeticError:
+            pass
+        raise ValueError("a number that cannot be kept as it is")
+    try:
+        return json.loads(text, object_pairs_hook=once, parse_constant=no, parse_float=same)
+    except RecursionError as why:
+        raise ValueError("it lies too deep") from why
+
+
+def _read(text):
+    try:
+        return read_json(text)
+    except ValueError as why:
+        raise Refused(f"Riggens svar kan ikke læses: {why}") from why
 
 
 def _with(said, **fields):
@@ -622,8 +658,8 @@ def build(source, folder):
 def check_model(model, ollama=OLLAMA):
     try:
         with _open(ollama + "/api/tags", timeout=5) as answer:
-            names = [m["name"] for m in json.load(answer)["models"]]
-    except (OSError, ValueError, KeyError):
+            names = [m["name"] for m in read_json(answer.read())["models"]]
+    except (OSError, ValueError, KeyError, TypeError):
         raise Refused(f"Ollama svarer ikke på {ollama}.") from None
     if model not in names:
         raise Refused(f"Ollama har ikke {model}. Den har: {', '.join(names) or 'ingen'}.")
@@ -633,6 +669,7 @@ def check_model(model, ollama=OLLAMA):
 ACCESS = {"samtaler": ("conversations", "conversations"), "hukommelse": ("personal-memory", "personal_memory")}
 ROLES = {"user": "spurgt", "assistant": "svaret"}  # all that a conversation can have
 SCHEMA = "kaliv-conversation/v1"
+PAIRING_CODE = re.compile(r"[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}")  # backend/internal/pairing
 CONVERSATION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 HELP = """
@@ -662,9 +699,19 @@ def at_the_rig(trial, say=print, read=input):
         elif word == "stop":
             return
         elif word == "par":
-            say(f"  Kode: {trial.pairing_code()}")
+            try:
+                told = f"  Kode: {trial.pairing_code()}"
+            except Refused as why:
+                if trial.lost:
+                    raise
+                told = f"  Ingen kode: {why}"
+            say(told)
         elif word == "enheder":
-            paired = trial.devices()
+            try:
+                paired = trial.devices()
+            except Refused as why:
+                say(f"  Ikke set: {why}")
+                continue
             names = [name.casefold() for _, name, _ in paired]
             say("\n".join(f"  {name}{f' (id {device})' if names.count(name.casefold()) > 1 else ''}: {' og '.join(may) or 'ingen adgang'}"
                           for device, name, may in paired) or "  Ingen endnu.")
@@ -683,7 +730,11 @@ def at_the_rig(trial, say=print, read=input):
                 continue
             what = what.casefold()
             name = name.strip()
-            found = [i for i, n, _ in trial.devices() if name and (i == name or n.casefold() == name.casefold())]
+            try:
+                found = [i for i, n, _ in trial.devices() if name and (i == name or n.casefold() == name.casefold())]
+            except Refused as why:
+                say(f"  Ikke gjort: {why}")
+                continue
             if len(found) != 1:
                 say(f"  {len(found)} enheder hedder {name!r}. Skriv: enheder")
                 continue
