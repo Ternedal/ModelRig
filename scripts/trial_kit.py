@@ -30,8 +30,10 @@ import hashlib  # noqa: E402
 import importlib.util  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
+import os  # noqa: E402
 import re  # noqa: E402
 import shutil  # noqa: E402
+import stat  # noqa: E402
 import subprocess  # noqa: E402
 import types  # noqa: E402
 from importlib import metadata  # noqa: E402
@@ -46,6 +48,8 @@ KEYS = {"schema", "commit", "version", "run", "files", "evidence"}
 EMBED = "nomic-embed-text:latest"  # the worker asks for it without the tag, and Ollama reads that as latest
 # The trial's own backend, and the appliance, which has to be stopped.
 APP = "dk.ternedal.modelrig"
+MARK = "KALIV-PROEVE.txt"  # in the folder that ``pc`` makes
+ANDROID = 28  # Android 9, the first whose installer knows -R: do not replace
 START = "Prøven kan starte"
 VOICE = "Pakkerne til tale"
 PORTS = {8180: "prøvens backend", 8080: "appliancens backend", 8099: "appliancens worker"}
@@ -184,18 +188,51 @@ def look_java() -> tuple[bool, str]:
     return True, "Java 21 eller nyere, og den bruger den hjemmemappe, den får"
 
 
+def is_ours(folder: Path) -> str:
+    """What the mark in a folder of ours says: which folder it is, by its place and by the disk's own number for it.
+    So a mark that was copied, or written by somebody else, is no mark."""
+    there = os.lstat(folder)
+    return f"Data fra en prøve af Kaliv. Mappen kan slettes.\n{folder}\n{there.st_dev}:{there.st_ino}\n"
+
+
+def nothing_leads_out(folder: Path, disk: int) -> None:
+    """Every file and folder below lies here and nowhere else: no link, junction or mount, and no second name."""
+    for path in folder.iterdir():
+        there = os.lstat(path)
+        reparse = getattr(there, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        whole = stat.S_ISDIR(there.st_mode) or stat.S_ISREG(there.st_mode) and there.st_nlink == 1
+        if reparse or not whole or there.st_dev != disk:
+            raise KitError(f"{path} peger ud af prøvens mappe. Den bliver ikke brugt")
+        if stat.S_ISDIR(there.st_mode):
+            nothing_leads_out(path, disk)
+
+
+def own_folder(data: Path) -> Path:
+    """Where the app's data really will lie: a folder that is not there yet, or the one that this tool made."""
+    if os.path.normcase(data.parent.resolve() / data.name) != os.path.normcase(data.resolve()):
+        raise KitError(f"{data} er en genvej til en anden mappe")
+    data = data.resolve()
+    if data.exists():
+        try:
+            ours = (data / MARK).read_text(encoding="utf-8") == is_ours(data)
+        except (OSError, ValueError):
+            ours = False
+        if not ours:
+            raise KitError(f"{data} er der i forvejen og er ikke lavet af prøven")
+        nothing_leads_out(data, os.lstat(data).st_dev)
+    return data
+
+
 def start_pc(folder: Path, sha: str, data: Path) -> int:
     """The kit's Windows app on data of its own, until it is closed."""
-    jar = folder / check(folder, sha)["files"]["windows"]["name"]
-    data = data.absolute()
-    mark = data / "KALIV-PROEVE.txt"
-    if data.is_symlink() or (data.exists() and not mark.is_file()):
-        raise KitError(f"{data} er der i forvejen og er ikke lavet af prøven")
+    jar = (folder / check(folder, sha)["files"]["windows"]["name"]).resolve()
+    data = own_folder(data)
     command = java_at(data)
-    data.mkdir(parents=True, exist_ok=True)
-    mark.write_text("Data fra en prøve af Kaliv. Mappen kan slettes.\n", encoding="utf-8")
+    if not data.exists():
+        data.mkdir(parents=True)
+        (data / MARK).write_text(is_ours(data), encoding="utf-8", newline="\n")
     print(f"Starter prøvens app med data i {data}. Første gang skal den være tom og ikke parret.", flush=True)
-    return subprocess.run([*command, "-jar", str(jar.absolute())], env=java_env(), cwd=data, stdin=subprocess.DEVNULL).returncode
+    return subprocess.run([*command, "-jar", str(jar)], env=java_env(), cwd=data, stdin=subprocess.DEVNULL).returncode
 
 
 def look_packages(name: str) -> tuple[bool, str]:
@@ -302,6 +339,11 @@ def one_phone() -> str:
         raise KitError("adb ser " + (", ".join(f"{serial} ({state})" for serial, state in found) or "ingen enhed") + "; der skal være netop én")
     serial = found[0][0]
 
+    level = (said("adb", "-s", serial, "shell", "getprop", "ro.build.version.sdk") or "").strip()
+    if not re.fullmatch(r"[0-9]{1,3}", level) or int(level) < ANDROID:
+        raise KitError(f"enheden skal have Android 9 eller nyere (den siger API {level or 'ingenting'}): før det kan en installation ikke "
+                       "få forbud mod at erstatte en app")
+
     def lines(*ask: str) -> list[str]:
         return [line.strip() for line in (said("adb", "-s", serial, "shell", "pm", "list", *ask) or "").splitlines() if line.strip()]
 
@@ -349,7 +391,7 @@ def ready(sha: str, model: str, kit: Path | None, documents: bool = False, speec
         ("Workerens pakker", lambda: look_packages("requirements.txt")),
         ("Java til Windows-appen", look_java),
         ("Modellen", lambda: look_model(model)),
-        ("Telefonen", look_phone),
+        ("Testenheden", look_phone),
         *([("Modellen til dokumenter", lambda: look_model(EMBED))] if documents else []),
         *([(VOICE, lambda: look_packages("requirements-release-voice.txt"))] if speech else []),
         *((f"Port {port}, {use}", lambda port=port: look_port(port)) for port, use in PORTS.items()),

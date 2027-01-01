@@ -175,6 +175,54 @@ with tempfile.TemporaryDirectory() as temp:
     daily, before = temp / "daily", dict(os.environ)
     (daily / ".modelrig").mkdir(parents=True)
     (daily / ".modelrig" / "modelrig.db").write_bytes(b"mine")
+    def lead(link, to):
+        """A folder that is another: a junction on Windows, which anybody may make, and a link elsewhere."""
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(to)], check=True, capture_output=True)
+        else:
+            link.symlink_to(to, target_is_directory=True)
+
+    def made(name):
+        """A folder as ``pc`` makes it, with what the app leaves in it."""
+        folder = (temp / name).resolve()
+        (folder / ".modelrig" / "deep").mkdir(parents=True)
+        (folder / ".modelrig" / "modelrig.db").write_bytes(b"trial")
+        (folder / kit.MARK).write_text(kit.is_ours(folder), encoding="utf-8", newline="\n")
+        return folder
+
+    check(kit.own_folder(made("d1")) == (temp / "d1").resolve(), "the trial's own folder can be used again")
+    check(kit.own_folder(temp / "new" / "pc") == (temp / "new" / "pc").resolve() and not (temp / "new").exists(), "a folder that is not there is fine, and is not made by looking")
+    for what, where in (("the data folder", ".modelrig"), ("a folder deep in it", ".modelrig/deep")):
+        folder = made("link" + str(len(where)))
+        shutil.rmtree(folder / where)
+        lead(folder / where, daily / ".modelrig")
+        check(kit_says_no(lambda: kit.own_folder(folder), "peger ud"), f"{what} that is another folder is refused")
+    folder = made("hard")
+    (folder / ".modelrig" / "modelrig.db").unlink()
+    os.link(daily / ".modelrig" / "modelrig.db", folder / ".modelrig" / "modelrig.db")
+    check(kit_says_no(lambda: kit.own_folder(folder), "peger ud"), "a database that is the daily one under a second name is refused")
+    if os.name != "nt":
+        folder = made("soft")
+        (folder / ".modelrig" / "modelrig.db-wal").symlink_to(daily / ".modelrig" / "nothing-yet")
+        check(kit_says_no(lambda: kit.own_folder(folder), "peger ud"), "a link to a file that is not there yet is refused")
+    lead(temp / "whole", made("target"))
+    check(kit_says_no(lambda: kit.own_folder(temp / "whole"), "genvej"), "a folder that as a whole is another is refused")
+    if os.name != "nt":
+        (temp / "nowhere").symlink_to(temp / "not-there-yet")
+        check(kit_says_no(lambda: kit.own_folder(temp / "nowhere"), "genvej"), "and so is a link to a folder that is not there yet")
+    shutil.copytree(made("first"), temp / "copy")
+    check(kit_says_no(lambda: kit.own_folder(temp / "copy"), "ikke lavet af"), "a copied mark is no mark")
+    (temp / "first").rename(temp / "moved")
+    check(kit_says_no(lambda: kit.own_folder(temp / "moved"), "ikke lavet af"), "nor is the mark of a folder that was moved")
+    shutil.copytree(temp / "moved", temp / "first")
+    check(kit_says_no(lambda: kit.own_folder(temp / "first"), "ikke lavet af"), "nor one in another folder at the same place")
+    for text in ("", "Data fra en prøve af Kaliv. Mappen kan slettes.\n"):
+        folder = made(f"mark{len(text)}")
+        (folder / kit.MARK).write_text(text, encoding="utf-8")
+        check(kit_says_no(lambda: kit.own_folder(folder), "ikke lavet af"), f"a mark that only says {text!r} is no mark")
+    (temp / "x").write_text("x")
+    check(kit_says_no(lambda: kit.own_folder(temp / "x"), "ikke lavet af"), "a file is no folder")
+
     if shutil.which("java") and shutil.which("javac") and shutil.which("jar"):
         os.environ.update({name: f"-Duser.home={daily}" for name in ("_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")})
         os.environ.update(MODELRIG_LOCAL_URL="http://daily", OLLAMA_API_KEY="k", KALIV_X="1")
@@ -208,6 +256,12 @@ with tempfile.TemporaryDirectory() as temp:
         check((daily / ".modelrig" / "modelrig.db").read_bytes() == b"mine", "the daily data is as it was")
         code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(daily))
         check(code == 1 and "ikke lavet af prøven" in text and (daily / ".modelrig" / "modelrig.db").read_bytes() == b"mine", "a folder that is there already is refused")
+        if (own / ".modelrig").is_dir():  # the same, with the trial's own folder leading to the daily one
+            shutil.rmtree(own / ".modelrig")
+            lead(own / ".modelrig", daily / ".modelrig")
+            code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(own))
+            check(code == 1 and "peger ud" in text and (daily / ".modelrig" / "modelrig.db").read_bytes() == b"mine",
+                  "the trial's own folder with a link to the daily data: the app is not started, and the data is as it was")
         check(run("pc", str(temp / "javakit"), "--sha", B, "--data", str(temp / "other"))[0] == 1 and not (temp / "other").exists(), "another SHA's kit is not started")
         real_env, kit.java_env = kit.java_env, lambda: {**trial.surroundings(), "_JAVA_OPTIONS": f"-Duser.home={daily}"}
         code, text = run("pc", str(temp / "javakit"), "--sha", A, "--data", str(temp / "fresh"))
@@ -235,7 +289,7 @@ with tempfile.TemporaryDirectory() as temp:
           "a Java that does not say its version or its home, or fails, is not ready")
 
     # The phone: every profile has to answer in full, and none may have Kaliv or its data.
-    phones = ("adb", "devices")
+    phones, sdk = ("adb", "devices"), ("adb", "-s", "R5", "shell", "getprop", "ro.build.version.sdk")
 
     def asks(*ask):
         return ("adb", "-s", "R5", "shell", "pm", "list", *ask)
@@ -245,6 +299,7 @@ with tempfile.TemporaryDirectory() as temp:
             del answers[key]
         answers[phones] = "List of devices attached\nR5\tdevice\n\n"
         answers[asks("users")] = users
+        answers[sdk] = "34\r\n"
         for user in ("0", "10"):
             answers[asks("packages", "-u", "--user", user)] = apps.get("u" + user, "package:android\r\npackage:dk.ternedal.modelrig.a425f\r\n")
 
@@ -261,6 +316,10 @@ with tempfile.TemporaryDirectory() as temp:
                  "List of devices attached\nR5\tdevice\nR6\toffline\n"):
         answers[phones] = text
         check(not phone_ready(), f"adb {text!r} is not ready")
+    for level, want in (("28\n", True), ("36\n", True), ("27\n", False), ("26\n", False), ("", False), (None, False), ("x\n", False), ("34\nx\n", False)):
+        phone_says()
+        answers[sdk] = level
+        check(phone_ready() is want, f"a device that says API {level!r} is {'ready' if want else 'not ready'}")
     phone_says(two)
     check(phone_ready(), "two profiles that both answer, without Kaliv, are ready")
     mine = "package:android\npackage:dk.ternedal.modelrig\n"

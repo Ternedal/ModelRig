@@ -75,8 +75,9 @@ prøven starter ikke med andet. Pakkerne til tale fylder meget; springes talen o
 **Dine egne samtaler holdes helt udenfor.** Prøven ændrer parring og indstillinger i apperne, og at lægge den gamle
 udgave tilbage gendanner dem ikke. Derfor:
 
-- **Telefon og tablet:** en enhed uden din daglige Kaliv, heller ikke i en arbejdsprofil eller sikker mappe. Afinstallér
-  ikke den daglige for at komme videre. Har du ingen anden enhed, er telefonens trin IKKE PRØVET.
+- **Telefon eller tablet:** en enhed med Android 9 eller nyere og uden din daglige Kaliv, heller ikke i en arbejdsprofil
+  eller sikker mappe. Afinstallér ikke den daglige for at komme videre. Trin, der kræver en enhed, du ikke har, er IKKE
+  PRØVET.
 - **Pc:** luk den daglige Kaliv. Prøvens app startes med sin egen mappe til data.
 - **Brug kun de to kommandoer her.** De kontrollerer først og stopper, hvis noget ikke kan ses. Installér ikke med
   `adb`, og start ikke jar-filen selv.
@@ -97,7 +98,7 @@ cd "$Dag\kode"
 ```
 
 Første gang skal appen være **tom og ikke parret**. Er den ikke det, så luk den og stop. Når appen først er på
-testenheden, siger `ready` MANGLER til telefonen; det er, som det skal være.
+testenheden, siger `ready` MANGLER til testenheden; det er, som det skal være.
 
 | # | Prøve | Kriterium | Hvor |
 |---|---|---|---|
