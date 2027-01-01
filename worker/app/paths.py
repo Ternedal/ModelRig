@@ -47,14 +47,26 @@ def itself(path: str | os.PathLike[str], *, folder: bool = False) -> str:
         real, for_a_folder = os.path.realpath(name), name.endswith(("\\", "/"))
     else:
         real, for_a_folder = _walked(name)
-    if os.path.lexists(real):
-        try:
-            os.stat(name)
-        except FileNotFoundError as why:
+    try:
+        os.stat(name)  # any other error than that it is not there is what somebody who opens it would get too
+    except FileNotFoundError as why:
+        if os.path.lexists(real):
             raise OSError(errno.EINVAL, "this name does not lead to the file it seems to", name) from why
-    elif for_a_folder and not folder:
-        raise OSError(errno.EINVAL, "this is the name of a folder, and is to be a file", name)
+        if for_a_folder and not folder:
+            raise OSError(errno.EINVAL, "this is the name of a folder, and is to be a file", name) from why
+        if os.name == "nt":
+            _of_its_kind(os.path.abspath(name), folder)
     return real
+
+
+def _of_its_kind(path: str, folder: bool) -> None:
+    """On Windows a link is made for a file or for a folder, and one to what is not there yet does not open when it comes if
+    it is the other kind."""
+    step, to_a_folder = path, folder
+    while os.path.dirname(step) != step:
+        if os.path.islink(step) and not os.path.exists(step) and bool(os.lstat(step).st_file_attributes & 0x10) != to_a_folder:
+            raise OSError(errno.EINVAL, f"{step} is a link for a {'file' if to_a_folder else 'folder'}, and is to lead to the other", path)
+        step, to_a_folder = os.path.dirname(step), True
 
 
 def _walked(path: str) -> tuple[str, bool]:

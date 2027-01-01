@@ -709,6 +709,8 @@ class Home(unittest.TestCase):
                     continue  # so many steps back that it is none of this test's
                 if not os.path.lexists(real):
                     self.assertFalse(os.path.exists(name), name)
+                    if os.name == "nt" and any(os.path.lexists(step) and not os.path.exists(step) for step in (name, *Path(name).parents)):
+                        continue  # there it also depends on what kind each link was made as: [test_a_link_of_the_other_kind]
                     made = Path(real).parent
                     first = next(folder for folder in (Path(real), *Path(real).parents) if folder.parent.exists())
                     made.mkdir(parents=True, exist_ok=True)
@@ -720,7 +722,17 @@ class Home(unittest.TestCase):
                 self.assertTrue(os.path.samefile(name, real), name)
                 self.assertFalse(os.path.islink(real), name)
                 told["there"] += 1
-        self.assertTrue(all(count > 100 for count in told.values()), told)
+        self.assertTrue(all(count > (20 if os.name == "nt" else 100) for count in told.values()), told)
+
+    @unittest.skipUnless(os.name == "nt", "elsewhere a link is of no kind")
+    def test_a_link_of_the_other_kind(self):
+        for name, folder, place in (("for a file", False, "link/persons.json"), ("for a folder", True, "link")):
+            link = self.root / name / "link"
+            link.parent.mkdir()
+            self.link(link, self.root / "gone", folder=folder)
+            self.assertRaisesRegex(OSError, "is a link for a", paths.itself, str(self.root / name / place))
+            right = self.root / name / ("link" if not folder else "link/persons.json")
+            self.assertEqual(os.path.normcase(paths.itself(str(right))), os.path.normcase(str(self.root / "gone" / "persons.json" if folder else self.root / "gone")))
 
     def test_a_restore_that_nobody_could_find_again_is_refused(self):
         self.choose(registry_path(), "Kaliv")
