@@ -36,7 +36,6 @@ class Home(unittest.TestCase):
         self.addCleanup(os.chdir, was)  # before the folder goes, or Windows will not let it
         os.chdir(self.repo)
         self.home, self.old = self.data / DEFAULT_STORE, self.repo / DEFAULT_STORE
-        person_runtime._cache.update(path=None, mtime=None, registry=None)
 
     def choose(self, path, name):
         registry = PersonRegistry(path)
@@ -173,22 +172,122 @@ class Home(unittest.TestCase):
         self.assertEqual(self.moved().read_text(encoding="utf-8"), "mit")
         self.assertEqual(Path(f"{self.moved()}-2").read_bytes(), self.home.read_bytes())
 
-    def test_an_old_one_that_keeps_its_name_stops_nothing(self):
+    def no_rename(self):
+        """Only the new name of the old file fails. On Windows the publishing is a rename too."""
+        real = os.rename
+
+        def rename(old, new):
+            if Path(old).name == DEFAULT_STORE:
+                raise PermissionError("no")
+            real(old, new)
+        return mock.patch("app.person_registry.os.rename", side_effect=rename)
+
+    def test_an_old_one_that_keeps_its_name_stops_the_start(self):
+        """Or an older version would go on with it, and nobody would see that there are two."""
         who = self.choose(self.old, "Kaliv")
-        if os.name != "nt":  # there the first rename is the publishing itself
-            with mock.patch("app.person_registry.os.rename", side_effect=PermissionError("no")):
+        before = self.old.read_bytes()
+        for _ in range(2):
+            with self.no_rename(), self.assertRaisesRegex(person_registry.NotMoved, "Rename it"):
                 self.start()
-            self.assertTrue(self.old.exists())
+            self.assertEqual((self.home.read_bytes(), self.old.read_bytes()), (before, before))
         self.start()
-        self.assertEqual((self.chosen(), self.old.exists()), (who, False))
+        other = self.choose(registry_path(), "En ny")
+        self.assertEqual((self.chosen(), self.chosen(self.old), self.old.exists()), (other, None, False))
+        self.assertNotEqual(who, other)
+
+    def test_one_in_another_folder_that_is_known_is_not_passed_over(self):
+        who = self.choose(self.old, "Kaliv")
+        known = mock.patch.object(migrate_data, "_candidate_dirs", side_effect=lambda: [os.getcwd(), str(self.repo), str(self.root / "third")])
+        known.start()
+        self.addCleanup(known.stop)
+        os.chdir(self.other)
+        with self.assertRaisesRegex(person_registry.NotMoved, "migrate_data"):
+            self.start()
+        self.assertEqual((self.home.exists(), self.old.exists()), (False, True))
+        # Several that differ: none is chosen, not by the worker and not by the tool.
+        (self.root / "third").mkdir()
+        third = self.root / "third" / DEFAULT_STORE
+        self.choose(third, "En anden")
+        for apply, keep in ((False, False), (True, True), (True, False)):
+            self.assertEqual(migrate_data.run(apply, keep), 1)
+        with self.assertRaises(person_registry.NotMoved):
+            self.start()
+        self.assertFalse(self.home.exists())
+        # Several that are the same are one.
+        third.write_bytes(self.old.read_bytes())
+        self.assertEqual(migrate_data.run(True, False), 0)
+        self.assertEqual((self.old.exists(), third.exists()), (False, False))
+        self.assertEqual(self.start(), str(self.home))
+        self.assertEqual(self.chosen(), who)
+        self.assertEqual(backup.main(["create", "--out", str(self.root / "backups")]), 0)
+        # One that turns up later is said, and not used.
+        self.choose(third, "Fra en gammel")
+        with self.assertLogs("app.person_api", "ERROR") as said:
+            self.start()
+        self.assertIn(str(third), said.output[0])
+        self.assertEqual(self.chosen(), who)
 
     def test_the_tool_moves_it_too(self):
         who = self.choose(self.old, "Kaliv")
         before = self.old.read_bytes()
         self.assertEqual((migrate_data.run(False, False), self.home.exists()), (0, False))
         self.assertEqual((migrate_data.run(True, True), self.home.read_bytes(), self.old.read_bytes()), (0, before, before))
-        self.assertEqual((migrate_data.run(True, True), migrate_data.run(True, False)), (0, 0))  # the same twice is no conflict
+        self.assertEqual((migrate_data.run(True, True), self.old.exists()), (0, True))  # the same twice is no conflict
+        with mock.patch("app.migrate_data.os.remove", side_effect=PermissionError("no")):
+            self.assertEqual((migrate_data.run(True, False), self.old.exists()), (1, True))
+        self.assertEqual((migrate_data.run(True, False), self.old.exists()), (0, False))  # and then it is really gone from there
         self.assertEqual(self.chosen(), who)
+
+    def test_all_go_to_the_file_itself_if_the_name_is_a_link(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.person_api import build_person_router
+        real, alias = self.root / "real" / "registry.json", self.root / "alias.json"
+        real.parent.mkdir()
+        try:
+            os.symlink(real, alias)
+        except OSError:
+            self.skipTest("no right to make a link here")
+        app = FastAPI()
+        app.include_router(build_person_router())
+        api = TestClient(app)
+        with mock.patch.dict(os.environ, {PERSONS_STORE_ENV: str(alias)}):
+            a = self.choose(registry_path(), "A")
+            self.assertTrue(alias.is_symlink() and real.is_file())
+            archive = backup.create(str(self.root / "backups"))
+            b = self.choose(registry_path(), "B")
+            plan, codes = backup._plan, []
+
+            def meanwhile(*args, **more):  # the restore has its locks now
+                with mock.patch.object(person_registry, "LOCK_WAIT", 0.1):
+                    codes.append(api.post("/persons/select", json={"person_id": b}).status_code)
+                return plan(*args, **more)
+            with mock.patch.object(backup, "_plan", side_effect=meanwhile):
+                backup.restore(archive, force=True)
+            self.assertEqual((codes, api.get("/persons").json()["selected_person_id"], self.chosen(real)), ([503], a, a))
+            self.assertEqual((alias.is_symlink(), sorted(os.listdir(real.parent))), (True, ["registry.json", "registry.json.writer.lock"]))
+
+    def test_the_worker_speaks_as_who_is_restored_also_with_the_same_time_on_the_file(self):
+        def with_text(name):
+            registry = PersonRegistry(registry_path())
+            who = registry.create_person(name).person_id
+            parts = dict(body=registry.add_body_revision(who, f"body-{name}").id, voice=registry.add_voice_revision(who, f"{name}.mrvoice").id,
+                         personality=registry.add_personality_revision(who, system_instructions=f"Du er {name}.", default_language="da").id)
+            revision = registry.propose_person_revision(who, **parts, reviewer="Anders", review=dict.fromkeys(person_registry.REVIEW_CHECKS, True))
+            registry.activate(who, revision.id)
+            registry.select(who)
+
+        def told():
+            return person_runtime.resolve_system_prompt("klientens")[0].split("\n")[0], person_runtime.active_voice_source(), person_runtime.read_chosen_person()[0].split("\n")[0]
+        with_text("A")
+        archive = backup.create(str(self.root / "backups"))
+        with_text("B")
+        self.assertEqual(told(), ("Du er B.", "B.mrvoice", "Du er B."))
+        was = self.home.stat()
+        backup.restore(archive, force=True)
+        os.utime(self.home, ns=(was.st_atime_ns, was.st_mtime_ns))
+        self.assertEqual(told(), ("Du er A.", "A.mrvoice", "Du er A."))
 
     def test_a_restore_goes_to_the_one_place_from_any_folder(self):
         who = self.choose(registry_path(), "Kaliv")
@@ -235,6 +334,34 @@ class Home(unittest.TestCase):
         with one_writer.hold(self.home), self.assertRaises(one_writer.StoreInUse):
             backup.restore(archive, force=True)
         self.assertEqual(self.home.read_bytes(), before)
+
+    def test_a_note_beside_a_folder_that_is_a_link_is_in_nobodys_way(self):
+        real, link, notes = self.root / "real", self.data / "persondir", self.root / "notes"
+        real.mkdir()
+        self.data.mkdir()
+        notes.mkdir()
+        try:
+            os.symlink(real, link, target_is_directory=True)
+        except OSError:
+            self.skipTest("no right to make a link here")
+        with mock.patch.dict(os.environ, {PERSONS_STORE_ENV: str(link / "persons.json")}):
+            self.choose(registry_path(), "Kaliv")
+            for name in ("persondir.tmp", "persondir.writer.lock"):
+                (notes / name).write_text("min note", encoding="utf-8")
+            archive = backup.create(str(self.root / "backups"))
+            with mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(self.data)}):
+                backup.would_restore(archive, force=True)
+                backup.restore(archive, force=True)
+                self.assertEqual((self.data / "persondir.tmp").read_text(encoding="utf-8"), "min note")
+            for name, where in (("persondir", self.data), ("persons.json.tmp", real), ("persons.json.writer.lock", real)):
+                for old in notes.iterdir():
+                    old.unlink()
+                (notes / name).write_text("min note", encoding="utf-8")
+                archive = backup.create(str(self.root / "backups"))
+                with self.subTest(name), mock.patch.dict(os.environ, {"KALIV_TOOLS_DIR": str(where)}):
+                    for ask in (backup.would_restore, backup.restore):
+                        with self.assertRaisesRegex(ValueError, "belongs to"):
+                            ask(archive, force=True)
 
     def test_no_note_is_put_where_the_registry_has_its_own_names(self):
         self.choose(registry_path(), "Kaliv")

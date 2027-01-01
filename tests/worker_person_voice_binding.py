@@ -59,7 +59,6 @@ class PersonVoiceBindingTests(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.store = Path(self.dir.name) / "persons.json"
         os.environ[PERSONS_STORE_ENV] = str(self.store)
-        person_runtime._cache.update(path=None, mtime=None, registry=None)
         self.requests: list[dict] = []
         self._orig = voice_tts.urllib.request.urlopen
 

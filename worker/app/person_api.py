@@ -18,7 +18,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, TwoRegistries, registry_path, take_home
+from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, NotMoved, TwoRegistries, old_ones, registry_path, take_home, unmoved
 
 __all__ = ["PERSONS_STORE_ENV", "build_person_router", "compose_person_store_lifespan", "registry_path"]
 log = logging.getLogger(__name__)
@@ -37,6 +37,13 @@ def compose_person_store_lifespan(inner_lifespan: Callable[[Any], Any]) -> Calla
                 log.warning("the persons were in the folder the worker was started from, and are now in the data root")
         except TwoRegistries as why:
             log.error("%s. The one in the data root is used", why)
+        # One in another folder is not taken by itself: it may be another rig's, or there may be several. But nobody may be
+        # told that there are no persons, or make new ones, while they lie there.
+        if missed := unmoved():
+            raise NotMoved("there are persons from an older version in " + ", ".join(missed) + ", and none in the data root. Put the right one there with "
+                           f"python -m app.migrate_data --apply, or set KALIV_PERSONS_STORE to the one that is to be used")
+        for old in old_ones():
+            log.error("%s is from an older version, and is not used. One that is started there would use it", old)
         async with inner_lifespan(app) as state:
             yield state
 

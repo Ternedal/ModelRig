@@ -92,17 +92,24 @@ værktøjer, uanset hvor de startes fra. Hver ændring tager låsen ved siden af
 filen og læser den først på ny, så en gendannelse ikke kan skrives over af en
 worker, der stadig kører.
 
-Før lå filen i den mappe, workeren blev startet fra. Ligger der en dér, når
-workeren starter, flyttes den til datamappen, og den gamle får navnet
-`persons-registry.json.moved-to-the-data-root`. En fil i datamappen erstattes
-aldrig. Er de to forskellige, bruges den i datamappen, den gamle røres ikke, og
-det står i loggen ved hver start; `python -m app.migrate_data` viser dem som
-`CONFLICT`. Kan filen ikke flyttes, starter workeren ikke: den ville ellers
-sige, at der ingen personer er.
+Før lå filen i den mappe, workeren blev startet fra. Når den nye starter:
 
-**Tilbage til en ældre version:** sæt `KALIV_PERSONS_STORE` til filen i
-datamappen, *før* den startes. Ellers finder den ingen personer, og dem, der
-laves i den, bliver en fil nummer to. Variablen kan blive stående i den nye.
+| Hvad der findes | Hvad der sker |
+|---|---|
+| En fil i den mappe, den startes fra, og ingen i datamappen | Den flyttes til datamappen, og den gamle får navnet `persons-registry.json.moved-to-the-data-root`. Kan den gamle ikke få det navn, starter workeren ikke |
+| Ingen dér, men en i en anden kendt mappe (checkoutet, hjemmemappen, `Desktop` og de ModelRig-mapper, der plejer at ligge der) | Workeren starter ikke, og siger hvor. Kør `python -m app.migrate_data --apply` |
+| En i datamappen og en anden et af de steder | Den i datamappen bruges og erstattes aldrig. Den gamle røres ikke, og det står i loggen ved hver start |
+
+Den starter ikke, fordi den ellers ville sige, at der ingen personer er, og lade
+nye blive lavet ved siden af. `app.migrate_data` vælger aldrig mellem filer, der
+er forskellige: den viser dem som `CONFLICT`. Med `--keep` beholder den gamle
+sit navn, og en ældre version, der startes dér, går videre med den; kør igen
+uden `--keep` for at gøre en ende på det. En fil i en mappe, ingen kender, bliver
+ikke fundet.
+
+**Tilbage til en ældre version:** sæt `KALIV_PERSONS_STORE` til hele stien til
+filen i datamappen, *før* den startes. Ellers finder den ingen personer, og dem,
+der laves i den, bliver en fil nummer to. Variablen kan blive stående i den nye.
 
 Registret er med i riggens backup. En backup lavet af denne version eller en
 senere kan ikke gendannes af en ældre, der ikke kender filen: den afviser. En

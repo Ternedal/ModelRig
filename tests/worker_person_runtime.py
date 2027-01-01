@@ -33,7 +33,6 @@ class PersonRuntimeTests(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.store = Path(self.dir.name) / "persons.json"
         os.environ[PERSONS_STORE_ENV] = str(self.store)
-        person_runtime._cache.update(path=None, mtime=None, registry=None)
 
     def tearDown(self) -> None:
         os.environ.pop(PERSONS_STORE_ENV, None)
@@ -188,7 +187,6 @@ class PersonRuntimeTests(unittest.TestCase):
                 # The worker's own turns go on as before, with the client's text.
                 if name in ("cut", "chosen person gone", "active revision gone",
                             "without persons.0.active_person_revision"):
-                    person_runtime._cache.update(path=None, mtime=None, registry=None)
                     self.assertEqual(person_runtime.resolve_system_prompt("client"), ("client", None))
         self.store.unlink()
         self.store.mkdir()

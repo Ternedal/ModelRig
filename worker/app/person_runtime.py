@@ -20,18 +20,11 @@ from typing import Any
 from .person_api import registry_path
 from .person_registry import PersonRegistry
 
-_cache: dict[str, Any] = {"path": None, "mtime": None, "registry": None}
-
 
 def _registry() -> PersonRegistry | None:
+    """Read each time: a file that a restore has put there can have the same time as the one before it."""
     path = registry_path()
-    if not os.path.exists(path):
-        _cache.update(path=None, mtime=None, registry=None)
-        return None
-    mtime = os.path.getmtime(path)
-    if _cache["registry"] is None or _cache["path"] != path or _cache["mtime"] != mtime:
-        _cache.update(path=path, mtime=mtime, registry=PersonRegistry(path))
-    return _cache["registry"]
+    return PersonRegistry(path) if os.path.exists(path) else None
 
 
 def compose_personality_prompt(personality: dict[str, Any]) -> str:
@@ -59,7 +52,6 @@ def active_person() -> dict[str, Any] | None:
         # A corrupt or unreadable store must never take the chat down; it
         # just does not bind a persona this turn. Loading is inside the try
         # on purpose -- a bad JSON file fails at construction, not at read.
-        _cache.update(path=None, mtime=None, registry=None)
         return None
 
 

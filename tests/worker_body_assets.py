@@ -47,7 +47,6 @@ class BodyAssetTests(unittest.TestCase):
         self.store_root = base / "bodyrig-profiles"
         os.environ[BODY_STORE_ENV] = str(self.store_root)
         os.environ[PERSONS_STORE_ENV] = str(base / "persons.json")
-        person_runtime._cache.update(path=None, mtime=None, registry=None)
         identity = build_identity_bundle(tracking_fixture())
         self.body_id = identity["id"]
         self.package = build_mrbody(

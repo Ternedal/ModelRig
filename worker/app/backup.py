@@ -1172,8 +1172,8 @@ def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
     for item in items():
         for way in _way_to(item.path):
             if item.kind == "file":
-                # ".tmp" is what each of those that are no database is written as, before it takes its name.
-                for beside in (*_names_beside(item), *_LOCKS.values(), *(() if item.database else (".tmp",))):
+                # A folder on the way is only itself: nothing of ours is written beside it. ".tmp" is what each of those that are no database is written as, before it takes its name.
+                for beside in (*_names_beside(item), *_LOCKS.values(), *(() if item.database else (".tmp",))) if not os.path.isdir(way) else ("",):
                     reserve(way + beside, item.key)
             elif way != targets[item.key].path:
                 reserve(way, item.key)
@@ -1182,7 +1182,7 @@ def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
             reserve(way, f"{CONVERSATIONS_KEY}/{os.path.basename(path)}")
     for own in (_folders_file(), _alone_file()):
         for way in _way_to(own):
-            for beside in ("", ".tmp", *_LOCKS.values()):
+            for beside in ("", ".tmp", *_LOCKS.values()) if not os.path.isdir(way) else ("",):
                 reserve(way + beside, "Kaliv's own list or lock")
     return places
 

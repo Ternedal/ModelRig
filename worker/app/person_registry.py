@@ -60,12 +60,16 @@ class TwoRegistries(RuntimeError):
     """There is one in the data root and another one elsewhere, and only a person can say which is right."""
 
 
+class NotMoved(RuntimeError):
+    """There are persons from before that are not in their place, or not only there. The worker does not go on past it."""
+
+
 def publish(source: str | os.PathLike[str]) -> bool:
     """A registry from elsewhere put in its place, if there is none. Never over one that is there, also not one that came
     meanwhile: then it is False if they are the same, and [TwoRegistries] if not, and both are as they were."""
     from .memory.one_writer import hold
 
-    home, content = Path(registry_path()), Path(source).read_bytes()
+    home, content = Path(os.path.realpath(registry_path())), Path(source).read_bytes()
     home.parent.mkdir(parents=True, exist_ok=True)
     with hold(home, wait=LOCK_WAIT):
         if not os.path.lexists(home):
@@ -92,33 +96,40 @@ def publish(source: str | os.PathLike[str]) -> bool:
 
 
 def take_home() -> bool:
-    """Before, the file lay in whatever folder the worker was started from. One that is there is put in the data root, and
-    then gets another name, so that there are never two that go on apart from each other. True if it was done."""
+    """Before, the file lay in whatever folder the worker was started from. One that is there is what this same start has
+    used until now: it is put in the data root, and then gets another name, so that no older version goes on with it unseen.
+    True if it was done. An error if it was not done to the end, also if only the new name is missing; what is in the data
+    root is then whole, and the next start goes on from there."""
     old = Path(os.path.abspath(DEFAULT_STORE))
     if os.getenv(PERSONS_STORE_ENV) or not old.is_file() or os.path.realpath(old) == os.path.realpath(registry_path()):
         return False
     came = publish(old)
-    aside = old.with_name(old.name + MOVED)
-    n = 1
+    aside, n = old.with_name(old.name + MOVED), 1
     while os.path.lexists(aside):
         n += 1
         aside = old.with_name(f"{old.name}{MOVED}-{n}")
     try:
         os.rename(old, aside)
-    except OSError:
-        pass  # it is in its place. This one is the same for now, and if that ends it is said at each start
+    except OSError as why:
+        raise NotMoved(f"the persons are in the data root, but {old} could not be given another name ({type(why).__name__}), and an older version would go on "
+                       f"with it. Rename it, or set {PERSONS_STORE_ENV} to {registry_path()}") from why
     return came
 
 
-def unmoved() -> list[str]:
-    """Registries from before that are still where a worker can have been started from, while there is none in its place. An
-    empty list is no proof: it can have been started from anywhere."""
+def old_ones() -> list[str]:
+    """Registries from before that are still in a folder a worker is known to have been started from. An empty list is no
+    proof: it can have been started from anywhere."""
     from .migrate_data import _candidate_dirs
 
-    home = registry_path()
-    if os.getenv(PERSONS_STORE_ENV) or os.path.lexists(home):
+    home = os.path.realpath(registry_path())
+    if os.getenv(PERSONS_STORE_ENV):
         return []
-    return [path for path in (os.path.join(folder, DEFAULT_STORE) for folder in _candidate_dirs()) if os.path.isfile(path)]
+    return [path for path in (os.path.join(folder, DEFAULT_STORE) for folder in _candidate_dirs()) if os.path.isfile(path) and os.path.realpath(path) != home]
+
+
+def unmoved() -> list[str]:
+    """Those, while there is none in its place."""
+    return [] if os.path.exists(registry_path()) else old_ones()
 
 
 class RegistryError(Exception):
@@ -296,7 +307,9 @@ def _each_name_once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 class PersonRegistry:
     def __init__(self, path: str | os.PathLike[str]):
-        self._path = Path(path)
+        # The file itself, if the name is a link: the lock and the new file are then beside the same one for everybody, a
+        # restore among them, and the link stays a link.
+        self._path = Path(os.path.realpath(path))
         self._lock = threading.RLock()
         self._persons: dict[str, Person] = {}
         self._selected: str | None = None

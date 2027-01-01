@@ -76,35 +76,47 @@ def find() -> list[tuple[str, str]]:
 
 
 def _persons(apply: bool, keep: bool) -> int:
-    """The persons, by another rule than the rest: which file is newer says nothing of which has the right ones, so one that
-    is in the data root is never replaced. Returns how many there are that a person has to decide about."""
-    from .person_registry import DEFAULT_STORE, PERSONS_STORE_ENV, TwoRegistries, publish, registry_path
+    """The persons, by another rule than the rest: which file is newer says nothing of which has the right ones. So one that
+    is in the data root is never replaced, and of several that differ none is chosen. Returns how many there are that a
+    person has to see to."""
+    from .person_registry import PERSONS_STORE_ENV, TwoRegistries, old_ones, publish, registry_path
 
-    home, left = registry_path(), 0
+    home, old = registry_path(), {}
     if os.getenv(PERSONS_STORE_ENV):
         return 0
-    for src in (os.path.join(d, DEFAULT_STORE) for d in _candidate_dirs()):
-        if not os.path.isfile(src) or os.path.realpath(src) == os.path.realpath(home):
+    for src in old_ones():
+        with open(src, "rb") as file:
+            old[src] = file.read()
+    right = None  # what is in the root, or is to be
+    if os.path.exists(home):
+        with open(home, "rb") as file:
+            right = file.read()
+    elif len(set(old.values())) == 1:
+        right = next(iter(old.values()))
+    left = 0
+    for src, content in old.items():
+        if content != right:
+            left += 1
+            print(f"  CONFLICT  {src}\n        " + ("(other persons, or another choice, are in the root. Neither is changed: decide which is right, and move the other away)" if right is not None
+                  else "(there are several, they differ, and none is in the root. None is taken: decide which is right, and move the others away)"))
             continue
-        if os.path.lexists(home):
-            with open(src, "rb") as old, open(home, "rb") as new:
-                same = old.read() == new.read()
-            print(f"  {'SKIP' if same else 'CONFLICT'}  {src}\n        "
-                  + ("(the same is already in the root)" if same else "(other persons, or another choice, are in the root. Neither is changed: decide which is right, and move the other away)"))
-            left += not same
-            continue
-        print(f"  {'COPY' if keep else 'MOVE'}  {src}\n     -> {home}")
+        print(f"  {'COPY' if keep else 'MOVE'}  {src}\n     -> {home}{' (the same is there already)' if os.path.exists(home) else ''}")
+        if keep:
+            print("        (it keeps its name here, so an older version that is started here goes on with it: what is then changed\n"
+                  "        in one is not in the other. Run again without --keep to end that)")
         if not apply:
             print("     (dry run: --apply does it)")
-        else:
-            try:
-                publish(src)
-            except TwoRegistries as why:  # it came meanwhile
-                print(f"  CONFLICT  {why}")
-                left += 1
-                continue
+            continue
+        try:
+            publish(src)
             if not keep:
                 os.remove(src)
+        except TwoRegistries as why:  # it came meanwhile
+            print(f"  CONFLICT  {why}")
+            left += 1
+        except OSError as why:
+            print(f"  NOT DONE  {src} ({type(why).__name__}): " + ("it is in the root, but is still here too" if os.path.exists(home) else "it is not in the root"))
+            left += 1
     return left
 
 
