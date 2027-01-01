@@ -994,6 +994,15 @@ class AtTheRig(unittest.TestCase):
         for answer in ((500, "{}"), (200, "{"), (200, "{}"), (200, '{"selected_person_id": "p1", "active": null}'), (200, json.dumps(other))):
             with self.subTest(answer), self.assertRaises(trial.Refused):
                 self._persons(**{"/active": answer})[0].choose_person(True)
+        ours = {"system_instructions": trial.PERSON_TEXT}
+        for selected, active, right in (("p1", "p1", True), ("p2", "p1", False), ("p1", "p2", False), (None, "p1", False)):
+            it = self._persons(**{"/active": (200, json.dumps({"selected_person_id": selected, "active": {"person_id": active, "personality": ours}}))})[0]
+            with self.subTest(selected=selected, active=active):
+                if right:
+                    it.choose_person(True)
+                else:
+                    with self.assertRaises(trial.Refused):
+                        it.choose_person(True)
         with self.assertRaises(trial.Refused):  # somebody is still active
             self._persons(**{"/active": (200, json.dumps(other))})[0].choose_person(False)
         for where, answer in (("", (503, "{}")), ("", (200, "{}")), ("", (201, "{}")), ("/select", (404, "{}"))):
