@@ -182,6 +182,7 @@ class Trial:
             raise Refused(f"Prøven må ikke bruge port {self.port} og {self.worker_port}.")
         self.admin, self.lost, self._table = {"X-Admin-Key": admin_key}, None, windows_table(source)
         self._reader = None, None  # id and token of the script's own device
+        self._persons = {}  # those that this trial has made: name and id
         self._root = self._which_folder()  # this very one, also if something else gets its name
         self.backups = {}  # those that this trial has made: name and sha256
         self._uses = [Path(path).resolve() for path in (folder, source, backend)]
@@ -470,12 +471,12 @@ class Trial:
         return [(d["id"], d["name"], [word for word, (_, written) in ACCESS.items() if written in (d.get("grants") or [])])
                 for d in self._paired() if d["id"] != self._reader[0]]
 
-    def _told(self, method, path, body=None, token=None, headers=None):
+    def _told(self, method, path, body=None, token=None, headers=None, good=200):
         """What the rig says, or [Refused]: half an answer is none."""
         where = f"{method} {path.partition('?')[0]}"
         try:
             status, answer = self.ask(method, path, body, token, headers)
-            said = read_json(answer) if status == 200 else None
+            said = read_json(answer) if status == good else None
         except (http.client.HTTPException, OSError, ValueError) as why:
             raise Refused(f"Intet helt svar på {where} ({type(why).__name__}).") from why
         if not isinstance(said, dict):
@@ -493,6 +494,35 @@ class Trial:
             given = _with(self._told("PUT", f"/api/v1/admin/devices/{self._reader[0]}/grants/{grant}", headers=self.admin), device_id=str, grant=str, enabled=bool)
             if (given["device_id"], given["grant"], given["enabled"]) != (self._reader[0], written, True):
                 raise Refused("Riggen bekræftede ikke scriptets egen adgang.")
+
+    def choose_person(self, answers):
+        """The trial's own person chosen, or one with nothing activated, which to the rig is nobody: there is no way to
+        choose nobody again. Made the first time. Returns only when the rig itself says it is so."""
+        def made(path, body):
+            return self._told("POST", f"/api/v1/persons{path}", body, self._reader[1], good=201)
+
+        name = PERSON if answers else NOBODY
+        if name not in self._persons:
+            who = _with(made("", {"display_name": name}), person_id=str)["person_id"]
+            if answers:
+                body, voice, text = (_with(made(f"/{who}/{kind}-revisions", said), id=str)["id"] for kind, said in (
+                    ("body", {"source_id": "unbound"}), ("voice", {"source_id": "unbound"}),
+                    ("personality", {"system_instructions": PERSON_TEXT, "default_language": "dansk"})))
+                whole = _with(made(f"/{who}/person-revisions", {
+                    "body": body, "voice": voice, "personality": text, "reviewer": "scriptet selv", "note": "kun til prøven",
+                    "review": dict.fromkeys(("body_voice", "voice_personality", "body_personality", "overall"), True)}), id=str)["id"]
+                self._told("POST", f"/api/v1/persons/{who}/activate", {"person_revision": whole}, self._reader[1])
+            self._persons[name] = who
+        who = self._persons[name]
+        self._told("POST", "/api/v1/persons/select", {"person_id": who}, self._reader[1])
+        now = self._told("GET", "/api/v1/persons/active", token=self._reader[1])
+        if "active" not in now:  # null is an answer; nothing said is none
+            raise Refused("Riggen siger ikke, om nogen er aktiv.")
+        active = now["active"]
+        if now.get("selected_person_id") != who or (
+                active is not None if not answers else not isinstance(active, dict) or active.get("person_id") != who
+                or not isinstance(active.get("personality"), dict) or active["personality"].get("system_instructions") != PERSON_TEXT):
+            raise Refused("Riggen siger ikke, at det er blevet sådan.")
 
     def _all_memories(self):
         found, cursor, seen = [], "", set()
@@ -757,6 +787,9 @@ WHOLE, PARTLY, REFUSED, UNKNOWN = "hel", "delvis", "afvist", "ukendt"
 RESULTS = {  # of a backup and of a restore; there is one that is good
     WHOLE: "Gjort, og det er hele backuppen.", PARTLY: "IKKE BESTÅET: kun en del. Læs linjerne ovenfor.",
     REFUSED: "IKKE BESTÅET: afvist. Læs linjerne ovenfor.", UNKNOWN: "IKKE BESTÅET: det vides ikke, hvad der er gjort."}
+PERSON, NOBODY = "Freja (prøve)", "Ingen (prøve)"
+MARK = "Kornmod"  # no answer has it by chance, so it is seen, and heard, who answered
+PERSON_TEXT = f"Du er Freja. Det allerførste ord i hvert eneste svar er {MARK}, uanset hvad du bliver spurgt om. Svar derefter kort og roligt på dansk."
 PAIRING_CODE = re.compile(r"[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}")  # backend/internal/pairing
 CONVERSATION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
@@ -770,6 +803,8 @@ HELP = """
   samtaler                    de samtaler, riggen selv har nu, spurgt uden om appene (scriptet har sin egen enhed til det)
   minder                      de minder, riggen selv har nu, spurgt på samme måde
   samtaler <id>               den ene af dem, med alle beskeder i fuld længde
+  person til                  vælg prøvens egen person, Freja: hendes svar begynder med Kornmod
+  person fra                  ingen person: appens egen tekst gælder igen
   genstart                    stop og start backend og worker
   backup                      tag en backup af prøvens egne data, mens det hele kører
   gendan <navn>               stop, læg den backup tilbage, og start igen (navnet står, hvor den blev lavet)
@@ -834,6 +869,18 @@ def at_the_rig(trial, say=print, read=input):
                     " det, også dem uden adgang til hukommelsen, og også efter at mindet er glemt.")
             status = trial.grant(found[0], give=word == "adgang", what=ACCESS[what][0])
             say("  Gjort." if status == 200 else f"  Ikke bekræftet ({status}). Prøv igen.")
+        elif word == "person":
+            if name.strip().casefold() not in ("til", "fra"):
+                say("  Skriv: person til eller person fra")
+                continue
+            try:
+                trial.choose_person(name.strip().casefold() == "til")
+                told = f"  Gjort. Freja svarer fra næste besked; svaret skal begynde med {MARK}." if name.strip().casefold() == "til" else "  Gjort. Ingen person er aktiv."
+            except Refused as why:
+                if trial.lost:
+                    raise
+                told = f"  Ikke bekræftet: {why} Skriv det igen."
+            say(told)
         elif word == "genstart":
             trial.stop()
             trial.start()

@@ -948,6 +948,89 @@ class AtTheRig(unittest.TestCase):
         it.stop.assert_called_once_with()
 
 
+    def _persons(self, **change):
+        """A rig with a registry of persons, as the backend shows it, and a trial that asks it."""
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        it, rig = trial.Trial(folder, "backend", model="m", admin_key="k"), {"asked": [], "selected": None, "active": {}}
+        it._reader = "s1", "t"
+
+        def ask(method, path, body=None, token=None, headers=None):
+            self.assertEqual((token, headers), ("t", None))
+            rig["asked"].append((method, path))
+            where = path.removeprefix("/api/v1/persons")
+            if where in change:
+                return change[where]
+            if where == "/select":
+                rig["selected"] = body["person_id"]
+                return 200, "{}"
+            if where == "/active":
+                return 200, json.dumps({"selected_person_id": rig["selected"], "active": rig["active"].get(rig["selected"])})
+            if where.endswith("/activate"):
+                who = where.split("/")[1]
+                rig["active"][who] = {"person_id": who, "personality": {"system_instructions": rig["text"]}}
+                return 200, "{}"
+            if where.endswith("/personality-revisions"):
+                rig["text"] = body["system_instructions"]
+            return 201, json.dumps({"person_id": f"p{len(rig['asked'])}", "id": "r1"})
+
+        it.ask = ask
+        return it, rig
+
+    def test_the_trials_person_is_chosen_and_nobody_again(self):
+        it, rig = self._persons()
+        it.choose_person(True)
+        freja = rig["selected"]
+        self.assertIn(trial.MARK, rig["active"][freja]["personality"]["system_instructions"])
+        it.choose_person(False)
+        self.assertNotIn(rig["selected"], (None, freja))
+        self.assertNotIn(rig["selected"], rig["active"])
+        made = sum(path == "/api/v1/persons" for _, path in rig["asked"])
+        it.choose_person(True)
+        self.assertEqual((rig["selected"], sum(path == "/api/v1/persons" for _, path in rig["asked"]), made), (freja, 2, 2))
+
+    def test_it_is_done_only_when_the_rig_says_so(self):
+        other = {"selected_person_id": "p1", "active": {"person_id": "p1", "personality": {"system_instructions": "en anden"}}}
+        for answer in ((500, "{}"), (200, "{"), (200, "{}"), (200, '{"selected_person_id": "p1", "active": null}'), (200, json.dumps(other))):
+            with self.subTest(answer), self.assertRaises(trial.Refused):
+                self._persons(**{"/active": answer})[0].choose_person(True)
+        ours = {"system_instructions": trial.PERSON_TEXT}
+        for selected, active, right in (("p1", "p1", True), ("p2", "p1", False), ("p1", "p2", False), (None, "p1", False)):
+            it = self._persons(**{"/active": (200, json.dumps({"selected_person_id": selected, "active": {"person_id": active, "personality": ours}}))})[0]
+            with self.subTest(selected=selected, active=active):
+                if right:
+                    it.choose_person(True)
+                else:
+                    with self.assertRaises(trial.Refused):
+                        it.choose_person(True)
+        with self.assertRaises(trial.Refused):  # somebody is still active
+            self._persons(**{"/active": (200, json.dumps(other))})[0].choose_person(False)
+        for where, answer in (("", (503, "{}")), ("", (200, "{}")), ("", (201, "{}")), ("/select", (404, "{}"))):
+            it = self._persons(**{where: answer})[0]
+            with self.subTest(where=where, answer=answer), self.assertRaises(trial.Refused):
+                it.choose_person(True)
+
+    def test_half_an_answer_is_not_that_nobody_is_active(self):
+        # Review 6581774241 of #2813, through the prompt: the right person is chosen, and "active" is left out.
+        for answer, word in (({"selected_person_id": "p1"}, "Ikke"), ({"selected_person_id": "p1", "active": None}, "Gjort."),
+                             ({"active": None}, "Ikke"), ({"selected_person_id": "p1", "active": {}}, "Ikke"),
+                             ({"selected_person_id": "p1", "active": False}, "Ikke")):
+            with self.subTest(answer):
+                it, rig = self._persons(**{"/active": (200, json.dumps(answer))})
+                said = self._said(it, "person fra")
+                self.assertEqual((rig["selected"], said[0].split()[0]), ("p1", word))
+
+    def test_the_person_at_the_prompt(self):
+        it = mock.Mock(lost=None)
+        it.choose_person.side_effect = [None, None, trial.Refused("nej.")]
+        said = self._said(it, "person til", "person FRA", "person", "person freja", "person til")
+        self.assertEqual(it.choose_person.call_args_list, [mock.call(True), mock.call(False), mock.call(True)])
+        self.assertEqual([line.split()[0] for line in said], ["Gjort.", "Gjort.", "Skriv:", "Skriv:", "Ikke"])
+        self.assertIn(trial.MARK, said[0])
+        it = mock.Mock(lost="væk")
+        with self.assertRaises(trial.Refused):
+            self._said(it, "person til")
+
     def test_only_a_whole_backup_or_restore_is_said_to_be_done(self):
         self.assertEqual(set(trial.RESULTS), {"hel", "delvis", "afvist", "ukendt"})
         for result, text in trial.RESULTS.items():
