@@ -46,44 +46,13 @@ $ReadyLine = @($Blocks[1] -split "`n" | Where-Object { $_ -match 'trial_kit\.py 
 if ($ReadyLine.Count -ne 1) { throw "the second block has $($ReadyLine.Count) ready commands" }
 $Ready = $ReadyLine[0].Trim()
 
-# GitHub, when the kit was ordered more than once. Only run 1 is right; the newer ones each have one fault.
-$script:Asked = @()
-$Runs = [ordered]@{
-  "9" = @{ artifact = '"expired":true' }                                     # gone
-  "8" = @{ conclusion = "failure"; job = "failure" }                         # the rehearsal failed
-  "7" = @{ event = "pull_request" }                                          # not ordered
-  "6" = @{ head_branch = "feat/x" }                                          # not main's workflow
-  "5" = @{ path = ".github/workflows/other.yml" }
-  "4" = @{ job = "skipped" }                                                 # green, and the rehearsal left out
-  "3" = @{ job = "" }                                                        # green, from before there was a rehearsal
-  "1" = @{}
-}
-function Of($id, $key, $good) { if ($Runs[$id].ContainsKey($key)) { $Runs[$id][$key] } else { $good } }
-function gh {
-  $x = "$args"; $script:Asked += $x; $global:LASTEXITCODE = 0
-  if ($x -ceq "workflow run trial-kit.yml -R Ternedal/ModelRig --ref main -f sha=$KitSha") { return }
-  if ($x -ceq "api repos/Ternedal/ModelRig/actions/artifacts?name=kaliv-trial-kit-$KitSha&per_page=100") {
-    # not in order, as GitHub does not promise one
-    $all = foreach ($id in @("1", "9", "3", "8", "4", "7", "5", "6")) { '{' + (Of $id artifact '"expired":false') + ",`"created_at`":`"2027-01-0${id}T00:00:00Z`",`"workflow_run`":{`"id`":$id}}" }
-    return '{"artifacts":[' + ($all -join ",") + ']}'
-  }
-  if ($x -cmatch '^api repos/Ternedal/ModelRig/actions/runs/(\d)$' -and $Runs.Contains($Matches[1])) {
-    $id = $Matches[1]
-    return @{ id = [int]$id; path = (Of $id path ".github/workflows/trial-kit.yml"); conclusion = (Of $id conclusion "success")
-              event = (Of $id event "workflow_dispatch"); head_branch = (Of $id head_branch "main") } | ConvertTo-Json
-  }
-  if ($x -cmatch '^api repos/Ternedal/ModelRig/actions/runs/(\d)/jobs\?per_page=100$' -and $Runs.Contains($Matches[1])) {
-    $job = Of $Matches[1] job "success"
-    $jobs = @(@{ name = "kit"; conclusion = "success" }) + @(if ($job) { @{ name = "rehearse-the-day"; conclusion = $job } })
-    return @{ jobs = $jobs } | ConvertTo-Json -Depth 4
-  }
-  if ($x -ceq "run download 1 -R Ternedal/ModelRig -n kaliv-trial-kit-$KitSha -D $Dag\kit") { Copy-Item -Recurse $Fetched "$Dag\kit"; return }
-  Add-Content "$Play\unknown.txt" "gh: $x"; $global:LASTEXITCODE = 1
-}
 $Play = "$env:RUNNER_TEMP\play"; New-Item -ItemType Directory $Play | Out-Null
-Copy-Item "$Here\adb.py", "$Here\ollama.py" $Play
-Set-Content "$Play\adb.cmd" "@python `"%~dp0adb.py`" %*"
+Copy-Item "$Here\adb.py", "$Here\gh.py", "$Here\ollama.py", "$Here\book.py" $Play
+Set-Content "$Play\adb.cmd" "@python -X utf8 `"%~dp0adb.py`" %*"
 $env:PATH = "$Play;$env:PATH"
+# A .cmd would stumble over the & in an address, so gh is reached this way; its arguments still come one by one.
+function gh { & python -X utf8 "$Play\gh.py" @args }
+$env:PLAY_SHA = $KitSha; $env:PLAY_KIT = $Fetched; $env:PLAY_TO = "C:\Rig\unified-$($KitSha.Substring(0,10))\kit"
 $Ollama = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList "-X utf8 $Play\ollama.py 11434"
 Start-Sleep 2
 # The rig's own clone, with an origin to fetch from. Here both are on this machine, so no token is needed.
@@ -100,7 +69,7 @@ $b = $Blocks[0].Replace('<hele SHA>', $KitSha).Replace('<en model fra ollama lis
 . ([scriptblock]::Create($b))
 Want (Test-Path "$Dag\kode\scripts\trial_kit.py") "checkout"
 Want (Test-Path "$Dag\python\Scripts\python.exe") "python"
-Want ($script:Asked.Count -eq 1) "the kit is ordered once"
+Want (@(Get-Content "$Play\ordered.txt" -ErrorAction Ignore).Count -eq 1) "the kit is ordered once"
 $Py = "$Dag\python\Scripts\python.exe"
 
 Say "2. the day before, second block (no voice on this machine)"
@@ -141,10 +110,10 @@ Judge $Out "Klar til prøven" @("ready")
 Say "5. the app on the tablet"
 $Out = . ([scriptblock]::Create($Blocks[2])) 2>&1 | Out-String
 Write-Host $Out
-Want ($Out -match 'Prøvens app er på enheden') "installed"
+Want ($LASTEXITCODE -eq 0 -and $Out.Trim() -ceq "Prøvens app er på enheden.") "installed"
 $Out = . ([scriptblock]::Create($Blocks[2])) 2>&1 | Out-String
 Write-Host $Out
-Want ($Out -match 'STOP: .*i forvejen') "a second time is refused"
+Want ($LASTEXITCODE -eq 1 -and $Out.Trim() -cmatch '^STOP: [^\n]*i forvejen[^\n]*$') "a second time is refused"
 
 Say "6. the trial itself, to its prompt"
 $Out = "enheder`npar`nsamtaler`ngenstart`nbackup`nstop`n" | & $Py -I scripts\personal_memory_trial.py --sha $Sha --model $Model 2>&1 | Out-String
@@ -161,6 +130,8 @@ Want (-not $App.HasExited -and (Test-Path "$Dag\pc\.modelrig\modelrig.db")) "the
 Want (-not (Test-Path "$HOME\.modelrig")) "nothing in the daily home"
 taskkill /PID $App.Id /T /F | Out-Null
 Start-Sleep 3
+$Left = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(java|javaw|python|pwsh)' -and $_.CommandLine -like "*$Dag\*" -and $_.ProcessId -ne $PID })
+Want ($App.HasExited -and -not $Left) "nothing of the app is left running $($Left.CommandLine)"
 
 Say "8. back again"
 cd $Root
@@ -169,7 +140,9 @@ Want ($LASTEXITCODE -eq 0 -and -not (Test-Path "$Dag\kode")) "the worktree is re
 Remove-Item -Recurse -Force $Dag
 Want (-not (Test-Path $Dag)) "the rest is deleted"
 Want (-not (git -C $Repo status --porcelain)) "the checkout it came from is as it was"
+Want (-not $Ollama.HasExited) "the played Ollama was there all day"
 Stop-Process -Id $Ollama.Id -Force
+Want ($Ollama.WaitForExit(10000)) "and is stopped"
 Want (-not (Test-Path "$Play\unknown.txt")) "nobody was asked anything they do not know $(if (Test-Path "$Play\unknown.txt") { Get-Content "$Play\unknown.txt" -Raw })"
 Write-Host "`n===== REHEARSAL: $($script:Wrong.Count) wrong ====="
 $script:Wrong | ForEach-Object { Write-Host "  $_" }

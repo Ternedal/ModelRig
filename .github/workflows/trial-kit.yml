@@ -275,7 +275,7 @@ jobs:
           ./tests/support/rehearse_unified_day/day.ps1 -KitSha $env:SHA -Fetched "$env:RUNNER_TEMP\fetched" -Receipt "$env:RUNNER_TEMP\rehearsed.json"
           exit $LASTEXITCODE
       # The script runs the page's blocks as its own, so one that ends early could end it with 0. Its receipt is
-      # the last thing it writes, and only when nothing was wrong.
+      # the last thing it writes, and only when nothing was wrong. It has to name every check: fewer, and one was lost.
       - name: It was rehearsed to the end
         shell: pwsh
         env:
@@ -283,5 +283,5 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $Receipt = Get-Content "$env:RUNNER_TEMP\rehearsed.json" -Raw | ConvertFrom-Json
-          if ($Receipt.rehearsed -cne $env:SHA -or $Receipt.wrong -ne 0 -or $Receipt.good -lt 1) { throw "no good receipt for $env:SHA" }
+          if ($Receipt.rehearsed -cne $env:SHA -or $Receipt.wrong -ne 0 -or $Receipt.good -ne 32) { throw "no good receipt for $env:SHA" }
           Write-Host "Rehearsed: $($Receipt.good) checks for $env:SHA"
