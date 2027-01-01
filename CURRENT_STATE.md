@@ -854,6 +854,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/workflow_stage_a_scheduler_stop.py`
 - `tests/workflow_stage_a_voice_test.py`
 - `tests/workflow_stage_b_admission_parallel.py`
+- `tests/workflow_stage_b_authority.py`
 - `tests/workflow_stage_b_cache_manifest.py`
 - `tests/workflow_stage_b_chain_fingerprint.py`
 - `tests/workflow_stage_b_chain_verdict.py`
