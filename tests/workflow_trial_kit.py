@@ -12,8 +12,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -27,9 +29,9 @@ from source_code import code_of  # noqa: E402
 spec = importlib.util.spec_from_file_location("trial_kit", ROOT / "scripts" / "trial_kit.py")
 kit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kit)
-# The trial itself: what it starts with is what ready may call ready.
-sys.path.insert(0, str(ROOT / "scripts"))
-import personal_memory_trial as trial  # noqa: E402
+kit.load_trial()
+trial = kit.trial  # the trial's own script: what it starts with is what ready may call ready
+MUST_RUN = os.environ.get("KALIV_TRIAL_MUST_RUN") == "1"  # on Windows in CI, with the worker's packages and Go
 
 passed = failed = 0
 A, B = "a" * 40, "b" * 40
@@ -46,6 +48,14 @@ def refused(call, part=""):
         call()
     except kit.KitError as exc:
         return part in str(exc)
+    return False
+
+
+def says_no(call, part=""):
+    try:
+        call()
+    except trial.Refused as why:
+        return part in str(why)
     return False
 
 
@@ -132,27 +142,35 @@ with tempfile.TemporaryDirectory() as temp:
     # --- what the rig lacks -----------------------------------------------------------
     answers: dict[tuple[str, ...], str | None] = {}
     real_said, kit.said = kit.said, lambda *command: answers.get(command)
-    head, status = ("git", "rev-parse", "HEAD"), ("git", "status", "--porcelain", "--ignored=no")
-    answers.update({head: A + "\n", status: ""})
-    check(kit.look_checkout(A)[0], "a clean checkout on the SHA is ready")
-    check(not kit.look_checkout(B)[0], "a checkout on another SHA is not")
-    answers[status] = "?? worker/new.py\n"
-    check(not kit.look_checkout(A)[0], "a checkout with a new file is not")
-    answers[status] = None
-    check(not kit.look_checkout(A)[0], "git that does not answer is not ready")
-    answers[status] = ""
+    # A small repository that has the trial's script, as its own check demands.
+    repo = temp / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "personal_memory_trial.py").write_bytes(
+        (ROOT / "scripts" / "personal_memory_trial.py").read_bytes().replace(b"\r\n", b"\n"))
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
+                               "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "x")
+    sha, real_root, kit.ROOT = git("rev-parse", "HEAD"), kit.ROOT, repo
+    check(kit.look_checkout(sha)[0], "a clean checkout on the SHA is ready")
+    check(says_no(lambda: kit.look_checkout(B), "ikke på"), "a checkout on another SHA is not")
+    (repo / "new.py").write_text("x")
+    check(says_no(lambda: kit.look_checkout(sha), "ændringer"), "a checkout with a new file is not")
+    (repo / "new.py").unlink()
+    kit.ROOT = real_root
 
     def version(command, text):
         answers[command] = text
-        pattern, least = (r"go(\d+\.\d+)", (1, 23)) if command[0] == "go" else (r'version "(\d+(?:\.\d+)?)', (21,))
-        return kit.look_version(command, pattern, least, "fix")[0]
+        return kit.look_version(command, r'version "(\d+(?:\.\d+)?)', (21,), "fix")[0]
 
-    go, java = ("go", "version"), ("java", "-version")
-    check(version(go, "go version go1.23.4 windows/amd64"), "Go 1.23 is enough")
-    check(not version(go, "go version go1.9 windows/amd64"), "Go 1.9 is older than 1.23")
-    check(not version(go, None), "no Go is not ready")
+    java = ("java", "-version")
     check(version(java, 'openjdk version "21.0.5" 2024-10-15'), "Java 21 is enough")
     check(version(java, 'openjdk version "21" 2023-09-19'), "Java 21 without a minor number is enough")
+    check(not version(java, None), "no Java is not ready")
     check(not version(java, 'java version "1.8.0_401"'), "Java 8, which calls itself 1.8, is not")
 
     phones = ("adb", "devices")
@@ -162,17 +180,34 @@ with tempfile.TemporaryDirectory() as temp:
         answers[phones] = text
         check(kit.look_phone()[0] is want, f"adb {text!r} is {'ready' if want else 'not ready'}")
 
-    with socket.socket() as busy:
-        busy.bind(("127.0.0.1", 0))
+    def listening(family, address):
+        busy = socket.socket(family, socket.SOCK_STREAM)
+        if family == socket.AF_INET6:
+            busy.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        busy.bind((address, 0))
         busy.listen()
-        port = busy.getsockname()[1]
-        check(not kit.look_port(port)[0], "a port something answers on is not free")
-    check(kit.look_port(port)[0], "the same port is free afterwards")
+        return busy
+
+    for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::1"), (socket.AF_INET6, "::")):
+        try:
+            busy = listening(family, address)
+        except OSError:
+            check(not MUST_RUN and family == socket.AF_INET6, f"no IPv6 on this machine: {address} is not tried")
+            continue
+        with busy:
+            port = busy.getsockname()[1]
+            check(not kit.look_port(port)[0], f"a port somebody listens on at {address} is not free")
+        check(kit.look_port(port)[0], f"the port at {address} is free afterwards")
 
     class Ollama(BaseHTTPRequestHandler):
         body = json.dumps({"models": [{"name": "qwen:7b"}, {"name": "plain:latest"}]}).encode()
 
         def do_GET(self):
+            if self.path == "/moved/api/tags":
+                self.send_response(302)
+                self.send_header("Location", "/api/tags")
+                self.end_headers()
+                return
             self.send_response(200)
             self.end_headers()
             self.wfile.write(self.body)
@@ -184,21 +219,16 @@ with tempfile.TemporaryDirectory() as temp:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     at = f"http://127.0.0.1:{server.server_port}"
     check(kit.look_model("qwen:7b", at)[0], "a model Ollama has is ready")
-    for name in ("qwen:7b", "plain:latest", "plain", "qwen", "QWEN:7b", ""):
-        try:
-            trial.check_model(name, at)
-            starts = True
-        except trial.Refused:
-            starts = False
-        check(kit.look_model(name, at)[0] is starts, f"{name!r}: ready says what the trial does, {starts}")
-    check(kit.look_model("plain:latest", at)[0] and not kit.look_model("plain", at)[0], "the tag has to be written")
-    check(not kit.look_model("qwen", at)[0], "another tag of the model is not")
-    for body in (b"{}", b"[]", b"no", b'{"models":[1]}'):
+    check(kit.look_model("plain:latest", at)[0] and says_no(lambda: kit.look_model("plain", at)), "the tag has to be written")
+    check(says_no(lambda: kit.look_model("qwen", at)), "another tag of the model is not ready")
+    check(says_no(lambda: kit.look_model("qwen:7b", at + "/moved")), "an Ollama that sends the question on is not ready")
+    for body in (b"{}", b"[]", b"no", b'{"models":[1]}', b'{"models":[{"name":"x","name":"qwen:7b"}]}',
+                 b'{"models":[{"name":"qwen:7b","size":NaN}]}'):
         Ollama.body = body
-        check(not kit.look_model("qwen:7b", at)[0], f"the answer {body!r} is not ready and does not crash")
+        check(says_no(lambda: kit.look_model("qwen:7b", at)), f"the answer {body!r} is refused")
     server.shutdown()
     server.server_close()
-    check(not kit.look_model("qwen:7b", at)[0], "no Ollama is not ready")
+    check(says_no(lambda: kit.look_model("qwen:7b", at)), "no Ollama is not ready")
 
     real_version, real_platform = kit.metadata.version, sys.platform
     base, voice = "requirements.txt", "requirements-release-voice.txt"
@@ -226,21 +256,83 @@ with tempfile.TemporaryDirectory() as temp:
     check(not kit.look_packages("odd.txt")[0], "a line that cannot be checked is not ready")
     kit.ROOT = real_root
 
+    # look_start: the trial's own steps, in order, and nothing left behind however it goes.
+    done: list[str] = []
+
+    def fake(name, fails="", result=None):
+        def step(*args, **more):
+            done.append(name)
+            if name == fails:
+                raise trial.Refused(name)
+            return result
+        return step
+
+    def start(fails="", gone=True, lost=None):
+        done.clear()
+        running = type("Running", (), {"lost": lost, "start": fake("start", fails), "stop": fake("stop", fails)})()
+        mine = {"new_folder": fake("folder", fails, temp), "take_out": fake("take_out", fails, temp), "build": fake("build", fails, temp),
+                "Trial": fake("trial", fails, running), "clean_up": fake("clean_up", fails, gone)}
+        before = {name: getattr(trial, name) for name in mine}
+        for name, value in mine.items():
+            setattr(trial, name, value)
+        try:
+            return kit.look_start(A, "m")[0]
+        except trial.Refused:
+            return None
+        finally:
+            for name, value in before.items():
+                setattr(trial, name, value)
+
+    steps = ["folder", "take_out", "build", "trial", "start", "stop", "clean_up"]
+    check(start() is True and done == steps, "the trial is taken out, built, started, stopped and deleted")
+    for at_step, want in (("take_out", ["folder", "take_out", "clean_up"]), ("build", ["folder", "take_out", "build", "clean_up"]),
+                          ("trial", ["folder", "take_out", "build", "trial", "clean_up"]), ("start", steps), ("stop", steps)):
+        check(start(at_step) is None and done == want, f"{at_step} fails: not ready, and the folder is cleaned up")
+    check(start(gone=False) is False, "a folder that is left behind is not ready")
+    check(start(lost="x") is False, "a trial that was lost on the way is not ready")
+
     # ready() as a whole: 0 only when every line is OK.
-    real = {name: getattr(kit, name) for name in ("look_packages", "look_model", "look_port")}
-    answers.update({go: "go version go1.24.0 x", java: 'version "21.0.1"', phones: "x\nR5\tdevice\n"})
-    for name in real:
-        setattr(kit, name, lambda *a: (True, "x"))
+    names = ("look_checkout", "look_packages", "look_model", "look_port", "look_start")
+    real = {name: getattr(kit, name) for name in names}
+    answers.update({java: 'version "21.0.1"', phones: "x\nR5\tdevice\n"})
     lines: list[str] = []
-    check(kit.ready(A, "m", good, say=lines.append) == 0 and lines[-1] == "Klar til prøven.", "everything there: ready")
+    started: list[int] = []
+
+    def rig(**other):
+        for name in names:
+            setattr(kit, name, lambda *a: (True, "x"))
+        kit.look_start = lambda *a: (started.append(1) or True, "x")
+        for name, value in other.items():
+            setattr(kit, name, value)
+        started.clear()
+        lines.clear()
+
+    def no(why):
+        def look(*_args):
+            raise why
+        return look
+
+    rig()
+    check(kit.ready(A, "m", good, say=lines.append) == 0 and lines[-1] == "Klar til prøven." and started, "everything there: ready, and it was started")
     check(kit.ready(A, "m", None, say=lines.append) == 1, "without the kit: not ready")
+    for name in names:
+        for why in (trial.Refused("nej"), RuntimeError("?")):
+            rig(**{name: no(why)})
+            check(kit.ready(A, "m", good, say=lines.append) == 1 and "Klar til prøven." not in lines and not started,
+                  f"{name} that ends in {type(why).__name__}: not ready, and nothing is started")
+            check(any(line.startswith(f"MANGLER {kit.START}") for line in lines)
+                  and any(line.endswith(": nej" if type(why) is trial.Refused else "(RuntimeError: ?)") for line in lines),
+                  f"{name}: the reason is said, and that the start is missing")
+    rig(look_port=lambda port: (port != 8099, "x"))
+    check(kit.ready(A, "m", good, say=lines.append) == 1 and started, "the appliance's port alone does not keep the start from being tried")
+    rig()
     answers[phones] = None
     check(kit.ready(A, "m", good, say=lines.append) == 1, "one thing missing: not ready")
     answers[phones] = "x\nR5\tdevice\n"
-    kit.look_model = lambda name: (name != kit.EMBED, "x")
+    rig(look_model=lambda name: (name != kit.EMBED, "x"))
     check(kit.ready(A, "m", good, say=lines.append) == 0, "the documents' model is not asked for without --documents")
     check(kit.ready(A, "m", good, documents=True, say=lines.append) == 1, "with --documents it is")
-    kit.look_packages = lambda name: (name == base, "x")
+    rig(look_packages=lambda name: (name == base, "x"))
     check(kit.ready(A, "m", good, say=lines.append) == 0, "speech is not asked for without --speech")
     check(kit.ready(A, "m", good, speech=True, say=lines.append) == 1, "with --speech it is")
     real_ready, kit.ready = kit.ready, lambda *given: given
@@ -252,13 +344,28 @@ with tempfile.TemporaryDirectory() as temp:
     kit.said = real_said
     check(kit.said("a-program-nobody-has") is None, "a program that is not there is None")
 
+if MUST_RUN:  # the real thing: this commit, built, started, looked at in the system's own list, and stopped
+    check(kit.look_packages("requirements.txt")[0], "the worker's packages are here")
+    here_sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    check(kit.look_checkout(here_sha)[0], "this checkout is clean")
+    old = set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*"))
+    check(kit.look_start(here_sha, "m")[0], "the trial starts from this commit and stops again")
+    check(kit.look_port(trial.PORT)[0] and set(Path(tempfile.gettempdir()).glob(trial.PREFIX + "*")) == old, "nothing is left of it")
+    check(kit.look_start(here_sha, "m")[0], "it starts again right after: ready does not stand in the way of the trial")
+    with socket.socket() as busy:
+        if os.name != "nt":  # there the port's old connections would be in the way of this test, and only of it
+            busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        busy.bind(("127.0.0.1", trial.PORT))
+        busy.listen()
+        check(says_no(lambda: kit.look_start(here_sha, "m"), str(trial.PORT)), "it does not start on a port that is taken")
+
 # --- the workflow builds what it says and can release nothing -----------------------------
 code = code_of(ROOT / ".github/workflows/trial-kit.yml")
 check(re.findall(r"^\s*permissions:\s*\n((?:\s+\S.*\n)+?)\n", code + "\n", re.M) == ["  contents: read\n"], "the workflow may only read")
 check(not re.search(r"secrets\.|gh release|git tag|git push|action-gh-release|: write", code), "it holds no secret and releases nothing")
 check(not re.search(r"^\s*(push|schedule|workflow_run|pull_request_target):", code, re.M), "it starts by hand or on its own pull request")
 checkouts = code.split("uses: actions/checkout@")[1:]
-check(len(checkouts) == 4 and all("persist-credentials: false" in part.split("- ")[0] for part in checkouts), "no checkout keeps a token")
+check(len(checkouts) == 5 and all("persist-credentials: false" in part.split("- ")[0] for part in checkouts), "no checkout keeps a token")
 check(code.count("ref: ${{ needs.which.outputs.sha }}") == 2, "both apps are built from the same SHA")
 scripts = re.findall(r"run: \|\n((?:(?: {10}.*)?\n)+)", code) + re.findall(r"run: ([^|\n].*)", code)
 check(len(scripts) >= 8 and not any("${{" in script for script in scripts), "no input is pasted into a shell command")

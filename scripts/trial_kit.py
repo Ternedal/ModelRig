@@ -6,8 +6,10 @@
 
 ``check`` says whether the folder is the kit the workflow ``trial-kit`` built from that
 commit, whole and unchanged. ``ready`` looks at this machine and says what is missing for
-the trial in docs/RIGDAG_UNIFIED.md. Both only read. Neither is evidence, and a kit is not
-signed: the sums show a damaged or mixed folder, not who made it.
+the trial in docs/RIGDAG_UNIFIED.md. What the trial itself demands is asked of the trial's own
+script, scripts/personal_memory_trial.py, and not of a copy here; last, ``ready`` lets it build and
+start and stops it again, in a folder of its own that is deleted. Nothing else is written. Neither
+is evidence, and a kit is not signed: the sums show a damaged or mixed folder, not who made it.
 
 ``write`` is for the workflow.
 """
@@ -19,13 +21,13 @@ sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
 import hashlib  # noqa: E402
+import importlib.util  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
+import secrets  # noqa: E402
 import shutil  # noqa: E402
-import socket  # noqa: E402
 import subprocess  # noqa: E402
-import urllib.error  # noqa: E402
-import urllib.request  # noqa: E402
+import types  # noqa: E402
 from importlib import metadata  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -35,9 +37,9 @@ SHA = re.compile(r"[0-9a-f]{40}")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 MANIFEST = "KIT.json"
 KEYS = {"schema", "commit", "version", "run", "files", "evidence"}
-OLLAMA = "http://127.0.0.1:11434"
 EMBED = "nomic-embed-text:latest"  # the worker asks for it without the tag, and Ollama reads that as latest
 # The trial's own backend, and the appliance, which has to be stopped.
+START = "Prøven kan starte"
 PORTS = {8180: "prøvens backend", 8080: "appliancens backend", 8099: "appliancens worker"}
 
 
@@ -113,6 +115,15 @@ def check(folder: Path, sha: str) -> dict:
 
 # --- what the rig lacks ------------------------------------------------------------------
 
+_spec = importlib.util.spec_from_file_location("personal_memory_trial", ROOT / "scripts" / "personal_memory_trial.py")
+trial = importlib.util.module_from_spec(_spec)
+
+
+def load_trial() -> None:
+    """The trial's own rules. Not for ``write`` and ``check``, which need none of them."""
+    if not hasattr(trial, "Trial"):
+        _spec.loader.exec_module(trial)
+
 
 def said(*command: str) -> str | None:
     """What a program says about itself, or None when it is not there or does not answer."""
@@ -128,12 +139,8 @@ def said(*command: str) -> str | None:
 
 
 def look_checkout(sha: str) -> tuple[bool, str]:
-    head, changed = said("git", "rev-parse", "HEAD"), said("git", "status", "--porcelain", "--ignored=no")
-    if head is None or changed is None:
-        return False, "git svarer ikke i denne mappe"
-    if head.strip() != sha:
-        return False, f"mappen står på {head.strip()[:10]}, ikke på {sha[:10]}: git fetch origin; git checkout --detach {sha}"
-    return (False, "mappen har ændringer eller nye filer: git status") if changed.strip() else (True, f"ren og på {sha[:10]}")
+    trial.check_checkout(sha, ROOT)
+    return True, f"ren og på {sha[:10]}"
 
 
 def look_version(command: tuple[str, ...], pattern: str, least: tuple[int, ...], fix: str) -> tuple[bool, str]:
@@ -170,24 +177,35 @@ def look_packages(name: str) -> tuple[bool, str]:
 
 
 def look_port(port: int) -> tuple[bool, str]:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(2)
-        if probe.connect_ex(("127.0.0.1", port)) == 0:
-            return False, f"noget svarer på port {port}: stop appliancen og gamle prøver"
+    """By the system's own list, IPv4 and IPv6 and every address, as the trial looks before it starts."""
+    if trial.Trial.who_listens(types.SimpleNamespace(_table=trial.windows_table(ROOT)), port) != "nobody":
+        return False, "noget lytter på porten: stop appliancen og gamle prøver"
     return True, "fri"
 
 
-def look_model(model: str, ollama: str = OLLAMA) -> tuple[bool, str]:
-    """The name has to be in Ollama's list as it is written: the trial's check_model starts with no other."""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def look_model(model: str, ollama: str | None = None) -> tuple[bool, str]:
+    trial.check_model(model, ollama or trial.OLLAMA)
+    return True, model
+
+
+def look_start(sha: str, model: str) -> tuple[bool, str]:
+    """The trial's own way from the commit to two running processes, and back. Nobody is asked anything."""
+    folder, run, good = trial.new_folder(), None, False
     try:
-        with opener.open(ollama + "/api/tags", timeout=10) as answer:
-            have = [entry["name"] for entry in json.loads(answer.read(1 << 20))["models"]]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        return False, f"Ollama svarer ikke rigtigt ({type(exc).__name__}): start Ollama"
-    if model in have:
-        return True, model
-    return False, f"{model} står ikke sådan på listen. Ollama har: {', '.join(have) or 'ingen'}"
+        source = trial.take_out(sha, folder, ROOT)
+        run = trial.Trial(folder, trial.build(source, folder), model=model, admin_key=secrets.token_hex(16),
+                          source=source, host="0.0.0.0")
+        run.start()
+        good = True
+    finally:
+        try:
+            if run:
+                run.stop()
+        finally:
+            gone = trial.clean_up(folder)
+    if not (good and gone) or run.lost:
+        return False, f"den startede, men sluttede ikke, som den skulle: {run.lost or folder}"
+    return True, "bygget, startet og stoppet igen"
 
 
 def look_phone() -> tuple[bool, str]:
@@ -213,7 +231,6 @@ def ready(sha: str, model: str, kit: Path | None, documents: bool = False, speec
     looks = [
         ("Kittet", look_kit),
         ("Checkout", lambda: look_checkout(sha)),
-        ("Go", lambda: look_version(("go", "version"), r"go(\d+\.\d+)", (1, 23), "installér Go 1.23 eller nyere")),
         ("Workerens pakker", lambda: look_packages("requirements.txt")),
         ("Java til Windows-appen", lambda: look_version(("java", "-version"), r'version "(\d+(?:\.\d+)?)', (21,), "installér Java 21 eller nyere")),
         ("Modellen", lambda: look_model(model)),
@@ -222,19 +239,35 @@ def ready(sha: str, model: str, kit: Path | None, documents: bool = False, speec
         *([("Pakkerne til tale", lambda: look_packages("requirements-release-voice.txt"))] if speech else []),
         *((f"Port {port}, {use}", lambda port=port: look_port(port)) for port, use in PORTS.items()),
     ]
-    missing = 0
-    for name, look in looks:
-        good, text = look()
-        missing += not good
+    load_trial()
+    missing: list[str] = []
+
+    def line(name: str, look) -> None:
+        try:
+            good, text = look()
+        except trial.Refused as why:
+            good, text = False, str(why)
+        except Exception as why:  # what could not be looked at is not there
+            good, text = False, f"kunne ikke kontrolleres ({type(why).__name__}: {why})"
+        if not good:
+            missing.append(name)
         say(f"{'OK    ' if good else 'MANGLER'} {name}: {text}")
-    say("Klar til prøven." if not missing else f"{missing} ting mangler. Ret dem, og kør igen.")
+
+    for name, look in looks:
+        line(name, look)
+    if {"Checkout", "Workerens pakker", "Modellen", f"Port {trial.PORT}, {PORTS[trial.PORT]}"} & set(missing):
+        line(START, lambda: (False, "ikke forsøgt, før checkout, pakker, model og port er på plads"))
+    else:
+        say("Bygger og starter prøven for at se, om den kan. Det tager et par minutter ...")
+        line(START, lambda: look_start(sha, model))
+    say("Klar til prøven." if not missing else f"{len(missing)} ting mangler. Ret dem, og kør igen.")
     return 1 if missing else 0
 
 
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    parser = argparse.ArgumentParser(description="Prøvekittet og riggen før en rigdag. Læser kun.")
+    parser = argparse.ArgumentParser(description="Prøvekittet og riggen før en rigdag.")
     does = parser.add_subparsers(dest="does", required=True)
     one = does.add_parser("check", help="er mappen kittet fra den SHA?")
     one.add_argument("folder", type=Path)

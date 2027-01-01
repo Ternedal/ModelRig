@@ -24,6 +24,7 @@ on:
     paths:
       - ".github/workflows/trial-kit.yml"
       - "scripts/trial_kit.py"
+      - "tests/workflow_trial_kit.py"
 
 permissions:
   contents: read
@@ -170,3 +171,32 @@ jobs:
           path: kit/
           if-no-files-found: error
           retention-days: 30
+
+  # The rig is Windows. Here the tool looks at a real one: its listeners, and the trial built, started and stopped.
+  tool-on-windows:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.23"
+          cache: false
+      - name: The tool's tests, with the trial itself
+        shell: pwsh
+        env:
+          KALIV_TRIAL_MUST_RUN: "1"
+          PYTHONUTF8: "1"
+        run: |
+          python -m venv "$env:RUNNER_TEMP\venv"
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -m pip install -r worker\requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\workflow_trial_kit.py
+          exit $LASTEXITCODE

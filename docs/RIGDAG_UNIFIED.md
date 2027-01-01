@@ -3,13 +3,16 @@
 Én rækkefølge for dagen. Den peger på de prøver, der findes, og gentager dem ikke. Kriterierne er de fire i
 [#2264, 30/12](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237).
 
-> **Ikke kørt på riggen.** Alt her er **[repo]**: kittet er bygget og læst i CI, og kontrollen er prøvet mod
-> efterlignede programmer. En grøn kontrol siger, at prøven kan begynde. Den er ikke et bevis, og ingen gate læser den.
+> **Ikke kørt på riggen.** Alt her er **[repo]**: kittet er bygget og læst i CI, og kontrollen har bygget, startet og
+> stoppet prøven på en Windows-maskine i CI, uden model og telefon. En grøn kontrol siger, at prøven kan begynde. Den er
+> ikke et bevis, og ingen gate læser den.
 
 **Dagen kan først lægges fast, når** der står én fuld SHA på #2275, som er reviewet og grøn og har begge prøver med:
-#2800 og #2803 (samlet i #2812), og Experience' `RIGDAG_SAMME_KALIV.md`. Ingen af dem var på `main`, da dette blev
-skrevet. Mangler en af dem i checkouten, er dens trin IKKE PRØVET. Kittet er **ikke en release**: der er intet tag, ingen updater, og releasens egne beviser skal tages på
-releasens egne filer.
+`docs/RIGDAG_HUKOMMELSE.md` og Experience' `RIGDAG_SAMME_KALIV.md` (#2813). Den sidste var ikke på `main`, da dette
+blev skrevet. Mangler den i checkouten, er dens trin IKKE PRØVET.
+
+Kittet er **ikke en release**: der er intet tag og ingen updater, og releasens egne beviser skal tages på releasens
+egne filer.
 
 ## 1. Dagen før
 
@@ -59,7 +62,9 @@ Når kørslen er grøn på GitHub, hentes kittet, og riggen ses efter. Samme vin
 }
 ```
 
-Hver linje siger `OK` eller `MANGLER` og hvad der skal til. Porte må gerne mangle dagen før, hvis appliancen kører.
+Hver linje siger `OK` eller `MANGLER` og hvad der skal til. Til sidst bygger, starter og stopper den selve prøven i en mappe,
+der slettes igen. Det tager et par minutter og sker kun, når checkout, pakker, model og prøvens port er i orden. Spørger Windows
+Firewall, så tillad private netværk. Porte må gerne mangle dagen før, hvis appliancen kører.
 Den skal være stoppet, når prøven begynder. Modellens navn skal skrives, som det står i `ollama list`, også det efter
 kolon: prøven starter ikke med andet. Pakkerne til tale fylder meget; springes talen over, så udelad den anden liste og
 `--speech`.
