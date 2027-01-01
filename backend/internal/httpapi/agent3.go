@@ -68,25 +68,25 @@ func (s *server) handleAgent3TaskPlan(w http.ResponseWriter, r *http.Request) {
 	// The worker owns readiness, route, risk and evidence binding. Planning may
 	// cold-load the local model but never executes a tool, so use the long worker
 	// timeout without adding any backend interpretation or fallback.
-	s.WorkerSlow.Forward(w, r, agent3Target(r, "/experimental/agent3/task/plan"))
+	s.forwardAgent3Task(w, r, s.WorkerSlow, agent3Target(r, "/experimental/agent3/task/plan"))
 }
 
 func (s *server) handleAgent3TaskPlanStart(w http.ResponseWriter, r *http.Request) {
 	// Start returns a persisted run id before the read completes. The worker owns
 	// the bounded execution pool and the single-use evidence-bound token.
-	s.WorkerSlow.Forward(w, r, agent3TaskPlanTarget(r))
+	s.forwardAgent3Task(w, r, s.WorkerSlow, agent3TaskPlanTarget(r))
 }
 
 func (s *server) handleAgent3TaskRunGet(w http.ResponseWriter, r *http.Request) {
 	// Status remains reachable after readiness falls back to Agent 2. The worker
 	// exposes only runs carrying its task_surface_bound journal event.
-	s.Worker.Forward(w, r, agent3TaskRunTarget(r, ""))
+	s.forwardAgent3Task(w, r, s.Worker, agent3TaskRunTarget(r, ""))
 }
 
 func (s *server) handleAgent3TaskRunCancel(w http.ResponseWriter, r *http.Request) {
 	// Stop targets the persisted rig run and must stay fast even while a read is
 	// in flight. The dedicated worker route refuses generic Agent 3 run ids.
-	s.Worker.Forward(w, r, agent3TaskRunTarget(r, "/cancel"))
+	s.forwardAgent3Task(w, r, s.Worker, agent3TaskRunTarget(r, "/cancel"))
 }
 
 func (s *server) handleAgent3Capabilities(w http.ResponseWriter, r *http.Request) {
@@ -154,49 +154,49 @@ func (s *server) handleAgent3Memory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleAgent3RunsList(w http.ResponseWriter, r *http.Request) {
-	s.Worker.Forward(w, r, agent3Target(r, "/experimental/agent3/runs"))
+	s.forwardAgent3Run(w, r, s.Worker, agent3Target(r, "/experimental/agent3/runs"))
 }
 
 func (s *server) handleAgent3RunRetry(w http.ResponseWriter, r *http.Request) {
 	// Retry clones the stored request, route and validated plan. The body may
 	// report cloud-key readiness only; it cannot replace any executable step.
-	s.WorkerSlow.Forward(w, r, agent3RunTarget(r, "/retry"))
+	s.forwardAgent3Run(w, r, s.WorkerSlow, agent3RunTarget(r, "/retry"))
 }
 
 func (s *server) handleAgent3RunGet(w http.ResponseWriter, r *http.Request) {
-	s.Worker.Forward(w, r, agent3RunTarget(r, ""))
+	s.forwardAgent3Run(w, r, s.Worker, agent3RunTarget(r, ""))
 }
 
 func (s *server) handleAgent3RunEvents(w http.ResponseWriter, r *http.Request) {
-	s.Worker.Forward(w, r, agent3RunTarget(r, "/events"))
+	s.forwardAgent3Run(w, r, s.Worker, agent3RunTarget(r, "/events"))
 }
 
 func (s *server) handleAgent3RunCapabilityReceipt(w http.ResponseWriter, r *http.Request) {
 	// The receipt evaluates a stored run against the current read-only graph. It
 	// returns hashes and blockers only and never advances or executes the run.
-	s.Worker.Forward(w, r, agent3RunTarget(r, "/capability-receipt"))
+	s.forwardAgent3Run(w, r, s.Worker, agent3RunTarget(r, "/capability-receipt"))
 }
 
 func (s *server) handleAgent3RunReplans(w http.ResponseWriter, r *http.Request) {
 	// Replan history and recovery are local journal reads.
-	s.Worker.Forward(w, r, agent3RunTarget(r, "/replans"))
+	s.forwardAgent3Run(w, r, s.Worker, agent3RunTarget(r, "/replans"))
 }
 
 func (s *server) handleAgent3RunReplanPreview(w http.ResponseWriter, r *http.Request) {
 	// Preview invokes the local read-only replanner model but cannot mutate the run.
-	s.WorkerSlow.Forward(w, r, agent3RunTarget(r, "/replan-preview"))
+	s.forwardAgent3Run(w, r, s.WorkerSlow, agent3RunTarget(r, "/replan-preview"))
 }
 
 func (s *server) handleAgent3RunAnswerPreview(w http.ResponseWriter, r *http.Request) {
 	// Answer preview invokes a local answer-only model over bounded, redacted
 	// successful tool results. It never persists or delivers the synthesized text.
-	s.WorkerSlow.Forward(w, r, agent3RunTarget(r, "/answer-preview"))
+	s.forwardAgent3Run(w, r, s.WorkerSlow, agent3RunTarget(r, "/answer-preview"))
 }
 
 func (s *server) handleAgent3ReplanPreviewApply(w http.ResponseWriter, r *http.Request) {
 	// Apply consumes a reviewed single-use token. The request cannot supply a new
 	// plan or tool arguments and does not invoke the model again.
-	s.Worker.Forward(w, r, agent3ReplanPreviewTarget(r))
+	s.forwardAgent3Run(w, r, s.Worker, agent3ReplanPreviewTarget(r))
 }
 
 func (s *server) handleAgent3RunConfirm(w http.ResponseWriter, r *http.Request) {
@@ -207,9 +207,9 @@ func (s *server) handleAgent3RunConfirm(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) handleAgent3RunResume(w http.ResponseWriter, r *http.Request) {
-	s.WorkerSlow.Forward(w, r, agent3RunTarget(r, "/resume"))
+	s.forwardAgent3Run(w, r, s.WorkerSlow, agent3RunTarget(r, "/resume"))
 }
 
 func (s *server) handleAgent3RunCancel(w http.ResponseWriter, r *http.Request) {
-	s.Worker.Forward(w, r, agent3RunTarget(r, "/cancel"))
+	s.forwardAgent3Run(w, r, s.Worker, agent3RunTarget(r, "/cancel"))
 }

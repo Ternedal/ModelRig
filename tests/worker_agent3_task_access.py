@@ -1,0 +1,240 @@
+"""Whose a task is, and who may see and stop it (Unified U3, docs/system/UNIFIED_U3_TASK_CONTINUITY.md)."""
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "worker"))
+
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.agent3 import capability_probe  # noqa: E402
+from app.agent3.core import Agent3Orchestrator, AgentRun, AgentRunStore, RoutePlan, RouteKind, RunState, TurnRequest  # noqa: E402
+from app.agent3.integration import V2ToolAdapter  # noqa: E402
+from app.agent3.plan_store import PlanStore  # noqa: E402
+from app.agent3.planner import TypedPlanner  # noqa: E402
+from app.agent3.production_mount import close_agent3, mount_agent3  # noqa: E402
+from app.agent3.task_access import ALL_TASKS, DEVICE_HEADER, TASKS_HEADER, TaskAccess  # noqa: E402
+from app.agent3.task_surface import TaskExecutionPool, build_task_surface_router  # noqa: E402
+
+TASK = "/experimental/agent3/task"
+RUNS = "/experimental/agent3/runs"
+NOBODY = {}
+PHONE = {DEVICE_HEADER: "phone", TASKS_HEADER: "own"}
+PC = {DEVICE_HEADER: "pc", TASKS_HEADER: "own"}
+PC_ALL = {DEVICE_HEADER: "pc", TASKS_HEADER: ALL_TASKS}
+
+
+class Gate:
+    enabled, state_error = True, None
+
+    def __init__(self):
+        self.go = threading.Event()
+        self.go.set()
+
+    def is_enabled(self, _name):
+        return True
+
+    def propose(self, _name, _args, _conversation_id, **_more):
+        self.go.wait(10)
+        return {"status": "executed", "result": {"ok": True}}
+
+
+def readiness():
+    return {
+        "selected_surface": "agent3_readonly", "candidate_surface": "agent3_readonly", "fallback_surface": "agent2", "eligible_for_task_ui": True,
+        "operator_enabled": True, "normal_chat_route_unchanged": True, "production_activation": False, "reason": "agent3_readonly_selected", "reasons": [],
+        "pilot": {"report_sha256": "a" * 64, "candidate_git_sha": "b" * 40}, "rig_validation": {"report_sha256": "c" * 64},
+    }
+
+
+class Rig:
+    """The task surface as the worker mounts it, over files that outlive it."""
+
+    def __init__(self, root, gate):
+        tool = SimpleNamespace(
+            name="rig_status", risk="read", impact="read", sensitivity="operational", idempotent=True, description="status", params={"type": "object", "properties": {}},
+            isolate=False, schedulable=True, unschedulable_because="", env_allow=(), network="none", network_destinations=(), cancellation="none", human_summary=lambda _args: "status")
+        adapter = V2ToolAdapter(SimpleNamespace(REGISTRY={"rig_status": tool}, GATE=gate))
+
+        async def plans(_messages, _model):
+            return '{"steps":[{"tool":"rig_status","args":{}}],"rationale":"status"}'
+        self.store = AgentRunStore(str(root / "runs.db"))
+        self.plans, self.pool = PlanStore(str(root / "plans.db")), TaskExecutionPool(2)
+        app = FastAPI()
+        app.include_router(build_task_surface_router(
+            adapter, Agent3Orchestrator(self.store, adapter.execute), self.plans, readiness, self.pool, planner=TypedPlanner(adapter, chat_fn=plans), access=TaskAccess(self.store)))
+        self.client = TestClient(app)
+
+    def close(self):
+        self.client.close()
+        self.pool.shutdown()
+        self.plans.close()
+        self.store._conn.close()
+
+
+class Access(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root, self.gate = Path(folder.name), Gate()
+        probe = mock.patch.object(capability_probe, "measure", lambda **_more: {"worker_ready": True, "rig_reachable": True, "rag_ready": True, "measured_at": 0.0})
+        probe.start()
+        self.addCleanup(probe.stop)
+        self.rig = Rig(self.root, self.gate)
+        self.addCleanup(lambda: self.rig.close())
+
+    def ask(self, method, path, who, **more):
+        return self.rig.client.request(method, TASK + path, headers=who, **more)
+
+    def plan(self, who):
+        return self.ask("POST", "/plan", who, json={"message": "status"}).json()["plan_id"]
+
+    def started(self, who):
+        answer = self.ask("POST", f"/plans/{self.plan(who)}/start", who)
+        self.assertEqual(answer.status_code, 202, answer.text)
+        return answer.json()["task_id"]
+
+    def done(self, run, who):
+        for _ in range(200):
+            answer = self.ask("GET", f"/runs/{run}", who).json()
+            if answer["terminal"]:
+                return answer
+            time.sleep(0.02)
+        self.fail("it did not end")
+
+    def test_a_task_is_its_devices_and_others_need_the_grant(self):
+        run = self.started(PHONE)
+        mine = self.done(run, PHONE)
+        for who in (PC, NOBODY, {TASKS_HEADER: ALL_TASKS}, {DEVICE_HEADER: " ", TASKS_HEADER: ALL_TASKS}, {DEVICE_HEADER: "pc", TASKS_HEADER: "ALL"}):
+            for method, path in (("GET", f"/runs/{run}"), ("POST", f"/runs/{run}/cancel")):
+                refused, missing = self.ask(method, path, who), self.ask(method, path.replace(run, "nothing"), who)
+                self.assertEqual((refused.status_code, refused.json()), (404, missing.json()))  # it does not tell that there is one
+        theirs = self.ask("GET", f"/runs/{run}", PC_ALL).json()
+        self.assertEqual(theirs, mine)  # the same task, revision, state and history
+        self.assertNotIn("phone", str(theirs))  # and not whose it is
+
+    def test_the_same_task_after_a_restart(self):
+        run = self.started(PHONE)
+        before = self.done(run, PHONE)
+        self.rig.close()
+        self.rig = Rig(self.root, self.gate)
+        for who in (PHONE, PC_ALL):
+            after = self.ask("GET", f"/runs/{run}", who).json()
+            self.assertEqual((after["task_id"], after["revision"], after["events"]), (run, before["revision"], before["events"]))
+        self.assertEqual(self.ask("GET", f"/runs/{run}", PC).status_code, 404)
+
+    def test_another_device_can_stop_it_only_with_the_grant(self):
+        self.gate.go.clear()
+        self.addCleanup(self.gate.go.set)
+        run = self.started(PHONE)
+        revision = self.ask("GET", f"/runs/{run}", PHONE).json()["revision"]
+        self.assertEqual(self.ask("POST", f"/runs/{run}/cancel", PC).status_code, 404)
+        self.assertEqual(self.ask("GET", f"/runs/{run}", PHONE).json()["run"]["state"], RunState.RUNNING.value)
+        self.assertEqual(self.ask("POST", f"/runs/{run}/cancel", PC_ALL).json()["run"]["state"], RunState.CANCELLED.value)
+        seen = self.ask("GET", f"/runs/{run}", PHONE).json()
+        self.assertEqual(seen["run"]["state"], RunState.CANCELLED.value)
+        self.assertGreater(seen["revision"], revision)
+
+    def test_a_plan_is_started_by_who_made_it_and_is_not_used_up_by_others(self):
+        self.assertEqual(self.ask("POST", "/plan", NOBODY, json={"message": "status"}).status_code, 403)
+        plan = self.plan(PHONE)
+        for who, code in ((PC, 409), (PC_ALL, 409), (NOBODY, 403)):
+            self.assertEqual(self.ask("POST", f"/plans/{plan}/start", who).status_code, code)
+        run = self.ask("POST", f"/plans/{plan}/start", PHONE).json()["task_id"]
+        self.assertEqual(self.ask("POST", f"/plans/{plan}/start", PHONE).json()["task_id"], run)  # asked again: the same
+        refused = self.ask("POST", f"/plans/{plan}/start", PC_ALL)
+        self.assertEqual((refused.status_code, run in refused.text), (409, False))
+
+    def test_it_is_never_there_without_its_owner(self):
+        """Also if the start is cut off right after the owner, or right after the task, is written."""
+        for where in ("save_with_event", "event"):
+            with self.subTest(where):
+                plan = self.plan(PHONE)
+                with mock.patch.object(self.rig.store, where, side_effect=OSError("cut off")):
+                    self.assertEqual(self.ask("POST", f"/plans/{plan}/start", PHONE).status_code, 503)
+                owners = [self.rig.store.owner(run.id) for run in self.rig.store.recent(200)]
+                self.assertEqual(set(owners) - {"phone"}, set())
+                self.rig.close()
+                self.rig = Rig(self.root, self.gate)
+                self.assertEqual(self.ask("POST", f"/plans/{plan}/start", PC_ALL).status_code, 409)
+                run = self.ask("POST", f"/plans/{plan}/start", PHONE).json()["task_id"]
+                self.assertEqual(self.rig.store.owner(run), "phone")
+                self.assertEqual(self.ask("GET", f"/runs/{run}", PC).status_code, 404)
+
+    def test_one_whose_owner_is_not_known_needs_the_grant(self):
+        """A task from before this. Nobody can say who started it."""
+        run = self.started(PHONE)
+        self.done(run, PHONE)
+        self.rig.store._conn.execute("DELETE FROM agent_run_owners")
+        self.rig.store._conn.commit()
+        self.assertEqual([self.ask("GET", f"/runs/{run}", who).status_code for who in (PHONE, PC, NOBODY, PC_ALL)], [404, 404, 404, 200])
+
+    def test_a_task_does_not_change_hands(self):
+        run = self.started(PHONE)
+        self.assertRaises(ValueError, self.rig.store.set_owner, run, "pc")
+        self.assertEqual(self.rig.store.owner(run), "phone")
+
+
+class EveryDoor(unittest.TestCase):
+    """The whole surface as the worker mounts it: every route with a run in its path, and the list."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        env = {name: value for name, value in os.environ.items() if not name.startswith(("KALIV_", "MODELRIG_"))}
+        patch = mock.patch.dict(os.environ, {**env, "KALIV_DATA_DIR": folder.name, "KALIV_AGENT3_ENABLED": "1"}, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.app = FastAPI()
+        self.assertTrue(mount_agent3(self.app))
+        self.addCleanup(close_agent3, self.app)
+        self.store, self.client = self.app.state.agent3_orchestrator.store, TestClient(self.app)
+        self.task, self.other = self.run_of("phone"), self.run_of(None)
+
+    def run_of(self, owner):
+        request = TurnRequest(message="status", mode="rig", tools=True)
+        run = AgentRun(request=request, route=RoutePlan(RouteKind.RIG_TOOLS_LOCAL, "test", False, True, True, False), steps=[])
+        run.state = RunState.COMPLETED
+        if owner:
+            self.store.set_owner(run.id, owner)
+        self.store.save_with_event(run, "run_created", {})
+        return run.id
+
+    def doors(self):
+        for path, operations in self.app.openapi()["paths"].items():
+            if "{run_id}" in path:
+                yield from ((method.upper(), path) for method in operations)
+
+    def test_none_of_them_shows_or_changes_another_devices_task(self):
+        doors = list(self.doors())
+        self.assertGreaterEqual(len(doors), 11, doors)
+        for method, path in doors:
+            for who in (NOBODY, PC) + (() if method == "GET" or path.endswith("/cancel") else (PC_ALL,)):
+                before = self.store.revision(self.task)
+                with self.subTest(f"{method} {path} {who}"):
+                    answer = self.client.request(method, path.replace("{run_id}", self.task), headers=who, json={})
+                    self.assertEqual(answer.status_code, 404, answer.text)
+                    self.assertEqual(answer.json(), {"detail": "task run not found" if "/task/" in path else "run not found"})
+                    self.assertEqual(self.store.revision(self.task), before)
+
+    def test_the_list_has_only_what_may_be_seen(self):
+        def seen(who):
+            return {run["id"] for run in self.client.get(RUNS, headers=who).json()["runs"]}
+        self.assertEqual([seen(who) for who in (NOBODY, PC, PHONE, PC_ALL)], [{self.other}, {self.other}, {self.task, self.other}, {self.task, self.other}])
+
+    def test_the_developers_own_runs_are_as_they_were(self):
+        for who in (NOBODY, PC):
+            self.assertEqual(self.client.get(f"{RUNS}/{self.other}", headers=who).status_code, 200)
+            self.assertEqual(self.client.get(f"{TASK}/runs/{self.other}", headers=who).status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

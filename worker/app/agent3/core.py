@@ -429,7 +429,25 @@ class AgentRunStore:
             "WHEN NEW.run_id IS NOT OLD.run_id "
             "BEGIN SELECT RAISE(ABORT, 'agent_events.run_id is immutable'); END"
         )
+        # Whose task it is (U3): the paired device that planned it. Beside the run and not in it, so that no answer, event or
+        # copy of a run carries it. A run without a row has no owner that is known.
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS agent_run_owners (run_id TEXT PRIMARY KEY, device_id TEXT NOT NULL CHECK (device_id <> ''))"
+        )
         self._conn.commit()
+
+    def owner(self, run_id: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute("SELECT device_id FROM agent_run_owners WHERE run_id=?", (run_id,)).fetchone()
+        return row[0] if row else None
+
+    def set_owner(self, run_id: str, device_id: str) -> None:
+        """Once. A task does not change hands."""
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO agent_run_owners VALUES (?,?)", (run_id, device_id))
+            self._conn.commit()
+            if self.owner(run_id) != device_id:
+                raise ValueError("the task belongs to another device")
 
     def save(self, run: AgentRun) -> None:
         run.updated_at = time.time()

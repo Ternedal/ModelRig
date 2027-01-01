@@ -348,6 +348,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_agent3_risk_parity.py`
 - `tests/worker_agent3_routing_preview.py`
 - `tests/worker_agent3_smoke_cli.py`
+- `tests/worker_agent3_task_access.py`
 - `tests/worker_agent3_task_continuity.py`
 - `tests/worker_agent3_task_readiness.py`
 - `tests/worker_agent3_task_readiness_entrypoint.py`

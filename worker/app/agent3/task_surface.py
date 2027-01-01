@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Any, Callable
 
 from .. import ollama_client as _oc
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import capability_probe
@@ -29,6 +29,7 @@ from .integration import Agent3PlanError, V2ToolAdapter
 from .plan_store import PlanStore, PlanStoreError
 from .planner import PlannerError, TypedPlanner
 from .routing import StrictTurnRouter
+from .task_access import TaskAccess
 from .task_continuity import continuity_fields
 
 TASK_SURFACE = "agent3_readonly"
@@ -214,8 +215,11 @@ def build_task_surface_router(
     *,
     planner: TypedPlanner | None = None,
     capability_graph_provider: CapabilityGraphProvider | None = None,
+    access: TaskAccess | None = None,
 ) -> APIRouter:
     """Build the normal, readiness-bound read-only task surface.
+
+    With ``access``, as the worker mounts it, a task belongs to the device that planned it (see task_access.py).
 
     This is intentionally separate from the developer planner API. A client can
     provide only a message and optional conversation id; the server authors the
@@ -226,6 +230,7 @@ def build_task_surface_router(
     router = APIRouter(
         prefix="/experimental/agent3/task",
         tags=["experimental-agent3-task-surface"],
+        dependencies=[Depends(access.guard_task)] if access is not None else [],
     )
     planner = planner or TypedPlanner(adapter)
     turn_router = StrictTurnRouter()
@@ -448,7 +453,8 @@ def build_task_surface_router(
                 retain_terminal_start_recovery(terminal_run)
 
     @router.post("/plan")
-    async def preview(req: TaskPlanReq) -> dict[str, Any]:
+    async def preview(req: TaskPlanReq, request_from: Request) -> dict[str, Any]:
+        device = access.device(request_from) if access is not None else None
         _readiness, binding = _require_readiness(readiness_provider)
         tools_ready = bool(adapter.tools.GATE.enabled and not adapter.tools.GATE.state_error)
         rig = capability_probe.measure()
@@ -504,6 +510,8 @@ def build_task_surface_router(
             }
             if receipt is not None:
                 envelope["capability_receipt"] = receipt
+            if device is not None:
+                envelope["device_id"] = device
             plan_id, expires_in_seconds = plan_store.save(
                 json.dumps(envelope, ensure_ascii=False, sort_keys=True)
             )
@@ -630,6 +638,12 @@ def build_task_surface_router(
         if stored_receipt is not None:
             bound_payload["capability_receipt"] = stored_receipt
 
+        if access is not None:
+            # Before the run is there, so that it never is without its owner, also if this is cut off and done again.
+            owner = envelope.get("device_id")
+            if not isinstance(owner, str) or not owner:
+                raise PlanStoreError("claimed task Start does not say whose it is")
+            orchestrator.store.set_owner(run_id, owner)
         existing = orchestrator.store.load(run_id)
         if existing is None:
             orchestrator.store.save_with_event(
@@ -778,7 +792,15 @@ def build_task_surface_router(
         raise HTTPException(status_code=409, detail={"reason": "task_start_refused"})
 
     @router.post("/plans/{plan_id}/start", status_code=202)
-    def start(plan_id: str) -> dict[str, Any]:
+    def start(plan_id: str, request_from: Request) -> dict[str, Any]:
+        if access is not None:
+            # Another device's plan is not there, and is not used up by being asked for.
+            device = access.device(request_from)
+            if plan_store.device_of(plan_id) not in (None, device):
+                raise HTTPException(status_code=409, detail={"reason": "task_start_refused"})
+        return start_plan(plan_id)
+
+    def start_plan(plan_id: str) -> dict[str, Any]:
         replayed = replay_start(plan_id)
         if replayed is not None:
             return replayed

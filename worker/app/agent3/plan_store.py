@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -161,6 +162,18 @@ class PlanStore:
         if now > float(expires_at):
             raise PlanStoreError("plan expired")
         return str(payload)
+
+    def device_of(self, plan_id: str) -> str | None:
+        """The device that made the plan, empty if the plan does not say, and None if there is no such plan."""
+        with self._lock, self._connection() as connection:
+            row = connection.execute("SELECT payload FROM agent_plans WHERE id=?", (plan_id,)).fetchone()
+        if row is None:
+            return None
+        try:
+            device = json.loads(row[0]).get("device_id")
+        except (ValueError, AttributeError):
+            device = None
+        return device if isinstance(device, str) else ""
 
     def refuse_unconsumed(self, plan_id: str) -> bool:
         """Consume an unclaimed reviewed plan into a definitive refusal."""

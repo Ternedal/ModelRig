@@ -358,5 +358,5 @@ func (s *server) handleAgent3ApprovalConfirm(w http.ResponseWriter, r *http.Requ
 	r.Body = io.NopCloser(bytes.NewReader(forwardBody))
 	r.ContentLength = int64(len(forwardBody))
 	r.Header.Set("Content-Type", "application/json")
-	s.WorkerSlow.Forward(w, r, agent3RunTarget(r, "/confirm"))
+	s.forwardAgent3Run(w, r, s.WorkerSlow, agent3RunTarget(r, "/confirm"))
 }

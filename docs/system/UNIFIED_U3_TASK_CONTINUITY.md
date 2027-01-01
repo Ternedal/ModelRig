@@ -1,0 +1,62 @@
+# Unified U3: the same task on every device
+
+Under #2264, requirements in Ternedal/Kaliv#2, register entry J4 in #2541. Brought forward by the owner on 1/1-2027
+(#2264 comment 8286670012): in the next candidate together with the rest of U1 to U5. Everything here is off unless
+`KALIV_AGENT3_ENABLED=1`, and nothing here changes that. All data in tests is synthetic.
+
+## 1. Audit, on `main` `a070ba96`
+
+| Question | Answer in the code |
+|---|---|
+| Is there one durable task with an id? | Yes: the Agent 3 run, in the worker's `kaliv-agent3.db`. No second store is added. |
+| Does it have a revision that only goes up? | Yes, kept by triggers in the database, and read with the run and its history in one transaction (#2509). |
+| Do the apps show it, and refuse an older one? | Yes, both, also after the app is started again (#2515). |
+| Is it there after a restart of the rig? | Yes. A read that was cut off goes on, in the same task. |
+| Which tasks? | The ones on the task surface: reads on the rig itself. No cloud, no documents, no memory, and nothing that must be approved. |
+| Can another device find it? | **No.** Each app knows only its own last task. A list was written in December and put away, because nothing said who may see what. |
+| Who can open it with its id? | Before section 2: **every paired device**, to see it and to stop it. |
+| Is it in the rig's backup? | Yes, `agent3-runs.db`, and with it whose each task is. |
+
+## 2. Slice M1a: whose a task is
+
+- **A task belongs to the paired device that planned it.** It is written before the task is there, so a task is never
+  without it, also if the start is cut off. A task does not change hands.
+- **The device that started a task needs no grant for it.**
+- **Another device needs the grant `tasks`** (`store.SetTasksGrant`): the same model as conversations and personal memory,
+  one installation, default deny, and no other grant implies it. It gives two things: to **see** tasks, and to **stop**
+  them. It does not let a device approve, resume, retry or change another's task, and it starts none. (A read that a restart cut off
+  goes on when somebody who may see the task asks for it, as before.)
+- **Who asks.** The backend says it after the token is checked, in two headers of its own that are never copied from a
+  client, and reads the grant for each request. The task surface is only asked of a worker on the same machine.
+- **Without it the answer is 404**, the same as for a task that is not there.
+- **Every door.** The developer routes for runs have the same rule for a task with an owner, in the list as well. Runs of
+  their own have no owner, and are as they were.
+- **A plan is started by the device that made it.** Another one cannot start it, and does not use it up by trying.
+- **A task from before this has no owner that is known.** It can be seen on the task surface only with the grant, also by
+  the device that started it.
+
+What is already sent when a grant is taken back cannot be called back; the next request is refused.
+
+## 3. What is left
+
+| Slice | What | Waits for |
+|---|---|---|
+| M1b | The operator gives and takes back `tasks` on the rig, as with conversations: own switch, loopback, admin key, audited | The owner's yes (decision A) |
+| M1c | `GET …/agent3/task/runs`: the tasks the device may see. Id, revision, state and time, and **not** what was asked. In pages | The owner's yes (decision B) |
+| M2 | Both apps: the list, open a task from another device with its history, stop it, and say why if access is missing | M1c. The look with Experience |
+| M3 | The journey through the real processes: two devices, restart, connection lost, grant taken back, an old rig database | M1b, M1c |
+| M4 | The steps for the rig day, and `tasks` in the trial kit | M2, M3, Foundation |
+
+**Decisions**
+
+- **A.** The grant is given by the operator on the rig, as for conversations and memory.
+- **B.** Until now no list of tasks exists on purpose (#2400, Kaliv#2). With section 2 in place, a device may list the
+  tasks it may see: its own, and with the grant all on the task surface.
+
+**To know before the rig day:** the task surface opens only when the rig's own evidence for Agent 3 is there and belongs to
+the version that runs. The trial kit must make that for the version to be tried, or there is no task to follow.
+
+## 4. Not in U3
+
+Tasks that write, search the web or use the cloud; approving from another device; research tasks and "remind me" (X-A01 to
+X-A04 in #2541), which build on this.
