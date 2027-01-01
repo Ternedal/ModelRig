@@ -150,12 +150,9 @@ def look(ours, files, folders):
 
 def places(backup):
     """Every file and folder the tool uses by a name of its own, from its own list of them (backup._reserved)."""
-    from app import conversation_logs as logs
-
     targets = {item.key: backup._by_its_one_name(item) for item in backup.items()}
     files = {*backup._reserved(targets), *(item.path for item in backup.items() if item.kind == "file")}
     folders = {item.path for item in backup.items() if item.kind != "file"}
-    files |= {os.path.join(targets[backup.CONVERSATIONS_KEY].path, name) for name in (logs._OWNER, logs.DELETED, logs.DELETED + ".tmp")}
     return files, folders | {os.path.dirname(path) for path in files}
 
 
