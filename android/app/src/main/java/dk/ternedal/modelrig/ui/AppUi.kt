@@ -102,6 +102,7 @@ fun AppUi(
         var screen by remember { mutableStateOf(Screen.Splash) }
         // conversation to open in ChatScreen; null = start fresh / latest
         var openConvId by remember { mutableStateOf(db.latestConversationId()) }
+        val draft = remember { ChatDraft() }
         // Et scannet link lever her, så det overlever navigationen tilbage
         // fra skanneren til parringskortet.
         var scannedLink by remember { mutableStateOf<dk.ternedal.modelrig.net.PairingLink?>(null) }
@@ -173,7 +174,7 @@ fun AppUi(
                     onLookForUpdate = { lookForUpdate = true; screen = Screen.Chat },
                 )
                 Screen.Chat -> ChatScreen(
-                    store, db, openConvId,
+                    store, db, openConvId, draft,
                     shared = shared,
                     sharedTruncated = sharedTruncated,
                     cloudModelTick = cloudModelTick,
@@ -196,9 +197,9 @@ fun AppUi(
                     db,
                     store = store,
                     activeConvId = openConvId,
-                    onOpen = { openConvId = it; screen = Screen.Chat },
-                    onNew = { openConvId = null; screen = Screen.Chat },
-                    onActiveDeleted = { openConvId = null },
+                    onOpen = { if (it != openConvId) draft.clear(); openConvId = it; screen = Screen.Chat },
+                    onNew = { draft.clear(); openConvId = null; screen = Screen.Chat },
+                    onActiveDeleted = { draft.clear(); openConvId = null },
                     onBack = { screen = Screen.Chat },
                 )
                 Screen.Models -> ModelsScreen(store, onBack = { screen = Screen.Chat })
@@ -905,6 +906,7 @@ private fun ChatScreen(
     store: TokenStore,
     db: ChatDb,
     openConvId: Long?,
+    draft: ChatDraft,
     shared: dk.ternedal.modelrig.net.SharedPayload? = null,
     sharedTruncated: Boolean = false,
     cloudModelTick: Int,
@@ -925,15 +927,10 @@ private fun ChatScreen(
 ) {
     val hasRig = store.hasRig
     val hasCloud = store.hasCloud
-    var mode by remember {
-        mutableStateOf(
-            when {
-                hasRig && hasCloud -> store.chatMode
-                hasCloud -> "cloud"
-                else -> "rig"
-            },
-        )
-    }
+    // Back from another screen to the same conversation: as it was left, not as it was stored.
+    var asLeft by remember { mutableStateOf(draft.returnTo(openConvId)) }
+    val returnedTo = remember { openConvId }
+    var mode by remember { mutableStateOf(draft.mode(store.chatMode, hasRig, hasCloud)) }
 
     val messages = remember { mutableStateListOf<Msg>() }
     var convId by remember { mutableStateOf<Long?>(null) }
@@ -946,28 +943,32 @@ private fun ChatScreen(
     val opening = remember { dk.ternedal.modelrig.logic.ConversationOpen() }
     // "Prøv igen" on a conversation that could not be read (P2.3a on #2689).
     var openAttempt by remember { mutableStateOf(0) }
-    var input by remember { mutableStateOf("") }
+    var input by draft::text
     var busy by remember { mutableStateOf(false) }
     var activeCall by remember { mutableStateOf<okhttp3.Call?>(null) }
     // U1-S3 (P2.5b): the text turn's sticky Stop, set when the turn starts (before any call).
     var activeStop by remember { mutableStateOf<dk.ternedal.modelrig.logic.RecordedRigTurn.Stop?>(null) }
-    var currentModel by remember { mutableStateOf(store.model) }
+    var currentModel by remember { mutableStateOf(draft.model(store.model)) }
     var models by remember { mutableStateOf(listOf<String>()) }
     var showSourceSheet by remember { mutableStateOf(false) }
     var showCapSheet by remember { mutableStateOf(false) }
     var runningModels by remember { mutableStateOf(setOf<String>()) }
     var cloudModel by remember { mutableStateOf(store.cloudModel) }
-    var ragMode by remember { mutableStateOf(false) }
+    var ragMode by draft::documents
     // D4 consent, persisted (2a trin 1): may RAG document content be sent to
     // a CLOUD model? Off -> the rig keeps document content local. Backed by
     // TokenStore so the choice survives restarts; toggled in the ⋮-menu.
     var allowRagCloud by remember { mutableStateOf(store.allowRagCloud) }
     var autoFallback by remember { mutableStateOf(store.autoCloudFallback) }
     var ragSources by remember { mutableStateOf(listOf<String>()) }
-    var ragSourceFilter by remember { mutableStateOf<String?>(null) }
+    var ragSourceFilter by draft::documentSource
     var ragSourceMenu by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    var showCloudChoices by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { draft.leave(convId, mode, store.chatMode, currentModel, store.model) }
+    }
     // Beskeden der er valgt til en agent-plan (null = ingen). Saettes KUN af
     // et tryk i Kapaciteter; intet i send-stien roerer den.
     var agentPlanFor by remember { mutableStateOf<String?>(null) }
@@ -1004,7 +1005,7 @@ private fun ChatScreen(
     // (no data-URI prefix, as Ollama's images field expects). Cleared after
     // the message is sent. Only attached to the current user turn -- not
     // persisted, not resent with history (same scope as RAG document context).
-    var pendingImageB64 by remember { mutableStateOf<String?>(null) }
+    var pendingImageB64 by draft::picture
     var pendingImageError by remember { mutableStateOf<String?>(null) }
     var imageIngestStatus by remember { mutableStateOf<String?>(null) }
 
@@ -1123,9 +1124,6 @@ private fun ChatScreen(
             }
         }
     }
-    LaunchedEffect(lookForUpdate) {
-        if (lookForUpdate) { onLookedForUpdate(); checkForUpdate(manual = true) }
-    }
     fun startUpdateDownload() {
         updDownloading = true; updProgress = 0
         val dm = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
@@ -1171,11 +1169,13 @@ private fun ChatScreen(
             }
         }
     }
-    LaunchedEffect(Unit) {
+    // One look, whoever asked: the one from Indstillinger is also the one that was due (P2.2 on #2820).
+    LaunchedEffect(lookForUpdate) {
         val now = System.currentTimeMillis()
-        if (now - store.lastUpdateCheckAt > 12 * 3_600_000L) {
-            store.lastUpdateCheckAt = now
-            checkForUpdate(manual = false)
+        if (lookForUpdate || now - store.lastUpdateCheckAt > 12 * 3_600_000L) {
+            store.lastUpdateCheckAt = now // before the request is taken down, which starts this again
+            checkForUpdate(manual = lookForUpdate)
+            onLookedForUpdate()
         }
     }
     // Model-list load failures used to be swallowed silently: "Genindlæs
@@ -1720,6 +1720,7 @@ private fun ChatScreen(
         // reloads; the id this screen just minted is already on screen.
         // P2.3 on #2689: the decision, and no turn until the conversation is on screen: ConversationOpen.
         val published = opening.open(openConvId, shown = convId, clear = {
+            if (openConvId != returnedTo) asLeft = false // another conversation since: it has its own
             voiceNavigationRevision++
             pendingToolOwner = null
             // A voice turn belongs to the conversation it started in.
@@ -1757,13 +1758,17 @@ private fun ChatScreen(
             // picker) is the single authority for which cloud model runs;
             // restoring per-conversation here fought the picker and left
             // the chip showing a stale model after a switch (Anders, 8/7).
-            if (meta.source == "cloud" && hasCloud) { mode = "cloud"; ragMode = false }
-            if (meta.source == "rag" && hasRig) { mode = "rig"; ragMode = true; if (meta.model.isNotBlank()) { currentModel = meta.model } }
-            if (meta.source == "rig" && hasRig) { mode = "rig"; ragMode = false; if (meta.model.isNotBlank()) { currentModel = meta.model } }
+            // What it was left with wins over what is saved with it, when one only was in another screen.
+            if (!asLeft) {
+                if (meta.source == "cloud" && hasCloud) { mode = "cloud"; ragMode = false }
+                if (meta.source == "rag" && hasRig) { mode = "rig"; ragMode = true; if (meta.model.isNotBlank()) { currentModel = meta.model } }
+                if (meta.source == "rig" && hasRig) { mode = "rig"; ragMode = false; if (meta.model.isNotBlank()) { currentModel = meta.model } }
+            }
             // Cloud model always reflects the current default, even after
             // loading an old conversation.
             cloudModel = store.cloudModel
         }
+        if (published) asLeft = false
         if (published && openConvId != null) {
             // #2475: jobs the rig recorded for this conversation that no message shows -- the
             // app died between the rig's answer and its own save. Older rigs, no pairing, no
@@ -2533,6 +2538,10 @@ private fun ChatScreen(
                             onClick = { overflow = false; ragSourceMenu = true },
                         )
                     }
+                    // Without leaving the chat, so they can be changed while an answer is on its way.
+                    if (hasCloud && store.hasRig) {
+                        DropdownMenuItem(text = { Text("Hvad cloud må") }, onClick = { overflow = false; showCloudChoices = true })
+                    }
                     // The brake for the rig's tools stays two taps from the chat.
                     if (store.hasRig) {
                         DropdownMenuItem(text = { Text("Værktøjer på riggen") }, onClick = { overflow = false; showToolCtl = true })
@@ -3273,6 +3282,24 @@ private fun ChatScreen(
                 // a big green yes next to a grey line is a dark pattern, and it is
                 // how people approve things they did not read.
                 if (showToolCtl) ToolControlDialog(store) { showToolCtl = false }
+                if (showCloudChoices) {
+                    AlertDialog(
+                        onDismissRequest = { showCloudChoices = false },
+                        confirmButton = {
+                            TextButton(onClick = { showCloudChoices = false }) { Text("Luk", color = KalivTheme.colors.signal) }
+                        },
+                        text = {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                CloudChoices(store, hasRig = true) {
+                                    autoFallback = store.autoCloudFallback
+                                    voiceUsesCloud = store.voiceUsesCloud
+                                    allowRagCloud = store.allowRagCloud
+                                }
+                            }
+                        },
+                        containerColor = KalivTheme.colors.surfaceHigh,
+                    )
+                }
 
                 // #2166 A: running timers with time left and a cancel each. Cancelling never
                 // depends on a notification channel being on.

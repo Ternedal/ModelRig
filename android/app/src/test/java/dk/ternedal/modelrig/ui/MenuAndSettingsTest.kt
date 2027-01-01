@@ -110,7 +110,7 @@ class MenuAndSettingsTest {
         assertEquals(KalivMenuItem.entries - rigAlone, kalivMenuItems(hasRig = true, rigChosen = false))
         assertEquals(KalivMenuItem.entries - rigAlone - KalivMenuItem.MEMORY, kalivMenuItems(hasRig = false, rigChosen = false))
         assertEquals("Chat: Ollama Cloud", kalivMenuFooter(rigChosen = false, cloudStepsIn = false).first)
-        assertTrue(kalivMenuFooter(rigChosen = true, cloudStepsIn = true).second.startsWith("Skifter selv til cloud"))
+        assertTrue(kalivMenuFooter(rigChosen = true, cloudStepsIn = true).second.startsWith("Kan skifte til cloud"))
 
         open(source = "cloud")
         openMenu()
@@ -173,17 +173,17 @@ class MenuAndSettingsTest {
         until("Til chat →")
         flip("Brug cloud, når riggen er nede", was = false)
         flip("Stemmesvar fra cloud", was = false)
-        flip("Dokumenter må sendes til cloud", was = false)
+        flip("Dokumentuddrag må sendes til cloud", was = false)
         assertEquals(listOf(true, true, true), listOf(store.autoCloudFallback, store.voiceUsesCloud, store.allowRagCloud))
         back()
         openMenu()
-        assertTrue("the chat has the new choice", shown("Skifter selv til cloud, hvis riggen er væk"))
+        assertTrue("the chat has the new choice", shown("Kan skifte til cloud, hvis riggen ikke svarer"))
         back()
         pick("Indstillinger")
         until("Til chat →")
         flip("Brug cloud, når riggen er nede", was = true)
         flip("Stemmesvar fra cloud", was = true)
-        flip("Dokumenter må sendes til cloud", was = true)
+        flip("Dokumentuddrag må sendes til cloud", was = true)
         assertEquals(listOf(false, false, false), listOf(store.autoCloudFallback, store.voiceUsesCloud, store.allowRagCloud))
     }
 
@@ -218,7 +218,7 @@ class MenuAndSettingsTest {
         open(rig = false, source = "cloud")
         pick("Indstillinger")
         until("Til chat →")
-        for (title in listOf("Brug cloud, når riggen er nede", "Stemmesvar fra cloud", "Dokumenter må sendes til cloud", "Personer", "Værktøjer", "Krop")) {
+        for (title in listOf("Brug cloud, når riggen er nede", "Stemmesvar fra cloud", "Dokumentuddrag må sendes til cloud", "Personer", "Værktøjer", "Krop")) {
             assertFalse(title, shown(title))
         }
         assertTrue(shown("Mørkt udseende"))

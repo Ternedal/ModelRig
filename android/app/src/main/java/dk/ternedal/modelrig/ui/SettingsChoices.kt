@@ -29,7 +29,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,18 +43,34 @@ import dk.ternedal.modelrig.KalivBodyBridge
 import dk.ternedal.modelrig.MainActivity
 import dk.ternedal.modelrig.R
 import dk.ternedal.modelrig.data.TokenStore
-import dk.ternedal.modelrig.net.ModelRigClient
-import dk.ternedal.modelrig.net.ToolRegistry
+import dk.ternedal.modelrig.logic.RigTools
 import dk.ternedal.modelrig.ui.components.KalivSwitch
 import dk.ternedal.modelrig.ui.theme.KalivTheme
 import dk.ternedal.modelrig.ui.theme.KalivTokens
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+
+/** Said as narrowly as the routes are (TurnRouter, CloudFallbackPolicy); the switches decide no more than this. */
+internal object CloudChoiceText {
+    fun stepsIn(on: Boolean) = if (on) {
+        "Slået til. Kan riggen ikke svare på en almindelig besked, sendes den til cloud uden billeder. Gælder ikke, når RAG eller Tools er slået til."
+    } else {
+        "Slået fra. Kaliv skifter ikke selv til cloud."
+    }
+
+    fun voice(on: Boolean) =
+        if (on) "Slået til. Det, du siger, sendes som tekst til cloud." else "Slået fra. Stemmen bruger din rig."
+
+    fun documents(on: Boolean) = if (on) {
+        "Slået til. Når cloud svarer og søger i dine dokumenter, får den de uddrag, der bliver fundet."
+    } else {
+        "Slået fra. Uddrag fra søgning i dine dokumenter sendes ikke til cloud."
+    }
+
+    const val ALWAYS = "Cloud får ikke samtalens tidligere beskeder. Værktøjer har deres egne regler på riggen, også for hvad cloud må se."
+}
 
 /** What the cloud may do. Each line says what is true now, not what the switch is called (U5-V6e). */
 @Composable
-internal fun CloudChoices(store: TokenStore, hasRig: Boolean) {
+internal fun CloudChoices(store: TokenStore, hasRig: Boolean, onChanged: () -> Unit = {}) {
     var stepsIn by remember { mutableStateOf(store.autoCloudFallback) }
     var voice by remember { mutableStateOf(store.voiceUsesCloud) }
     var documents by remember { mutableStateOf(store.allowRagCloud) }
@@ -63,22 +78,22 @@ internal fun CloudChoices(store: TokenStore, hasRig: Boolean) {
         if (hasRig) {
             SwitchRow(
                 "Brug cloud, når riggen er nede",
-                if (stepsIn) "Slået til. Din besked sendes til cloud, hvis riggen ikke svarer." else "Slået fra. Kaliv skifter ikke selv til cloud.",
+                CloudChoiceText.stepsIn(stepsIn),
                 stepsIn,
-            ) { stepsIn = it; store.autoCloudFallback = it }
+            ) { stepsIn = it; store.autoCloudFallback = it; onChanged() }
             SwitchRow(
                 "Stemmesvar fra cloud",
-                if (voice) "Slået til. Det, du siger, sendes som tekst til cloud." else "Slået fra. Stemmen bruger din rig.",
+                CloudChoiceText.voice(voice),
                 voice,
-            ) { voice = it; store.voiceUsesCloud = it }
+            ) { voice = it; store.voiceUsesCloud = it; onChanged() }
             SwitchRow(
-                "Dokumenter må sendes til cloud",
-                if (documents) "Slået til. Uddrag af dine dokumenter kan sendes til cloud." else "Slået fra. Dokumenternes indhold bliver på riggen.",
+                "Dokumentuddrag må sendes til cloud",
+                CloudChoiceText.documents(documents),
                 documents,
-            ) { documents = it; store.allowRagCloud = it }
+            ) { documents = it; store.allowRagCloud = it; onChanged() }
         }
         Text(
-            "Cloud får aldrig tidligere beskeder. Dokumenter kun, hvis du selv giver lov.",
+            CloudChoiceText.ALWAYS,
             color = KalivTheme.colors.textMuted,
             fontSize = 13.sp,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
@@ -172,29 +187,11 @@ private fun RowText(title: String, under: String, modifier: Modifier) {
 /** The rig's tools, and the brake for all of them. What the switches show is the rig's own answer. */
 @Composable
 internal fun ToolControlDialog(store: TokenStore, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var registry by remember { mutableStateOf<ToolRegistry?>(null) }
-    var registryError by remember { mutableStateOf<String?>(null) }
-    var registryBusy by remember { mutableStateOf(true) }
-
-    LaunchedEffect(Unit) {
-        val r = withContext(Dispatchers.IO) { runCatching { ModelRigClient(store.baseUrl ?: "", store.token).toolsList() } }
-        registryBusy = false
-        registry = r.getOrNull()
-        registryError = r.exceptionOrNull()?.let { errorText(it) }
-    }
-
-    fun toggleTool(enabled: Boolean, tool: String?) {
-        registryBusy = true
-        scope.launch {
-            val r = withContext(Dispatchers.IO) {
-                runCatching { ModelRigClient(store.baseUrl ?: "", store.token).setToolsEnabled(enabled, tool) }
-            }
-            registryBusy = false
-            r.getOrNull()?.let { registry = it }
-            registryError = r.exceptionOrNull()?.let { errorText(it) }
-        }
-    }
+    val rigTools = RigTools.shared
+    LaunchedEffect(Unit) { rigTools.open(RigTools.Rig(store.baseUrl ?: "", store.token)) }
+    val registry = rigTools.registry
+    val registryError = rigTools.error?.let { errorText(it) }
+    val registryBusy = rigTools.busy
     AlertDialog(
         onDismissRequest = { onDismiss() },
         confirmButton = {
@@ -211,6 +208,7 @@ internal fun ToolControlDialog(store: TokenStore, onDismiss: () -> Unit) {
                 if (reg == null && registryError == null) {
                     Text("Henter…", color = KalivTheme.colors.textMuted, fontSize = 13.sp)
                 }
+                if (reg != null && registryBusy) Text("Venter på riggen…", color = KalivTheme.colors.textMuted, fontSize = 13.sp)
                 reg?.let { r ->
                     // The kill switch. Turning tools OFF is never
                     // confirmed and never delayed: an emergency
@@ -226,7 +224,7 @@ internal fun ToolControlDialog(store: TokenStore, onDismiss: () -> Unit) {
                         Switch(
                             checked = r.enabled,
                             enabled = !registryBusy,
-                            onCheckedChange = { toggleTool(it, null) },
+                            onCheckedChange = { rigTools.set(it, null) },
                         )
                     }
                     r.toolsDir?.let {
@@ -259,7 +257,7 @@ internal fun ToolControlDialog(store: TokenStore, onDismiss: () -> Unit) {
                             Switch(
                                 checked = tool.enabled,
                                 enabled = !registryBusy && r.enabled,
-                                onCheckedChange = { toggleTool(it, tool.name) },
+                                onCheckedChange = { rigTools.set(it, tool.name) },
                             )
                         }
                     }

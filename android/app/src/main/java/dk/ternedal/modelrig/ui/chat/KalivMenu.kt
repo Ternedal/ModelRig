@@ -86,7 +86,7 @@ internal fun kalivMenuItems(hasRig: Boolean, rigChosen: Boolean): List<KalivMenu
 /** Who answers, and whether the cloud may step in by itself. Both as they are set, neither as a promise. */
 internal fun kalivMenuFooter(rigChosen: Boolean, cloudStepsIn: Boolean): Pair<String, String> = when {
     !rigChosen -> "Chat: Ollama Cloud" to "Din besked forlader enheden"
-    cloudStepsIn -> "Chat: din rig" to "Skifter selv til cloud, hvis riggen er væk"
+    cloudStepsIn -> "Chat: din rig" to "Kan skifte til cloud, hvis riggen ikke svarer"
     else -> "Chat: din rig" to "Skifter ikke selv til cloud"
 }
 

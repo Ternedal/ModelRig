@@ -50,8 +50,12 @@ check("KalivMenuItem.TASKS, KalivMenuItem.MEDIA -> hasRig && rigChosen" in menu,
       "it is shown with a paired rig as the chosen source, like Opgaver")
 check('kalivMenuItems(hasRig = store.hasRig, rigChosen = mode == "rig")' in ui,
       "the chat gives the menu the rig it has and the source that is chosen")
-check(re.search(r"items\.forEach \{ item ->", menu) is not None and "onPick(item)" in menu,
-      "every item of the list is drawn and can be picked")
+# Dropping it where the list is drawn takes a word about it there (found in review of #2820). That it
+# is really on screen, and opens, is MenuAndSettingsTest's to say: this only reads.
+check(len(re.findall(r"\bitems\b", menu)) == 4 and "items.forEach { item ->" in menu,
+      "the list is drawn as it is given, unfiltered")
+check(len(re.findall(r"\bMEDIA\b", menu)) == 2 and len(re.findall(r"KalivMenuItem\.MEDIA\b", ui)) == 1,
+      "Medier is mentioned only where it is listed, gated and opened")
 
 entry = code_of(ENTRY)
 check('const val LABEL = "Medier"' in entry, 'the label is "Medier"')
