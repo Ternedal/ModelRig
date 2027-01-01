@@ -1197,7 +1197,26 @@ def restore(archive: str, force: bool = False, skip_damaged: bool = False) -> di
                 return _restore(file, targets, force, skip_damaged)
 
 
-def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged: bool) -> dict:
+def would_restore(archive: str, force: bool = False, skip_damaged: bool = False) -> dict:
+    """What [restore] would say it did, or the error it would give, for the sake of what is in the archive and what is
+    here now. Changes nothing, and can be asked while Kaliv runs: so that it is not stopped for a restore that cannot be.
+    It is no promise. What only shows when Kaliv is stopped, or when something is written, is not seen."""
+    targets = {it.key: _by_its_one_name(it) for it in items()}
+    with open(archive, "rb") as file:
+        return _plan(file, targets, force, skip_damaged).done
+
+
+class _Plan(NamedTuple):
+    manifest: dict
+    put: list[tuple[str, str, str]]  # the file in the archive, where it goes, its hash
+    databases: set[str]  # which of those places are databases, that can have a log beside them
+    list_of_deleted: Optional[tuple[str, bytes]]  # where the list of deleted conversations goes, and what it is to be
+    done: dict
+
+
+def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged: bool) -> _Plan:
+    """All that is decided before the first thing is written. It writes nothing, and it is the one place a restore is refused from
+    for what is in the archive or what is here."""
     seen = _check(archive, thorough=True)
     if seen.problems or seen.misplaced:
         raise ValueError(f"archive failed verification, refusing to restore: {[*seen.problems, *seen.misplaced]}")
@@ -1210,7 +1229,7 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
         )
 
     manifest = seen.manifest
-    put: list[tuple[str, str, str]] = []  # the file in the archive, where it goes, its hash
+    put: list[tuple[str, str, str]] = []
     clashes: list[str] = []
     cut_off: list[str] = []
     notes: dict[str, bool] = {}
@@ -1326,6 +1345,9 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
     if clashes and not force:
         raise FileExistsError("these already exist (use --force to overwrite): " + ", ".join(clashes))
 
+    _room_for([dest for _from, dest, _digest in put] + ([list_of_deleted[0]] if list_of_deleted else []),
+              [targets[key].path for key in manifest["files"] if targets[key].kind == "dir"])
+
     from .memory.ownership import AGENT3, NEW
 
     put_back = {member for member, _dest, _digest in put}
@@ -1334,6 +1356,27 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
         "memories": any(member in put_back and whose not in (AGENT3, NEW) for member, whose in seen.memories.items()),
         "stays_deleted": stays_deleted, "newer_here": newer_here, "deleted_here": deleted_here, "unreadable": unreadable, "replaced": replaced,
     }
+    return _Plan(manifest, put, databases, list_of_deleted, done)
+
+
+def _room_for(files: list[str], folders: list[str]) -> None:
+    """A folder where a file is to be, or a file where a folder is, or is to be made, is in the way."""
+    in_the_way = [path for path in files if os.path.isdir(path) and not os.path.islink(path)]
+    if in_the_way:
+        raise IsADirectoryError("a folder lies where a file is to be: " + ", ".join(in_the_way))
+    blocked: dict[str, None] = {}
+    for folder in dict.fromkeys([*folders, *(os.path.dirname(os.path.abspath(path)) for path in files)]):
+        there = os.path.abspath(folder)
+        while not os.path.lexists(there) and os.path.dirname(there) != there:
+            there = os.path.dirname(there)
+        if os.path.lexists(there) and not os.path.isdir(there):
+            blocked[there] = None
+    if blocked:
+        raise NotADirectoryError("a file lies where a folder is to be: " + ", ".join(blocked))
+
+
+def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged: bool) -> dict:
+    manifest, put, databases, list_of_deleted, done = _plan(archive, targets, force, skip_damaged)
     ready: list[tuple[str, str]] = []
     try:
         for key in manifest["files"]:
@@ -1344,9 +1387,7 @@ def _restore(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_dama
         with _tar(archive) as tar:
             for member, dest, digest in put:
                 ready.append((_beside(tar, member, dest, digest), dest))
-        in_the_way = [dest for _new, dest in ready if os.path.isdir(dest) and not os.path.islink(dest)]
-        if in_the_way:
-            raise IsADirectoryError("a folder lies where a file is to be: " + ", ".join(in_the_way))
+        _room_for([dest for _new, dest in ready], [])  # once more: writing them beside took its time
         for there in (dest + beside for _new, dest in ready for beside in (("", *_BESIDE) if dest in databases else ("",))):
             if os.path.lexists(there):
                 try:
