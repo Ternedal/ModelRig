@@ -695,7 +695,7 @@ check('"$Root\\docs\\RIGDAG_UNIFIED.md"' in played and all(f"$Blocks[{n}]" in pl
       "the rehearsal runs the page's own four blocks")
 
 check("$Receipt.rehearsed -cne $env:SHA" in day and day.index("day.ps1") < day.index("$Receipt ="), "the run asks for the rehearsal's receipt afterwards")
-check(played.rstrip().endswith("exit 0") and played.rindex("Set-Content $Receipt") > played.rindex("exit 1"), "the receipt is the last thing written, and not when something was wrong")
+check(played.rstrip().endswith("exit 0") and played.index("if ($script:Wrong.Count) { exit 1 }") < played.index("Set-Content $Receipt"), "the receipt is the last thing written, and not when something was wrong")
 
 # --- what the rehearsal calls good, tried with what is not ---------------------------------
 HERE = ROOT / "tests/support/rehearse_unified_day"
@@ -735,6 +735,8 @@ for why in ("failed to load ASR model 'large-v3' on cuda/int8: An error happened
     check(not judged(answer(lacks={judge.START: "STOPPET: talen virker ikke: RuntimeError: " + why}), start="no-card"), f"no card is not: {why[:75]}")
 check(judged(answer(lacks={judge.START: VOICE, "Modellen til dokumenter": "nomic-embed-text:latest står ikke"}), start="no-voice", model="no-embedder"), "a missing model for documents is known")
 check(not judged(answer(lacks={judge.START: VOICE}), start="no-voice", model="no-embedder"), "and when it is not missed, that is seen")
+check(not judged(answer(lacks={"Modellen": "x"}, last="Klar til prøven.")), "a line that says MANGLER is seen, whatever the last line says")
+check(not judged(answer(lacks={judge.START: VOICE}).replace("MANGLER", "OK    "), start="no-voice"), "OK with the words of a fault is no fault")
 check(not judged(answer(leave=["Testenheden"])) and not judged(answer(last="x")), "a line too few and another last line are seen")
 
 GOOD = "help\n\nprøve>   Ingen endnu.\nprøve>   Kode: HMJ8-PXN7\nprøve>   Riggen har ingen samtaler.\nprøve>   Startet igen.\nprøve>   created C:\\x\\kaliv-backup-1-2.tar.gz (4 files, verified)\n  \n" \
@@ -743,6 +745,7 @@ check(not judge.trial(GOOD) and not judge.trial(GOOD.replace("\n", "\r\n")), "a 
 for was, now in (("Ingen endnu.", "Ikke set: x"), ("Kode: HMJ8-PXN7", "Ingen kode: x"), ("Riggen har ingen samtaler.", "Ikke set: x"), ("  Startet igen.", "  "),
                  ("det er hele backuppen", "IKKE BESTÅET"), ("og dens mappe er slettet", "men mappen er der"), ("help", "ADVARSEL: x"), ("prøve>   Startet igen.\n", "")):
     check(judge.trial(GOOD.replace(was, now)), f"a trial with {now!r} for {was!r} is seen")
+check(judge.trial(GOOD + "prøve> x\n"), "one answer too many is seen")
 check(not judge.speech("Warning: x\nHEARD Hej, jeg hedder Caliv. Hvad kan jeg hjælpe med dig?\n"), "the sentence is known, though the name is heard otherwise")
 check(judge.speech("") and judge.speech("HEARD Tak fordi du så med.\n"), "no word and another sentence are seen")
 
@@ -752,6 +755,7 @@ with tempfile.TemporaryDirectory() as temp:
         shutil.copyfile(HERE / name, temp / name)
     (temp / "kaliv-2.0.23-aaaaaaaaaa.apk").write_bytes(b"PK")
     (temp / "other.apk").write_bytes(b"PK")
+    (temp / "kaliv-2.0.23-bbbbbbbbbb.apk").write_bytes(b"<html>")
     book, right = temp / "unknown.txt", ["-s", "TAB1", "install", "-R", "--user", "0", str(temp / "kaliv-2.0.23-aaaaaaaaaa.apk")]
 
     def tablet(*asked):
@@ -763,7 +767,7 @@ with tempfile.TemporaryDirectory() as temp:
     ask = ["-s", "TAB1", "shell", "pm", "list", "packages", "-u", "--user", "0"]
     for asked in (["devices"], ["-s", "TAB1", "shell", "getprop", "ro.build.version.sdk"], ["-s", "TAB1", "shell", "pm", "list", "users"], ask):
         check(tablet(*asked) == (True, False), f"the played tablet knows {asked[-1]}")
-    for asked in ([*right, "--more"], [*right[:3], *right[4:]], [*right[:-1], str(temp / "other.apk")], ["-s", "TAB2", *right[2:]], right[2:],
+    for asked in ([*right, "--more"], [*right[:3], *right[4:]], [*right[:-1], str(temp / "other.apk")], [*right[:-1], str(temp / "kaliv-2.0.23-bbbbbbbbbb.apk")], ["-s", "TAB2", *right[2:]], right[2:],
                   ["devices", "-l"], ask[:-1], [*ask[:6], *ask[7:]], [*ask, "-f"], []):
         check(tablet(*asked) == (False, True), f"the played tablet refuses and writes down {' '.join(asked).replace(str(temp), '')!r}")
     check(tablet(*right) == (True, False) and tablet(*right) == (False, True), "it takes the app once")
