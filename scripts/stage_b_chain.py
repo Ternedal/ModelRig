@@ -20,9 +20,17 @@ reused for another commit.
 * **A verdict** records one full chain run: the fingerprint, the environment
   it ran in, the commit and ref, and every chain job's conclusion.
   ``verdict-create`` refuses to write one unless every required job succeeded.
+  ``--record-failure`` writes the opposite record, and only for a run where a
+  job did not succeed. The verifier rejects it under the ``jobs`` rule, and
+  the lookup takes the newest record for the chain inputs, so a failed full
+  run on main ends the reuse of an older verdict until a full run is green
+  again (ADR-SYS-005 D10).
 * **``verdict-verify``** recomputes the fingerprint for the commit being
   qualified and accepts the verdict only if every rule below holds. Anything
   else is "no reuse": the caller runs the chain in full.
+* **``receipt-run``** reads what ``verdict-verify`` printed and names the
+  main run behind an accepted verdict. The workflow skips the chain only
+  when both agree, so a wrong exit code alone cannot skip it.
 * **``shadow``** is the same decision made next to a full run that happened
   anyway. It reports whether reuse would have agreed with the run. It gates
   nothing; it is how the shadow period collects its evidence.
@@ -38,8 +46,10 @@ Usage::
     python scripts/stage_b_chain.py verdict-create --git-sha <sha> --ref <ref> \\
         --environment <key> --run-id <n> --run-attempt <n> \\
         --job stage-b-admission=success ... --out <file>
+    python scripts/stage_b_chain.py verdict-create --record-failure ... --all-jobs failure --out <file>
     python scripts/stage_b_chain.py verdict-verify --verdict <file> --git-sha <sha> \\
         --environment <key> --allowed-ref refs/heads/main [--max-age-days 14]
+    python scripts/stage_b_chain.py receipt-run --receipt <verdict-verify output> --git-sha <sha>
     python scripts/stage_b_chain.py shadow --verdict <file, may be absent> \\
         --git-sha <sha> --environment <key> --allowed-ref refs/heads/main \\
         --actual <success|failure|cancelled|skipped>
@@ -127,6 +137,7 @@ _SHA64 = re.compile(r"^[0-9a-f]{64}$")
 _UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _REF = re.compile(r"^refs/(heads/[A-Za-z0-9._/-]+|pull/[1-9][0-9]*/merge)$")
 _ENVIRONMENT = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+_CONCLUSION = re.compile(r"^[a-z_]{1,40}$")
 
 
 # Git modes of a regular file. Links and gitlinks are refused: see select_inputs.
@@ -380,8 +391,13 @@ def create_verdict(
     run_attempt: int,
     jobs: Mapping[str, str],
     completed_at_utc: str | None = None,
+    record_failure: bool = False,
 ) -> dict:
-    """Record one full chain run. Refuses unless every required job succeeded."""
+    """Record one full chain run. Refuses unless every required job succeeded.
+
+    With ``record_failure`` it records the opposite, and refuses a run where
+    every job succeeded: the two records are never the same file.
+    """
     summary = compute(repo_root, git_sha)
     if summary["git_sha"] != git_sha:
         raise ChainError("--git-sha must be the full 40-character commit id")
@@ -394,7 +410,12 @@ def create_verdict(
     if sorted(jobs) != sorted(REQUIRED_CHAIN_JOBS):
         raise ChainError("jobs must be exactly the required chain jobs")
     failed = sorted(name for name, conclusion in jobs.items() if conclusion != "success")
-    if failed:
+    if record_failure:
+        if not failed:
+            raise ChainError("every chain job succeeded: that run is a verdict, not a failure record")
+        if any(not isinstance(conclusion, str) or not _CONCLUSION.match(conclusion) for conclusion in jobs.values()):
+            raise ChainError("a job conclusion must be 1-40 characters of a-z and _")
+    elif failed:
         raise ChainError(f"chain job {failed[0]!r} did not succeed; no verdict is written")
     completed = completed_at_utc or _now(None).strftime("%Y-%m-%dT%H:%M:%SZ")
     _parse_utc(completed, name="completed_at_utc")
@@ -415,6 +436,28 @@ def create_verdict(
     return verdict
 
 
+def receipt_run(receipt: object, *, git_sha: str, same_commit: bool = False) -> int:
+    """The main run behind an accepted verdict, or ChainError.
+
+    ``verdict-verify`` exits 0 and prints a receipt when reuse is allowed. A
+    caller that skips work on that answer reads the receipt as well: it must
+    say reuse, for the commit being qualified, from a named run. With
+    ``same_commit`` (D12) the full run behind it must also be a run of that
+    very commit.
+    """
+    if not isinstance(receipt, dict) or receipt.get("ok") is not True or receipt.get("reuse") is not True:
+        raise ChainError("the receipt does not allow reuse")
+    if receipt.get("git_sha") != git_sha:
+        raise ChainError("the receipt is for another commit")
+    source = receipt.get("source")
+    if same_commit and (not isinstance(source, dict) or source.get("git_sha") != git_sha):
+        raise ChainError("the full run behind the receipt is a run of another commit")
+    run_id = source.get("run_id") if isinstance(source, dict) else None
+    if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
+        raise ChainError("the receipt names no minting run")
+    return run_id
+
+
 def verify_verdict(
     repo_root: Path,
     verdict: object,
@@ -424,12 +467,16 @@ def verify_verdict(
     allowed_refs: Iterable[str],
     max_age_days: int = DEFAULT_MAX_AGE_DAYS,
     now: datetime | None = None,
+    same_commit: bool = False,
 ) -> dict:
     """Return the reuse receipt, or raise ``VerdictRejected`` naming the rule.
 
     ``git_sha`` is the commit being qualified now. Its chain fingerprint is
     recomputed here from the Git objects; nothing about it is taken from the
     verdict or from the caller.
+
+    With ``same_commit`` (D12) equal chain inputs are not enough: the full run
+    behind the verdict must be a run of ``git_sha`` itself.
     """
     expected = compute(repo_root, git_sha)
     if expected["git_sha"] != git_sha:
@@ -463,6 +510,8 @@ def verify_verdict(
     source_sha = verdict["git_sha"]
     if not isinstance(source_sha, str) or not _SHA40.match(source_sha):
         raise VerdictRejected("source-commit", "verdict does not name a full source commit")
+    if same_commit and source_sha != git_sha:
+        raise VerdictRejected("same-commit", "verdict was minted by a run of another commit")
     source_ref = verdict["ref"]
     if not isinstance(source_ref, str) or source_ref not in allowed:
         raise VerdictRejected("ref", "verdict was not minted on an allowed ref")
@@ -640,6 +689,11 @@ def main(argv: Iterable[str] | None = None) -> int:
         "result of the called workflow, which is 'success' only when each of its jobs succeeded",
     )
     p.add_argument("--completed-at-utc")
+    p.add_argument(
+        "--record-failure",
+        action="store_true",
+        help="record a full run where a chain job did not succeed; the verifier rejects the record (D10)",
+    )
     p.add_argument("--out", required=True)
     p = sub.add_parser("verdict-verify")
     p.add_argument("--verdict", required=True)
@@ -648,6 +702,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     p.add_argument("--allowed-ref", action="append", default=[])
     p.add_argument("--max-age-days", type=int, default=DEFAULT_MAX_AGE_DAYS)
     p.add_argument("--now")
+    p.add_argument("--same-commit", action="store_true", help="accept only a verdict minted by a run of --git-sha itself (D12)")
+    p = sub.add_parser("receipt-run")
+    p.add_argument("--receipt", required=True)
+    p.add_argument("--git-sha", required=True)
+    p.add_argument("--same-commit", action="store_true", help="the receipt must name a full run of --git-sha itself (D12)")
     p = sub.add_parser("shadow")
     p.add_argument("--verdict")
     p.add_argument("--git-sha", required=True)
@@ -706,11 +765,22 @@ def main(argv: Iterable[str] | None = None) -> int:
                 run_attempt=args.run_attempt,
                 jobs=jobs,
                 completed_at_utc=args.completed_at_utc,
+                record_failure=args.record_failure,
             )
             out = Path(args.out)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(verdict, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            print(json.dumps({"ok": True, "verdict_sha256": verdict["verdict_sha256"], "out": str(out)}, sort_keys=True))
+            answer = {"ok": True, "verdict_sha256": verdict["verdict_sha256"], "out": str(out)}
+            if args.record_failure:
+                answer["record"] = "failure"
+            print(json.dumps(answer, sort_keys=True))
+            return 0
+        if args.command == "receipt-run":
+            try:
+                receipt = json.loads(Path(args.receipt).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ChainError(f"receipt cannot be read as JSON: {exc}") from exc
+            print(receipt_run(receipt, git_sha=args.git_sha, same_commit=args.same_commit))
             return 0
         # The remaining command is verdict-verify; argparse admits no other.
         try:
@@ -726,6 +796,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 allowed_refs=args.allowed_ref,
                 max_age_days=args.max_age_days,
                 now=_now(args.now),
+                same_commit=args.same_commit,
             )
         except VerdictRejected as exc:
             print(json.dumps({"ok": True, "reuse": False, "rule": exc.rule, "reason": str(exc)}, indent=2, sort_keys=True))

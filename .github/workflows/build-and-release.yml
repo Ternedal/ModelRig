@@ -169,6 +169,40 @@ jobs:
     # Shared with ci.yml (push/PR). The single source for the test list lives
     # in _tests.yml, so the two callers can no longer run a different set.
     uses: ./.github/workflows/_tests.yml
+    with:
+      # ADR-SYS-005 step 5 (D12). A release candidate has already run the whole
+      # Stage B chain green on main. With the owner's switch at 1, a tag build
+      # stands on that run of the same commit instead of repeating it; anything
+      # else (no such run, another commit, another runner image, a red run
+      # since) runs the chain in full here. A dispatched build never reuses.
+      stage_b_same_commit_reuse: ${{ vars.KALIV_STAGE_B_RELEASE_SAME_COMMIT == '1' && github.event_name == 'push' }}
+
+  # ADR-SYS-005 step 5. With same-commit reuse the Stage B shards are skipped
+  # inside server-tests. The build jobs below start only when server-tests
+  # reports `success`. Should a called workflow with skipped jobs ever be
+  # reported as anything else, they would be skipped too, and the run would
+  # end green with nothing published (as v1.20.0 did, for another reason).
+  # This job makes that case red and says why. It gates nothing by itself.
+  # It has only the job keys the release rehearsal's reader knows
+  # (tests/workflow_release_build_rehearsal.py), so the result and the time
+  # limit sit on the step, and it has the workflow's permissions like the
+  # other jobs here. It checks nothing out and runs one comparison.
+  server-tests-result:
+    needs: server-tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: The shared tests must report success
+        shell: bash
+        timeout-minutes: 5
+        env:
+          RESULT: ${{ needs.server-tests.result }}
+        run: |
+          if [ "$RESULT" != "success" ]; then
+            echo "::error title=server-tests did not report success::server-tests ended '$RESULT', so nothing is built or published. If the Stage B shards were skipped by same-commit reuse, set KALIV_STAGE_B_RELEASE_SAME_COMMIT to 0 and run the build again."
+            exit 1
+          fi
+          echo "server-tests reported success"
 
   android-build:
     needs: [server-tests, ensure-draft-release]

@@ -1,0 +1,113 @@
+# ADR-SYS-005 D8 and D10: the Stage B chain in full, once a day, on main's head.
+#
+# A chain verdict stands in for the chain as long as the chain inputs are
+# byte-identical. What the fingerprint cannot see is the runner: a new image
+# or a new Python patch can break a chain whose inputs never changed. This
+# run is how that is found, and how it stops the reuse:
+#
+# - It never reuses a verdict and never reads the per-SHA admission cache, so
+#   the prefix, the admission chain and the eight shards all run on today's
+#   runners.
+# - Green: it mints a fresh verdict for main's chain inputs.
+# - Red in the chain (the prefix passed, the chain or a shard did not): it
+#   stores a failure record under the same key prefix. The lookup takes the
+#   newest record for the chain inputs and the verifier rejects a failure
+#   record, so every pull request runs the chain in full until a full run on
+#   main is green again.
+# - Red in the prefix: that is product code on main, not the chain. Nothing is
+#   recorded; the run is red.
+#
+# The workflow gates nothing by itself: it is not a required check. Its check
+# runs sit on main's head commit, so a red run there is visible to gate 1.
+#
+# On the schedule the chain runs only while the reuse is switched on
+# (KALIV_STAGE_B_REUSE is 1). With the reuse off every run on main is a full
+# run already, and a daily one would cost its two and a half hours for
+# nothing. A dispatched run always runs.
+name: stage-b-chain-daily
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # daily, 03:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: stage-b-chain-daily-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  stage-b-slices:
+    if: github.event_name == 'workflow_dispatch' || vars.KALIV_STAGE_B_REUSE == '1'
+    uses: ./.github/workflows/_stage_b_slices.yml
+    with:
+      head_sha: ${{ github.sha }}
+      fresh_admission: true
+
+  # Only main records: a verdict is trusted because main wrote it (D5).
+  record-chain-result:
+    needs: [stage-b-slices]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.stage-b-slices.outputs.admission_prefix == 'success' &&
+      (needs.stage-b-slices.result == 'success' || needs.stage-b-slices.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EXPECTED_SHA: ${{ github.sha }}
+      RESULT: ${{ needs.stage-b-slices.result }}
+      CHAIN_RAN: ${{ needs.stage-b-slices.outputs.chain_ran }}
+      ENVIRONMENT: ${{ needs.stage-b-slices.outputs.chain_environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Record the chain result
+        id: record
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python3 scripts/stage_b_chain.py fingerprint "$EXPECTED_SHA" > "$RUNNER_TEMP/stage-b-chain-fingerprint.json"
+          fingerprint="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["chain_fingerprint"])' "$RUNNER_TEMP/stage-b-chain-fingerprint.json")"
+          rm -rf "$RUNNER_TEMP/stage-b-chain-verdict"
+          if [ "$RESULT" = "success" ] && [ "$CHAIN_RAN" = "success" ]; then
+            kind=verdict
+            python3 scripts/stage_b_chain.py verdict-create --git-sha "$EXPECTED_SHA" --ref "$GITHUB_REF" --environment "$ENVIRONMENT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --all-jobs success --out "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"
+          elif [ "$RESULT" = "failure" ]; then
+            kind=failure
+            python3 scripts/stage_b_chain.py verdict-create --record-failure --git-sha "$EXPECTED_SHA" --ref "$GITHUB_REF" --environment "$ENVIRONMENT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --all-jobs failure --out "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json"
+          else
+            echo "nothing to record: Stage B ended $RESULT with the admission chain $CHAIN_RAN" >&2
+            exit 1
+          fi
+          {
+            echo "### Stage B chain, daily full run: $kind recorded"
+            echo "- chain fingerprint: \`$fingerprint\`"
+            echo "- environment: \`$ENVIRONMENT\`"
+            if [ "$kind" = "failure" ]; then
+              echo "- Every pull request with these chain inputs now runs the chain in full, until a full run on main is green again."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          # D12: the same record, also under the commit. A release build of
+          # this commit takes the newest record of the commit.
+          rm -rf "$RUNNER_TEMP/stage-b-chain-commit"
+          mkdir -p "$RUNNER_TEMP/stage-b-chain-commit"
+          cp "$RUNNER_TEMP/stage-b-chain-verdict/verdict.json" "$RUNNER_TEMP/stage-b-chain-commit/verdict.json"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+      - name: Store the record
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/stage-b-chain-verdict
+          key: modelrig-stage-b-chain-verdict-v1-${{ needs.stage-b-slices.outputs.chain_environment }}-${{ steps.record.outputs.fingerprint }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Store the record under the commit
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/stage-b-chain-commit
+          key: modelrig-stage-b-chain-commit-v1-${{ needs.stage-b-slices.outputs.chain_environment }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}

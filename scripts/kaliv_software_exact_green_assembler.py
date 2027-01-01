@@ -12,6 +12,8 @@ What it reads, per repository and pin (read-only ``gh api``)
 - ``commits/<sha>``: the pin exists and is exactly that commit.
 - ``actions/runs?head_sha=<sha>``: every workflow run for the commit.
 - ``commits/<sha>/check-runs``: every check run for the commit.
+- ``actions/runs/<id>/attempts/<n>/jobs``: the jobs of ModelRig's judged
+  ``exact-head-qualification`` run, in the attempt that was judged.
 
 What it requires
 ----------------
@@ -22,6 +24,12 @@ What it requires
   completed with success, and every check run on the commit completed with
   success, skipped or neutral. One failed, cancelled, timed-out or pending
   check run is enough to refuse.
+- Full Stage B chain on the pin (ModelRig, ADR-SYS-005 D7): in that judged
+  ``exact-head-qualification`` run and attempt, each of the nine chain jobs is
+  there exactly once, for the pin, completed with success. A run that reused
+  a chain verdict has skipped them and is refused. Dispatch
+  ``exact-head-qualification`` while the pin is the branch head: a dispatched
+  run never reuses a verdict.
 - The assembled file passes the qualifier before anything is written.
 
 What it writes
@@ -73,6 +81,28 @@ PER_PAGE = 100
 MAX_PAGES = 10
 OK_CHECK_CONCLUSIONS = {"success", "skipped", "neutral"}
 
+# ADR-SYS-005 D7: a release candidate gets the Stage B chain in full on its own
+# pin. These are the jobs of one full chain run, named as the called workflow
+# names them inside the exact-head-qualification run. Pinned against
+# scripts/stage_b_chain.py by tests/workflow_software_exact_green_assembler.py.
+FULL_CHAIN_CALL = "stage-b-slices"
+FULL_CHAIN_JOBS: tuple[str, ...] = (
+    "stage-b-admission",
+    "stage-b-midchain-1",
+    "stage-b-midchain-2",
+    "stage-b-midchain-2b",
+    "stage-b-midchain-3",
+    "stage-b-downstream-1",
+    "stage-b-downstream-2",
+    "stage-b-downstream-3",
+    "stage-b-downstream-4",
+)
+FULL_CHAIN_SLOTS = frozenset({"modelrig"})
+FULL_CHAIN_HINT = (
+    "the Stage B chain did not run in full on the pin (ADR-SYS-005 D7): dispatch "
+    "exact-head-qualification while the pin is the branch head; a dispatched run never reuses a verdict"
+)
+
 # slot -> (repository, workflows whose newest run for the pin must be green)
 REPOSITORIES: dict[str, tuple[str, tuple[str, ...]]] = {
     "modelrig": ("Ternedal/ModelRig", ("ci", "codeql", "agent3-full-diagnostics", EXACT_HEAD)),
@@ -114,11 +144,16 @@ def _pages(api: Callable[[str], Any], path: str, key: str) -> list[Mapping[str, 
     raise AssemblerError(f"{path} has more than {MAX_PAGES * PER_PAGE} entries")
 
 
+def _number(value: Any) -> int:
+    """A run id or attempt as GitHub gives it; anything else sorts as 0 and is refused later."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _newest(runs: list[Mapping[str, Any]], name: str) -> Mapping[str, Any] | None:
     named = [r for r in runs if r.get("name") == name]
     if not named:
         return None
-    return max(named, key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0), int(r.get("run_attempt") or 0)))
+    return max(named, key=lambda r: (str(r.get("created_at") or ""), _number(r.get("id")), _number(r.get("run_attempt"))))
 
 
 def _run_summary(run: Mapping[str, Any]) -> dict[str, Any]:
@@ -149,6 +184,52 @@ def _check_summary(check: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _job_summary(job: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": job.get("id"),
+        "name": job.get("name"),
+        "run_id": job.get("run_id"),
+        "run_attempt": job.get("run_attempt"),
+        "head_sha": job.get("head_sha"),
+        "status": job.get("status"),
+        "conclusion": job.get("conclusion"),
+        "completed_at": job.get("completed_at"),
+    }
+
+
+def _positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def judge_full_chain(repository: str, pin: str, exact: Mapping[str, Any], api: Callable[[str], Any]) -> tuple[dict[str, Any], list[str]]:
+    """The nine chain jobs of the judged exact-head run and attempt (D7).
+
+    Returns (what was read, problems). The jobs are read from the run that was
+    judged, not from the commit: a full chain in some other run of the same
+    commit does not make this run a full one.
+    """
+    run_id, attempt = exact.get("id"), exact.get("run_attempt")
+    jobs = _pages(api, f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+    problems: list[str] = []
+    kept: list[dict[str, Any]] = []
+    for short in FULL_CHAIN_JOBS:
+        name = f"{FULL_CHAIN_CALL} / {short}"
+        named = [j for j in jobs if isinstance(j, Mapping) and j.get("name") == name]
+        if len(named) != 1:
+            problems.append(f"exact-head run {run_id}/{attempt} has {len(named)} jobs named {name!r}")
+            continue
+        job = named[0]
+        if job.get("run_id") != run_id or job.get("run_attempt") != attempt or job.get("head_sha") != pin:
+            problems.append(f"chain job {short} is not of run {run_id}/{attempt} on the pin")
+        elif job.get("status") != "completed" or job.get("conclusion") != "success":
+            problems.append(f"chain job {short} is {job.get('status')}/{job.get('conclusion')}")
+        else:
+            kept.append(_job_summary(job))
+    if problems:
+        problems.append(FULL_CHAIN_HINT)
+    return {"run_id": run_id, "run_attempt": attempt, "jobs": kept}, problems
+
+
 def judge(slot: str, pin: str, api: Callable[[str], Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read one repository at ``pin``; return (capture, judgement) or refuse."""
     repository, required = REPOSITORIES[slot]
@@ -172,6 +253,9 @@ def judge(slot: str, pin: str, api: Callable[[str], Any]) -> tuple[dict[str, Any
         judged[name] = run
         if run.get("status") != "completed" or run.get("conclusion") != "success":
             problems.append(f"newest {name} run {run.get('id')} is {run.get('status')}/{run.get('conclusion')}")
+        elif name == EXACT_HEAD and not (_positive_int(run.get("id")) and _positive_int(run.get("run_attempt"))):
+            # The evidence reference names this run and attempt: it must be nameable.
+            problems.append(f"the exact-head run has no usable id and attempt ({run.get('id')!r}/{run.get('run_attempt')!r})")
     if not checks:
         problems.append("no check runs on the commit")
     for check in checks:
@@ -181,6 +265,11 @@ def judge(slot: str, pin: str, api: Callable[[str], Any]) -> tuple[dict[str, Any
         raise AssemblerError(f"{repository} @ {pin[:12]} is not exact-head green: " + "; ".join(problems))
 
     exact = judged[EXACT_HEAD]
+    full_chain: dict[str, Any] | None = None
+    if slot in FULL_CHAIN_SLOTS:
+        full_chain, chain_problems = judge_full_chain(repository, pin, exact, api)
+        if chain_problems:
+            raise AssemblerError(f"{repository} @ {pin[:12]} is not exact-head green: " + "; ".join(chain_problems))
     capture = {
         "schema": CAPTURE_SCHEMA,
         "repository": repository,
@@ -190,6 +279,8 @@ def judge(slot: str, pin: str, api: Callable[[str], Any]) -> tuple[dict[str, Any
         "check_runs": sorted((_check_summary(c) for c in checks), key=lambda c: (str(c["name"]), int(c["id"] or 0))),
         "production_activation": False,
     }
+    if full_chain is not None:
+        capture["full_chain"] = full_chain
     judgement = {"repository": repository, "exact_run": exact}
     return capture, judgement
 
@@ -276,6 +367,7 @@ def assemble(
         "limitations": [
             "GitHub's answer at assembly time; a re-run that later fails is not seen.",
             "Required workflows are this tool's list per repository, not read from branch protection.",
+            "The full-chain rule covers ModelRig only: the other repositories have no Stage B chain.",
         ],
         "production_activation": False,
     }
