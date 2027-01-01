@@ -9,21 +9,39 @@ personality on its own. The only activation route takes a Person Revision.
 
 from __future__ import annotations
 
-import os
+import logging
+from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Any
+from functools import wraps
+from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .person_registry import PersonRegistry, RegistryError
+from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, registry_path, take_home
 
-PERSONS_STORE_ENV = "KALIV_PERSONS_STORE"
-DEFAULT_STORE = "persons-registry.json"
+__all__ = ["PERSONS_STORE_ENV", "build_person_router", "compose_person_store_lifespan", "registry_path"]
+log = logging.getLogger(__name__)
 
 
-def registry_path() -> str:
-    return os.environ.get(PERSONS_STORE_ENV) or DEFAULT_STORE
+def compose_person_store_lifespan(inner_lifespan: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """Outermost, so that the persons are in their place before anything else of the worker reads them. If they cannot be
+    moved they are used from where they are, and the worker starts all the same."""
+    owner = getattr(inner_lifespan, "__wrapped__", inner_lifespan)
+
+    @wraps(inner_lifespan)
+    @asynccontextmanager
+    async def composed(app: Any):
+        try:
+            if take_home():
+                log.warning("the persons were in the folder the worker was started from, and are copied to the data root")
+        except OSError as error:
+            log.warning("the persons are still in the folder the worker was started from (%s)", type(error).__name__)
+        async with inner_lifespan(app) as state:
+            yield state
+
+    composed.__wrapped__ = owner  # type: ignore[attr-defined]
+    return composed
 
 
 def _person_json(person: Any) -> dict[str, Any]:

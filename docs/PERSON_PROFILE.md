@@ -86,8 +86,11 @@ reviewet revision; den aktive rettes aldrig.
 ## Persistens
 
 Ét JSON-dokument (`modelrig-person-registry/v1`), skrevet atomisk.
-Sti: `KALIV_PERSONS_STORE` (default `persons-registry.json` i workerens
-arbejdsmappe).
+Sti: `KALIV_PERSONS_STORE` (default `persons-registry.json` i riggens
+datamappe, sammen med resten). Før lå den i den mappe, workeren blev startet
+fra; ligger der en dér og ingen i datamappen, kopieres den ved næste start, og
+den gamle bliver liggende. Registret er med i riggens backup. En persons krop
+og stemme (BodyRig- og VoiceRig-filer) er ikke.
 
 ## Status
 

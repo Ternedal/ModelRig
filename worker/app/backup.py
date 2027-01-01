@@ -95,6 +95,7 @@ _BESIDE = ("-wal", "-shm", "-journal")  # what SQLite keeps beside a database
 # the stable Kaliv data root; explicit env overrides continue to win.
 from . import conversation_logs  # noqa: E402
 from . import paths as _paths  # noqa: E402
+from .person_registry import registry_path  # noqa: E402
 
 
 @dataclass
@@ -188,6 +189,7 @@ def items() -> list[Item]:
     ]
     out = [Item(key, _resolved(default, env), "file", required=False) for key, default, env in files]
     out.insert(1, Item("data.json", _backend_data(), "file", required=False))
+    out.append(Item("persons-registry.json", registry_path(), "file", required=False))
     out.append(Item("notes", _notes_dir(), "dir", required=False))
     out.append(Item(CONVERSATIONS_KEY, conversation_logs.folder(_backend_data()), "dir", required=False))
     return out

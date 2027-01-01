@@ -29,16 +29,52 @@ import json
 import os
 import re
 import secrets
+import tempfile
 import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import paths as _paths
+
+PERSONS_STORE_ENV = "KALIV_PERSONS_STORE"
+DEFAULT_STORE = "persons-registry.json"
+
 PERSON_ID_RE = re.compile(r"^person-[0-9a-f]{32}$")
 REVISION_RE = re.compile(r"^(body|voice|personality|person)-r\d{4}$")
 REVIEW_CHECKS = ("body_voice", "voice_personality", "body_personality", "overall")
 SCHEMA = "modelrig-person-registry/v1"
+
+
+def registry_path() -> str:
+    """Where the persons are: in the data root, as all else the rig has, and not in whatever folder the worker was started
+    from, where they were before. What lies there is used until [take_home] has copied it. Asking makes nothing."""
+    home = _paths.peek_resolve(DEFAULT_STORE, env=PERSONS_STORE_ENV)
+    if not os.getenv(PERSONS_STORE_ENV) and not os.path.lexists(home) and os.path.isfile(DEFAULT_STORE):
+        return os.path.abspath(DEFAULT_STORE)
+    return home
+
+
+def take_home() -> bool:
+    """Copies the persons from the folder the worker was started from to the data root, if there are none there. The old
+    file is left: an older version would look for it. True if it was done; an error leaves all as it was."""
+    there, home = registry_path(), _paths.peek_resolve(DEFAULT_STORE, env=PERSONS_STORE_ENV)
+    if there == home:
+        return False
+    content = Path(there).read_bytes()
+    os.makedirs(os.path.dirname(home), exist_ok=True)
+    handle, new = tempfile.mkstemp(prefix=f".{DEFAULT_STORE}-", dir=os.path.dirname(home))
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(content)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(new, home)
+    except BaseException:
+        os.remove(new)
+        raise
+    return True
 
 
 class RegistryError(Exception):

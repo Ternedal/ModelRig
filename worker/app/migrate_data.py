@@ -33,6 +33,7 @@ DATA_FILES = [
     "kaliv-audit.db",        # tool audit log
     "kaliv-tools-state.json",  # kill-switch state
     "modelrig-data.json",    # server device tokens / pairing
+    "persons-registry.json",  # the persons, and which one is chosen
 ]
 
 

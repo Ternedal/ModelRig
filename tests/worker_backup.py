@@ -159,6 +159,7 @@ required_keys = {
     "home-rig-grants.db",
     "home-rig-audit.db",
     "data-sharing.db",
+    "persons-registry.json",
     "notes",
     "conversations",
 }
