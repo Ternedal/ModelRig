@@ -57,8 +57,12 @@ class Conflict(RegistryError):
     status = 409
 
 
+def _stamp(when: datetime) -> str:
+    return when.isoformat().replace("+00:00", "Z")
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return _stamp(datetime.now(timezone.utc))
 
 
 def new_person_id() -> str:
@@ -115,6 +119,97 @@ def _next_id(prefix: str, existing: list[Any]) -> str:
     return f"{prefix}-r{len(existing) + 1:04d}"
 
 
+def _must(held: bool, what: str) -> None:
+    if not held:
+        raise Invalid(f"the registry file is not whole: {what}")
+
+
+def _is_text(value: Any) -> bool:
+    return _is_note(value) and bool(value.strip())
+
+
+def _is_note(value: Any) -> bool:
+    """Text that _save can write. JSON can spell half a character (a lone surrogate),
+    which UTF-8 has no way to say."""
+    try:
+        return isinstance(value, str) and value.encode("utf-8") is not None
+    except UnicodeEncodeError:
+        return False
+
+
+def _is_time(value: Any) -> bool:
+    """A time exactly as _now writes it."""
+    try:
+        return (isinstance(value, str) and value.endswith("Z")
+                and _stamp(datetime.fromisoformat(value[:-1] + "+00:00")) == value)
+    except ValueError:
+        return False
+
+
+# What the registry writes in each kind of revision, said here in its own right: the
+# dataclasses above fill in what is missing and do not hold anything to its type.
+_COMPONENT_V1 = {"id": _is_text, "created_at": _is_time, "source_id": _is_text, "note": _is_note}
+_REVISIONS_V1 = {
+    "body": ("body_revisions", _COMPONENT_V1),
+    "voice": ("voice_revisions", _COMPONENT_V1),
+    "personality": ("personality_revisions", {
+        "id": _is_text, "created_at": _is_time, "system_instructions": _is_text,
+        "default_language": _is_text, "style_notes": _is_note, "feedback": _is_note}),
+    "person": ("person_revisions", {
+        "id": _is_text, "created_at": _is_time, "body": _is_text, "voice": _is_text,
+        "personality": _is_text, "reviewer": _is_text, "note": _is_note,
+        "review": lambda v: isinstance(v, dict) and v == {c: True for c in REVIEW_CHECKS}
+        and all(x is True for x in v.values()),
+        "approved": lambda v: isinstance(v, bool)}),
+}
+_PERSON_V1 = {
+    "person_id": lambda v: isinstance(v, str) and PERSON_ID_RE.fullmatch(v) is not None,
+    "display_name": _is_text,
+    "created_at": _is_time,
+}
+
+
+def _require_whole(doc: Any) -> None:
+    """Raise unless doc is a registry as this version writes it: every name there, each
+    value of its own kind, and every reference to something the file holds. An explicit
+    null for who is chosen, or for what is activated, is an answer. Names this version
+    does not know are let through beside those of the file and of a person, as they are
+    when it is loaded; in a revision they are not, there either."""
+    _must(isinstance(doc, dict) and doc.get("schema") == SCHEMA, "schema")
+    _must("selected_person_id" in doc and isinstance(doc.get("persons"), list), "its own fields")
+    ids = set()
+    for person in doc["persons"]:
+        _must(isinstance(person, dict), "a person")
+        for name, holds in _PERSON_V1.items():
+            _must(name in person and holds(person[name]), name)
+        _must(person["person_id"] not in ids, "the same person twice")
+        ids.add(person["person_id"])
+        known: dict[str, dict[str, Any]] = {}
+        for kind, (listed, fields) in _REVISIONS_V1.items():
+            revisions = person.get(listed)
+            _must(isinstance(revisions, list), listed)
+            for number, revision in enumerate(revisions, 1):
+                _must(isinstance(revision, dict) and set(revision) == set(fields), listed)
+                for name, holds in fields.items():
+                    _must(holds(revision[name]), f"{listed}.{name}")
+                _must(revision["id"] == f"{kind}-r{number:04d}", f"{listed}.id")
+            known[kind] = {revision["id"]: revision for revision in revisions}
+        for revision in known["person"].values():
+            for kind in ("body", "voice", "personality"):
+                _must(revision[kind] in known[kind], f"person_revisions.{kind}")
+        _must("active_person_revision" in person, "active_person_revision")
+        active = person["active_person_revision"]
+        _must(active is None or (isinstance(active, str) and active in known["person"]
+                                 and known["person"][active]["approved"]), "active_person_revision")
+    chosen = doc["selected_person_id"]
+    _must(chosen is None or (isinstance(chosen, str) and chosen in ids), "selected_person_id")
+
+
+def _each_name_once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    _must(len({name for name, _ in pairs}) == len(pairs), "a name twice")
+    return dict(pairs)
+
+
 class PersonRegistry:
     def __init__(self, path: str | os.PathLike[str]):
         self._path = Path(path)
@@ -128,7 +223,27 @@ class PersonRegistry:
     def _load(self) -> None:
         if not self._path.exists():
             return
-        doc = json.loads(self._path.read_text(encoding="utf-8"))
+        self._take(json.loads(self._path.read_text(encoding="utf-8")))
+
+    @classmethod
+    def open_whole(cls, path: str | os.PathLike[str]) -> "PersonRegistry":
+        """The registry in the file, or an error unless the file is there and whole.
+
+        The constructor is lenient: a field that is missing becomes its default, and a
+        choice the file does not hold becomes no choice. That is right for a turn that must
+        go on, and wrong for a caller that has to tell nobody chosen from not known. The
+        file is read once, so what is checked is what is used."""
+        doc = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_each_name_once)
+        _require_whole(doc)
+        registry = cls.__new__(cls)
+        registry._path = Path(path)
+        registry._lock = threading.RLock()
+        registry._persons = {}
+        registry._selected = None
+        registry._take(doc)
+        return registry
+
+    def _take(self, doc: dict[str, Any]) -> None:
         if doc.get("schema") != SCHEMA:
             raise Invalid(f"unsupported registry schema: {doc.get('schema')!r}")
         for raw in doc.get("persons", []):
