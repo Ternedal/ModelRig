@@ -3,8 +3,8 @@
 The first part has files as the backend writes them. The last runs the backend itself on what a restore left, if there is
 one at $MODELRIG_BIN; without it that is said. Run: PYTHONPATH=worker python3 tests/worker_backup_conversations.py
 """
-import io
 import http.client
+import io
 import json
 import os
 import random
@@ -392,8 +392,8 @@ else:
             self.log.close()
 
     def ask(method, path, body=None, token=""):
-        # Not by urllib, which asks the backend to hang up at once: what it has then not read of the question makes
-        # Windows throw the answer away, now and then (as in personal_memory_trial.py).
+        # Not by urllib, as in scripts/personal_memory_trial.py: it asks the backend to hang up at once, and what the
+        # backend has then not read of the question makes Windows throw the answer away, now and then.
         connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
         try:
             connection.request(method, path, None if body is None else json.dumps(body).encode(),
