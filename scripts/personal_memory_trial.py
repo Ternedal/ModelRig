@@ -28,9 +28,11 @@ if __name__ == "__main__" and not sys.flags.isolated:  # before any import that 
     sys.exit("STOPPET: Start med: python -I scripts/personal_memory_trial.py --sha <SHA> --model <model>")
 
 import argparse
+import decimal
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import secrets
@@ -179,6 +181,9 @@ class Trial:
                 or self.port in NOT_OURS or self.worker_port in {*NOT_OURS, PORT, self.port}):
             raise Refused(f"Prøven må ikke bruge port {self.port} og {self.worker_port}.")
         self.admin, self.lost, self._table = {"X-Admin-Key": admin_key}, None, windows_table(source)
+        self._reader = None, None  # id and token of the script's own device
+        self._root = self._which_folder()  # this very one, also if something else gets its name
+        self.backups = {}  # those that this trial has made: name and sha256
         self._uses = [Path(path).resolve() for path in (folder, source, backend)]
         # All that were started and not yet seen to end, and those of them that have been found alone on their port.
         self.processes, self._approved = [], []
@@ -191,6 +196,7 @@ class Trial:
             "KALIV_DATA_DIR": inside("data"), "LOCALAPPDATA": inside("local"), "XDG_DATA_HOME": inside("local"),
             "MODELRIG_DB": inside("rag.db"), "KALIV_AGENT3_MEMORY_DB": inside("memory.db"), "KALIV_AGENT3_MEMORY_STORE": "legacy",
             "MODELRIG_DATA": inside("devices.json"), "MODELRIG_CONVERSATIONS_DIR": inside("conversations"),
+            "KALIV_TOOLS_DIR": inside("notes"),  # or notes would be written to, and restored over, the real ones in Documents
             "MODELRIG_HOST": host, "MODELRIG_PORT": str(port), "MODELRIG_WORKER_URL": f"http://127.0.0.1:{self.worker_port}",
             "MODELRIG_OLLAMA_URL": ollama, "MODELRIG_GEN_MODEL": model, "MODELRIG_ADMIN_KEY": admin_key,
             "KALIV_PERSONAL_MEMORY_GRANT_ADMIN": "1", "KALIV_CONVERSATIONS_GRANT_ADMIN": "1",
@@ -206,6 +212,7 @@ class Trial:
             # A venv's python.exe only starts the real one, which would then be a process we did not
             # start. As multiprocessing does it: the real one, told which venv it is in.
             python, more = sys._base_executable, {"__PYVENV_LAUNCHER__": sys.executable}
+        self._python = [python], {**self.env, **more}
         return (([python, "-m", "uvicorn", "app.entrypoint:app", "--host", "127.0.0.1", "--port", str(self.worker_port)],
                  self.worker_port, {**self.env, **more}),
                 ([str(self.backend)], self.port, self.env))
@@ -375,14 +382,247 @@ class Trial:
         status, body = self.ask("POST", "/api/v1/pair/start", headers=self.admin)
         if status != 200:
             raise Refused(f"Ingen parringskode ({status}).")
-        return json.loads(body)["code"]
+        code = _with(_read(body), code=str)["code"]
+        if not PAIRING_CODE.fullmatch(code):
+            raise Refused("Riggens parringskode har ikke den form, den skal have.")
+        return code
 
     def grant(self, device, give=True, what="personal-memory"):
         return self.ask("PUT" if give else "DELETE", f"/api/v1/admin/devices/{device}/grants/{what}", headers=self.admin)[0]
 
-    def devices(self):
+    def _which_folder(self):
+        """As personal_memory_trial_backup.root_of reads it, when the tool is to begin."""
+        if not self.folder.is_dir():
+            return ""
+        there = os.stat(self.folder)
+        return f"{there.st_dev}:{there.st_ino}:{os.path.realpath(self.folder)}"
+
+    def _backup_tool(self, *args):
+        """The rig's own tool, on the trial's files and no others: personal_memory_trial_backup.py. What came of it, and its own words."""
+        self.commands()
+        python, env = self._python
+        unknown = {"result": UNKNOWN}
+        try:
+            done = subprocess.run([*python, "-P", str(Path(__file__).resolve().with_name("personal_memory_trial_backup.py")), str(self.folder), self._root, *args], cwd=self.folder,
+                                  env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+        except subprocess.TimeoutExpired:
+            return unknown, "Ikke færdig efter ti minutter, og stoppet. Hvor langt den nåede, vides ikke."
+        except OSError as why:
+            return unknown, f"Værktøjet kunne ikke køres: {why}"
+        told, mark, last = done.stdout.decode("utf-8", "replace").rpartition("\x1eresult ")
+        try:
+            came = read_json(last) if mark and done.returncode == 0 else None
+        except ValueError:
+            came = None
+        if not isinstance(came, dict) or came.get("result") not in RESULTS:
+            return unknown, (told or last) + f"\nVærktøjet sagde ikke, hvordan det gik ({done.returncode})."
+        return came, told
+
+    def back_up(self):
+        """While both run, as the scheduled one does."""
+        came, told = self._backup_tool("create")
+        if came["result"] in (WHOLE, PARTLY):
+            self.backups[came["archive"]] = came["sha256"]
+            told += f"\nBackup: {came['archive']}\nsha256: {came['sha256']}"
+        return came["result"], told
+
+    def restore(self, name, say):
+        """That backup, and only one that this trial has made, over what is there. Whether it can be is seen before
+        anything is stopped. What came of it is said before both are started again, which can go wrong too."""
+        if name not in self.backups:
+            say(REFUSED, "\n".join(["Skriv gendan og så navnet. Prøvens egne backups:", *(self.backups or ["(ingen endnu)"])]))
+            return
+        archive = str(self.folder / "backups" / name), self.backups[name]
+        came, told = self._backup_tool("look", *archive)
+        if came["result"] != WHOLE:
+            say(came["result"], told + "\nIntet er stoppet, og intet er lagt tilbage.")
+            return
+        self.stop()
+        try:
+            came, told = self._backup_tool("restore", *archive)
+            say(came["result"], f"Fra {name}\nsha256: {archive[1]}\n{told}")
+        finally:
+            self.start()
+
+    def _paired(self):
+        """The devices as the backend has written them down; or [Refused], and then it is not known who has what."""
         file = Path(self.env["MODELRIG_DATA"])
-        return {d["id"]: d["name"] for d in json.loads(file.read_text(encoding="utf-8")).get("devices") or []} if file.exists() else {}
+        try:
+            said = _with(_read(file.read_text(encoding="utf-8"))) if file.exists() else {}
+        except (OSError, ValueError) as why:
+            raise Refused(f"Enhedslisten kan ikke læses ({type(why).__name__}).") from why
+        found = said.get("devices")
+        if found is not None and type(found) is not list:
+            raise Refused("Enhedslisten har ikke den form, den skal have.")
+        for one in found or []:
+            _with(one, id=str, name=str)
+            may = one.get("grants")
+            if not one["id"] or may is not None and (type(may) is not list or any(type(grant) is not str for grant in may)):
+                raise Refused("Enhedslisten har ikke den form, den skal have.")
+        if len({one["id"] for one in found or []}) != len(found or []):
+            raise Refused("Den samme enhed står to gange på enhedslisten.")
+        return found or []
+
+    def devices(self):
+        """Id, name and saved access of each but the script's own, from one reading: the words of the prompt."""
+        return [(d["id"], d["name"], [word for word, (_, written) in ACCESS.items() if written in (d.get("grants") or [])])
+                for d in self._paired() if d["id"] != self._reader[0]]
+
+    def _told(self, method, path, body=None, token=None, headers=None):
+        """What the rig says, or [Refused]: half an answer is none."""
+        where = f"{method} {path.partition('?')[0]}"
+        try:
+            status, answer = self.ask(method, path, body, token, headers)
+            said = read_json(answer) if status == 200 else None
+        except (http.client.HTTPException, OSError, ValueError) as why:
+            raise Refused(f"Intet helt svar på {where} ({type(why).__name__}).") from why
+        if not isinstance(said, dict):
+            raise Refused(f"Riggen svarede {status} på {where}.")
+        return said
+
+    def begin_reading(self):
+        """The script's own device, for [on_the_rig]: one for the whole trial, paired before the prompt opens. Whatever
+        goes wrong here ends the trial, and it goes with the folder, so there is never one that nobody knows about."""
+        said = _with(self._told("POST", "/api/v1/pair/claim", {"device_name": "scriptet selv", "code": self.pairing_code()}), device_id=str, token=str)
+        if not said["device_id"] or not said["token"]:
+            raise Refused("Riggen svarede ikke, hvem scriptet er.")
+        self._reader = said["device_id"], said["token"]
+        for grant, written in ACCESS.values():
+            given = _with(self._told("PUT", f"/api/v1/admin/devices/{self._reader[0]}/grants/{grant}", headers=self.admin), device_id=str, grant=str, enabled=bool)
+            if (given["device_id"], given["grant"], given["enabled"]) != (self._reader[0], written, True):
+                raise Refused("Riggen bekræftede ikke scriptets egen adgang.")
+
+    def _all_memories(self):
+        found, cursor, seen = [], "", set()
+        while True:
+            page = _with(self._told("POST", "/api/v1/memories/list", {"cursor": cursor}, self._reader[1]), memories=list, next_cursor=str)
+            found += [_with(one, id=str, version=str, value=str) for one in page["memories"]]
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+            if cursor in seen or not page["memories"]:
+                raise Refused("Riggens liste over minder kommer ikke til en ende.")
+            seen.add(cursor)
+        if not all(one["id"] and one["version"] for one in found) or len({one["id"] for one in found}) != len(found):
+            raise Refused("Riggens liste over minder hænger ikke sammen.")
+        return found
+
+    def memories_on_the_rig(self):
+        """Id, version and value of every memory, as [on_the_rig]: read to the end twice, and the same both times."""
+        found = self._all_memories()
+        for _ in range(3):
+            before, found = found, self._all_memories()
+            if _same(before, found):
+                return [(one["id"], one["version"], one["value"]) for one in found]
+        raise Refused("Minderne ændrer sig, mens der spørges. Vent lidt, og skriv: minder")
+
+    def _listed(self):
+        page = _with(self._told("GET", "/api/v1/conversations?limit=500", token=self._reader[1]), schema=str, conversations=list, has_more=bool, next_cursor=str)
+        found = {}
+        for one in map(_about, page["conversations"]):
+            if one["id"] in found:
+                raise Refused("Riggens liste over samtaler hænger ikke sammen.")
+            found[one["id"]] = one
+        if page["schema"] != SCHEMA or page["has_more"] or page["next_cursor"]:  # the rig says both ways that there is more: neither may
+            raise Refused("Listen er ikke hele listen. Der er flere end 500 samtaler, eller riggen modsiger sig selv.")
+        return found
+
+    def _whole(self, ident):
+        said = _with(self._told("GET", f"/api/v1/conversations/{ident}/messages?limit=500", token=self._reader[1]),
+                     schema=str, conversation=dict, messages=list, has_more=bool, next_after_seq=int)
+        about, messages = _about(said["conversation"]), [_with(one, seq=int, revision=int, role=str, content=str) for one in said["messages"]]
+        revisions = [1, *(one["revision"] for one in messages), about["revision"] + 1]  # the first one made the conversation
+        if (said["schema"] != SCHEMA or said["has_more"] or about["id"] != ident or not about["message_count"] == said["next_after_seq"] == len(messages)
+                or [one["seq"] for one in messages] != list(range(1, len(messages) + 1)) or revisions != sorted(set(revisions))
+                or any(one["role"] not in ROLES for one in messages)):
+            raise Refused(f"Samtalen {ident} kom ikke hel.")
+        return about, [(one["role"], one["content"]) for one in messages]
+
+    def on_the_rig(self):
+        """Every conversation as the rig has it, whole, and all from the same moment: id, revision, title and messages. The
+        script has no copy to show instead. The rig tells of each three times: in a list before, with its messages, and in
+        a list after. All that it tells must be the same all three times, not only what is shown."""
+        for _ in range(3):
+            before = self._listed()
+            try:
+                found = [self._whole(ident) for ident in before]
+            except Refused:
+                if _same(self._listed(), before):  # and not one that was deleted meanwhile
+                    raise
+                continue
+            if _same({about["id"]: about for about, _ in found}, before) and _same(self._listed(), before):
+                return [(about["id"], about["revision"], about["title"], messages) for about, messages in found]
+        raise Refused("Samtalerne ændrer sig, mens der spørges, eller riggen modsiger sig selv. Vent, til svarene er færdige, og skriv: samtaler")
+
+
+def _about(one):
+    """What the rig tells of a conversation, the same in a list and with its messages; or [Refused]."""
+    _with(one, id=str, revision=int, title=str, message_count=int, last_seq=int, unavailable=bool,
+          source=str, model=str, created_at=str, updated_at=str, created_by_device=str)
+    if not CONVERSATION.fullmatch(one["id"]) or one["revision"] < 1 or not 0 <= one["message_count"] == one["last_seq"]:
+        raise Refused("Det, riggen siger om en samtale, hænger ikke sammen.")
+    if one["unavailable"]:
+        raise Refused(f"Riggen kan ikke læse samtalen {one['id']}.")
+    return one
+
+
+def read_json(text):
+    """As Python reads it, but what it says is kept whole, or it is a ValueError: no name twice in the same object, of
+    which Python would keep the last, no number that is not JSON, and none that Python would make into another."""
+    def once(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a name is there twice")
+        return dict(pairs)
+
+    def no(name):
+        raise ValueError(f"{name} is not JSON")
+
+    def same(text):
+        number = float(text)
+        try:
+            if math.isfinite(number) and decimal.Decimal(repr(number)) == decimal.Decimal(text):
+                return number
+        except ArithmeticError:
+            pass
+        raise ValueError("a number that cannot be kept as it is")
+    try:
+        return json.loads(text, object_pairs_hook=once, parse_constant=no, parse_float=same)
+    except RecursionError as why:
+        raise ValueError("it lies too deep") from why
+
+
+def _read(text):
+    try:
+        return read_json(text)
+    except ValueError as why:
+        raise Refused(f"Riggens svar kan ikke læses: {why}") from why
+
+
+def _with(said, **fields):
+    """[said], if it is an object that has each of these, of exactly that type. All that is used of an answer has been through here."""
+    if type(said) is not dict or any(type(said.get(name)) is not kind for name, kind in fields.items()):
+        raise Refused(f"Riggens svar kan ikke læses. Det skulle have {', '.join(fields)}.")
+    return said
+
+
+def _same(one, other):
+    """As JSON, and so also for a field that is not known here: to Python 1, 1.0 and True are equal."""
+    return json.dumps(one, sort_keys=True) == json.dumps(other, sort_keys=True)
+
+
+def as_shown(there, only=""):
+    """What was seen, as one text: all of it is ready before the first word is shown. [only] is an id: that conversation, uncut."""
+    if only and only not in [ident for ident, *_ in there]:
+        return f"  Riggen har ikke samtalen {only}. I alt {len(there)}."
+    lines = []
+    for ident, revision, title, messages in there:
+        if only and ident != only:
+            continue
+        lines.append(f"  {title or '(uden titel)'}: {len(messages)} beskeder (id {ident}, revision {revision})")
+        for role, text in messages if only else messages[-2:]:
+            text = " ".join(text.split())
+            lines.append(f"    {ROLES[role]}: {text if only or len(text) <= 100 else text[:100] + ' ...'}")
+    return "\n".join([*lines, f"  I alt {len(there)}." if there else "  Riggen har ingen samtaler."])
 
 
 def _git(repo, *args, send=None):
@@ -500,21 +740,39 @@ def build(source, folder):
 def check_model(model, ollama=OLLAMA):
     try:
         with _open(ollama + "/api/tags", timeout=5) as answer:
-            names = [m["name"] for m in json.load(answer)["models"]]
-    except (OSError, ValueError, KeyError):
+            names = [m["name"] for m in read_json(answer.read())["models"]]
+    except (OSError, ValueError, KeyError, TypeError):
         raise Refused(f"Ollama svarer ikke på {ollama}.") from None
     if model not in names:
         raise Refused(f"Ollama har ikke {model}. Den har: {', '.join(names) or 'ingen'}.")
 
 
+# The two are given and taken each for itself: the word of the prompt, the name in the address, and the name in the file.
+ACCESS = {"samtaler": ("conversations", "conversations"), "hukommelse": ("personal-memory", "personal_memory")}
+ROLES = {"user": "spurgt", "assistant": "svaret"}  # all that a conversation can have
+SCHEMA = "kaliv-conversation/v1"
+WHOLE, PARTLY, REFUSED, UNKNOWN = "hel", "delvis", "afvist", "ukendt"
+RESULTS = {  # of a backup and of a restore; there is one that is good
+    WHOLE: "Gjort, og det er hele backuppen.", PARTLY: "IKKE BESTÅET: kun en del. Læs linjerne ovenfor.",
+    REFUSED: "IKKE BESTÅET: afvist. Læs linjerne ovenfor.", UNKNOWN: "IKKE BESTÅET: det vides ikke, hvad der er gjort."}
+PAIRING_CODE = re.compile(r"[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}")  # backend/internal/pairing
+CONVERSATION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
 HELP = """
-  par              ny parringskode (én til hver enhed)
-  enheder          hvem der er parret
-  adgang <navn>    giv enheden adgang til hukommelsen
-  fratag <navn>    tag adgangen tilbage
-  genstart         stop og start backend og worker
-  husket           hvad der kom ud af de seneste beskeder (ikke hvad der stod i dem)
-  stop             stop det hele og ryd op
+  par                         ny parringskode (én til hver enhed)
+  enheder                     hvem der er parret, og hvilken adgang der er gemt for dem
+  adgang samtaler <navn>      giv enheden adgang til samtalerne på riggen
+  adgang hukommelse <navn>    giv enheden adgang til hukommelsen
+  fratag samtaler <navn>      tag den ene adgang tilbage; den anden bliver
+  fratag hukommelse <navn>    (hele navnet; hedder flere det samme, så brug id'et, som enheder viser)
+  samtaler                    de samtaler, riggen selv har nu, spurgt uden om appene (scriptet har sin egen enhed til det)
+  minder                      de minder, riggen selv har nu, spurgt på samme måde
+  samtaler <id>               den ene af dem, med alle beskeder i fuld længde
+  genstart                    stop og start backend og worker
+  backup                      tag en backup af prøvens egne data, mens det hele kører
+  gendan <navn>               stop, læg den backup tilbage, og start igen (navnet står, hvor den blev lavet)
+  husket                      hvad der kom ud af de seneste beskeder (ikke hvad der stod i dem)
+  stop                        stop det hele og ryd op
 """
 
 
@@ -530,23 +788,70 @@ def at_the_rig(trial, say=print, read=input):
         elif word == "stop":
             return
         elif word == "par":
-            say(f"  Kode: {trial.pairing_code()}")
+            try:
+                told = f"  Kode: {trial.pairing_code()}"
+            except Refused as why:
+                if trial.lost:
+                    raise
+                told = f"  Ingen kode: {why}"
+            say(told)
         elif word == "enheder":
-            say("\n".join(f"  {name}" for name in trial.devices().values()) or "  Ingen endnu.")
+            try:
+                paired = trial.devices()
+            except Refused as why:
+                say(f"  Ikke set: {why}")
+                continue
+            names = [name.casefold() for _, name, _ in paired]
+            say("\n".join(f"  {name}{f' (id {device})' if names.count(name.casefold()) > 1 else ''}: {' og '.join(may) or 'ingen adgang'}"
+                          for device, name, may in paired) or "  Ingen endnu.")
+        elif word == "samtaler":
+            try:
+                told = as_shown(trial.on_the_rig(), name.strip().casefold())
+            except Refused as why:
+                if trial.lost:
+                    raise
+                told = f"  Ikke set: {why}"
+            say(told)
         elif word in ("adgang", "fratag"):
-            found = [i for i, n in trial.devices().items() if n.casefold() == name.strip().casefold()]
+            what, _, name = name.strip().partition(" ")
+            if what.casefold() not in ACCESS:
+                say(f"  Skriv, hvad det gælder, og så hele navnet: {word} samtaler <navn> eller {word} hukommelse <navn>")
+                continue
+            what = what.casefold()
+            name = name.strip()
+            try:
+                found = [i for i, n, _ in trial.devices() if name and (i == name or n.casefold() == name.casefold())]
+            except Refused as why:
+                say(f"  Ikke gjort: {why}")
+                continue
             if len(found) != 1:
                 say(f"  {len(found)} enheder hedder {name!r}. Skriv: enheder")
                 continue
             if word == "adgang":  # before it is given: it is the condition for giving it (#2541)
                 say("  Et svar, der bygger på et minde, bliver i samtalen. Alle enheder med adgang til samtaler kan læse"
                     " det, også dem uden adgang til hukommelsen, og også efter at mindet er glemt.")
-            status = trial.grant(found[0], give=word == "adgang")
+            status = trial.grant(found[0], give=word == "adgang", what=ACCESS[what][0])
             say("  Gjort." if status == 200 else f"  Ikke bekræftet ({status}). Prøv igen.")
         elif word == "genstart":
             trial.stop()
             trial.start()
             say("  Startet igen.")
+        elif word in ("backup", "gendan"):
+            def came(result, told):
+                say("\n".join("  " + line for line in [*told.splitlines(), RESULTS[result]]))
+            if word == "backup":
+                came(*trial.back_up())
+            else:
+                trial.restore(name.strip(), came)
+        elif word == "minder":
+            try:
+                there = trial.memories_on_the_rig()
+            except Refused as why:
+                if trial.lost:
+                    raise
+                say(f"  Ikke set: {why}")
+                continue
+            say("\n".join([*(f"  {value} (id {ident}, version {version})" for ident, version, value in there), f"  I alt {len(there)}." if there else "  Riggen har ingen minder."]))
         elif word == "husket":
             say("\n".join("  " + line for line in trial.written().splitlines() if "audit=personal_memory_turn" in line) or "  Intet endnu.")
         elif word:
@@ -569,6 +874,7 @@ def main(argv=None):
         source = take_out(options.sha, folder)
         trial = Trial(folder, build(source, folder), model=options.model, admin_key=secrets.token_hex(16), source=source, host="0.0.0.0")
         trial.start()
+        trial.begin_reading()
         print(f"Kører {options.sha} med {options.model} på port {trial.port}. Alt ligger i {folder}")
         at_the_rig(trial)
         status = 0

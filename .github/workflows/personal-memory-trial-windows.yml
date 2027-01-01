@@ -7,7 +7,7 @@ name: personal-memory-trial-windows
 on:
   pull_request:
     paths:
-      - "scripts/personal_memory_trial.py"
+      - "scripts/personal_memory_trial*.py"
       - "tests/workflow_personal_memory_trial.py"
       - "tests/backend_personal_memory_journey.py"
       - "tests/worker_memory4_manage.py"
