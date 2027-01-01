@@ -88,14 +88,15 @@ _AWAY = ".before-restore"
 _WORK_MARK = "kaliv-backup-in-the-making"
 _WORK_ARCHIVE = "archive.tar.gz"
 _WORK_NOTE = "note"
-_LOCKS = {"data.json": ".lock", MEMORY_KEY: ".writer.lock"}  # what Kaliv holds beside them while it runs
+PERSONS_KEY = "persons-registry.json"
+_LOCKS = {"data.json": ".lock", MEMORY_KEY: ".writer.lock", PERSONS_KEY: ".writer.lock"}  # what Kaliv holds beside them while it runs
 _BESIDE = ("-wal", "-shm", "-journal")  # what SQLite keeps beside a database
 
 # Resolve paths exactly like the worker. Relative defaults are anchored under
 # the stable Kaliv data root; explicit env overrides continue to win.
 from . import conversation_logs  # noqa: E402
 from . import paths as _paths  # noqa: E402
-from .person_registry import registry_path  # noqa: E402
+from .person_registry import registry_path, unmoved  # noqa: E402
 
 
 @dataclass
@@ -189,7 +190,7 @@ def items() -> list[Item]:
     ]
     out = [Item(key, _resolved(default, env), "file", required=False) for key, default, env in files]
     out.insert(1, Item("data.json", _backend_data(), "file", required=False))
-    out.append(Item("persons-registry.json", registry_path(), "file", required=False))
+    out.append(Item(PERSONS_KEY, registry_path(), "file", required=False))
     out.append(Item("notes", _notes_dir(), "dir", required=False))
     out.append(Item(CONVERSATIONS_KEY, conversation_logs.folder(_backend_data()), "dir", required=False))
     return out
@@ -526,6 +527,8 @@ def _create(out_dir: str, work: str) -> str:
                     left_out.append(it.key)  # not the empty one either: put back, it would take the place of the log
                     continue
                 if not there:
+                    if it.key == PERSONS_KEY and unmoved():
+                        left_out.append(it.key)
                     continue
                 source, damaged = it.path, ""
                 if it.database and os.path.getsize(it.path):  # what it is to be, not what it looks like: that can be what is damaged
@@ -929,12 +932,15 @@ def _can_be_left_out(what: str) -> bool:
     key, folder, _rest = what.partition("/")
     if folder:
         return any(it.key == key and it.kind == "dir" for it in items()) and bool(_parts(f"data/{what}", windows=False))
-    return any(it.key == key and it.database for it in items())
+    return any(it.key == key and (it.database or it.key == PERSONS_KEY) for it in items())
 
 
 def _why_left_out(what: str) -> str:
     if "/" in what:
         return "it is a link to another folder, which is not gone into, or another name of a file that belongs to the conversations"
+    if what == PERSONS_KEY:
+        return ("there is a registry of persons in the folder an older version was started from, and none in the data root"
+                + "".join(f" ({path})" for path in unmoved()) + ". Start this version once from there, or run app.migrate_data --apply, and make a new backup")
     return "the database is missing or empty, and there is a log of it with something in it. That can be all there is left: copy both before you do anything else"
 
 
@@ -1166,7 +1172,8 @@ def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
     for item in items():
         for way in _way_to(item.path):
             if item.kind == "file":
-                for beside in (*_names_beside(item), *_LOCKS.values()):
+                # ".tmp" is what each of those that are no database is written as, before it takes its name.
+                for beside in (*_names_beside(item), *_LOCKS.values(), *(() if item.database else (".tmp",))):
                     reserve(way + beside, item.key)
             elif way != targets[item.key].path:
                 reserve(way, item.key)

@@ -87,10 +87,26 @@ reviewet revision; den aktive rettes aldrig.
 
 Ét JSON-dokument (`modelrig-person-registry/v1`), skrevet atomisk.
 Sti: `KALIV_PERSONS_STORE` (default `persons-registry.json` i riggens
-datamappe, sammen med resten). Før lå den i den mappe, workeren blev startet
-fra; ligger der en dér og ingen i datamappen, kopieres den ved næste start, og
-den gamle bliver liggende. Registret er med i riggens backup. En persons krop
-og stemme (BodyRig- og VoiceRig-filer) er ikke.
+datamappe, sammen med resten). Det er ét og samme sted for worker, backup og
+værktøjer, uanset hvor de startes fra. Hver ændring tager låsen ved siden af
+filen og læser den først på ny, så en gendannelse ikke kan skrives over af en
+worker, der stadig kører.
+
+Før lå filen i den mappe, workeren blev startet fra. Ligger der en dér, når
+workeren starter, flyttes den til datamappen, og den gamle får navnet
+`persons-registry.json.moved-to-the-data-root`. En fil i datamappen erstattes
+aldrig. Er de to forskellige, bruges den i datamappen, den gamle røres ikke, og
+det står i loggen ved hver start; `python -m app.migrate_data` viser dem som
+`CONFLICT`. Kan filen ikke flyttes, starter workeren ikke: den ville ellers
+sige, at der ingen personer er.
+
+**Tilbage til en ældre version:** sæt `KALIV_PERSONS_STORE` til filen i
+datamappen, *før* den startes. Ellers finder den ingen personer, og dem, der
+laves i den, bliver en fil nummer to. Variablen kan blive stående i den nye.
+
+Registret er med i riggens backup. En backup lavet af denne version eller en
+senere kan ikke gendannes af en ældre, der ikke kender filen: den afviser. En
+persons krop og stemme (BodyRig- og VoiceRig-filer) er ikke i backuppen.
 
 ## Status
 

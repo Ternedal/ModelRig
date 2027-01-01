@@ -16,7 +16,7 @@ The current inventory covers:
 - Agent 3 run, read-review, replan, replan-preview, memory, memory-grant, plan,
   task-plan and approval-use databases;
 - home-rig pilot grant/audit/data-sharing stores;
-- the persons, and which one is chosen (`persons-registry.json`);
+- the persons, and which one is chosen (`persons-registry.json`; if an older version's is found in the folder it was started from and none in the data root, the backup says that it is left out and is not called whole. An archive with it can only be restored by a version that knows it);
 - the notes directory used by `note_append`;
 - the conversations on the rig (below).
 

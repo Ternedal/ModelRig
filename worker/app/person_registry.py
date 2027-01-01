@@ -31,6 +31,7 @@ import re
 import secrets
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,8 @@ from . import paths as _paths
 
 PERSONS_STORE_ENV = "KALIV_PERSONS_STORE"
 DEFAULT_STORE = "persons-registry.json"
+MOVED = ".moved-to-the-data-root"
+LOCK_WAIT = 2.0  # seconds; who has it writes one small file, or is a restore
 
 PERSON_ID_RE = re.compile(r"^person-[0-9a-f]{32}$")
 REVISION_RE = re.compile(r"^(body|voice|personality|person)-r\d{4}$")
@@ -48,33 +51,74 @@ SCHEMA = "modelrig-person-registry/v1"
 
 
 def registry_path() -> str:
-    """Where the persons are: in the data root, as all else the rig has, and not in whatever folder the worker was started
-    from, where they were before. What lies there is used until [take_home] has copied it. Asking makes nothing."""
-    home = _paths.peek_resolve(DEFAULT_STORE, env=PERSONS_STORE_ENV)
-    if not os.getenv(PERSONS_STORE_ENV) and not os.path.lexists(home) and os.path.isfile(DEFAULT_STORE):
-        return os.path.abspath(DEFAULT_STORE)
-    return home
+    """Where the persons are: in the data root, as all else the rig has. One place, for the worker, the backup and the tools,
+    from whatever folder they are started. Asking makes nothing."""
+    return _paths.peek_resolve(DEFAULT_STORE, env=PERSONS_STORE_ENV)
+
+
+class TwoRegistries(RuntimeError):
+    """There is one in the data root and another one elsewhere, and only a person can say which is right."""
+
+
+def publish(source: str | os.PathLike[str]) -> bool:
+    """A registry from elsewhere put in its place, if there is none. Never over one that is there, also not one that came
+    meanwhile: then it is False if they are the same, and [TwoRegistries] if not, and both are as they were."""
+    from .memory.one_writer import hold
+
+    home, content = Path(registry_path()), Path(source).read_bytes()
+    home.parent.mkdir(parents=True, exist_ok=True)
+    with hold(home, wait=LOCK_WAIT):
+        if not os.path.lexists(home):
+            handle, new = tempfile.mkstemp(prefix=f".{DEFAULT_STORE}-", dir=home.parent)
+            try:
+                with os.fdopen(handle, "wb") as out:
+                    out.write(content)
+                    out.flush()
+                    os.fsync(out.fileno())
+                try:
+                    if os.name == "nt":
+                        os.rename(new, home)  # on Windows it refuses a name that is taken
+                    else:
+                        os.link(new, home)
+                    return True
+                except FileExistsError:
+                    pass
+            finally:
+                if os.path.exists(new):
+                    os.remove(new)
+        if home.is_file() and home.read_bytes() == content:
+            return False
+    raise TwoRegistries(f"{home} and {source} are two different registries of persons. Nothing is changed")
 
 
 def take_home() -> bool:
-    """Copies the persons from the folder the worker was started from to the data root, if there are none there. The old
-    file is left: an older version would look for it. True if it was done; an error leaves all as it was."""
-    there, home = registry_path(), _paths.peek_resolve(DEFAULT_STORE, env=PERSONS_STORE_ENV)
-    if there == home:
+    """Before, the file lay in whatever folder the worker was started from. One that is there is put in the data root, and
+    then gets another name, so that there are never two that go on apart from each other. True if it was done."""
+    old = Path(os.path.abspath(DEFAULT_STORE))
+    if os.getenv(PERSONS_STORE_ENV) or not old.is_file() or os.path.realpath(old) == os.path.realpath(registry_path()):
         return False
-    content = Path(there).read_bytes()
-    os.makedirs(os.path.dirname(home), exist_ok=True)
-    handle, new = tempfile.mkstemp(prefix=f".{DEFAULT_STORE}-", dir=os.path.dirname(home))
+    came = publish(old)
+    aside = old.with_name(old.name + MOVED)
+    n = 1
+    while os.path.lexists(aside):
+        n += 1
+        aside = old.with_name(f"{old.name}{MOVED}-{n}")
     try:
-        with os.fdopen(handle, "wb") as out:
-            out.write(content)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(new, home)
-    except BaseException:
-        os.remove(new)
-        raise
-    return True
+        os.rename(old, aside)
+    except OSError:
+        pass  # it is in its place. This one is the same for now, and if that ends it is said at each start
+    return came
+
+
+def unmoved() -> list[str]:
+    """Registries from before that are still where a worker can have been started from, while there is none in its place. An
+    empty list is no proof: it can have been started from anywhere."""
+    from .migrate_data import _candidate_dirs
+
+    home = registry_path()
+    if os.getenv(PERSONS_STORE_ENV) or os.path.lexists(home):
+        return []
+    return [path for path in (os.path.join(folder, DEFAULT_STORE) for folder in _candidate_dirs()) if os.path.isfile(path)]
 
 
 class RegistryError(Exception):
@@ -91,6 +135,10 @@ class Invalid(RegistryError):
 
 class Conflict(RegistryError):
     status = 409
+
+
+class Busy(RegistryError):
+    status = 503
 
 
 def _stamp(when: datetime) -> str:
@@ -257,6 +305,7 @@ class PersonRegistry:
     # ---- persistence -------------------------------------------------------
 
     def _load(self) -> None:
+        self._persons, self._selected = {}, None
         if not self._path.exists():
             return
         self._take(json.loads(self._path.read_text(encoding="utf-8")))
@@ -298,6 +347,22 @@ class PersonRegistry:
         if self._selected not in self._persons:
             self._selected = None
 
+    @contextmanager
+    def _writing(self):
+        """For every change: the lock beside the file, which a restore has too, and then what is in the file now. What this
+        object read earlier can be from before a restore, or before another one wrote."""
+        from .memory.one_writer import StoreInUse, hold
+
+        with self._lock:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                held = hold(self._path, wait=LOCK_WAIT)
+            except (StoreInUse, PermissionError) as why:
+                raise Busy("the persons are in use by another, or by a restore; nothing is changed") from why
+            with held:
+                self._load()
+                yield
+
     def _save(self) -> None:
         doc = {
             "schema": SCHEMA,
@@ -326,7 +391,7 @@ class PersonRegistry:
         name = (display_name or "").strip()
         if not name:
             raise Invalid("display_name is required")
-        with self._lock:
+        with self._writing():
             person = Person(person_id=new_person_id(), display_name=name, created_at=_now())
             self._persons[person.person_id] = person
             self._save()
@@ -344,7 +409,7 @@ class PersonRegistry:
         src = (source_id or "").strip()
         if not src:
             raise Invalid(f"{kind} source_id is required")
-        with self._lock:
+        with self._writing():
             person = self.get(person_id)
             bucket = person.body_revisions if kind == "body" else person.voice_revisions
             rev = ComponentRevision(id=_next_id(kind, bucket), created_at=_now(), source_id=src, note=note or "")
@@ -365,7 +430,7 @@ class PersonRegistry:
             raise Invalid("system_instructions is required")
         if not (default_language or "").strip():
             raise Invalid("default_language is required")
-        with self._lock:
+        with self._writing():
             person = self.get(person_id)
             rev = PersonalityRevision(
                 id=_next_id("personality", person.personality_revisions),
@@ -397,7 +462,7 @@ class PersonRegistry:
         missing = [c for c in REVIEW_CHECKS if review.get(c) is not True]
         if missing:
             raise Invalid("compatibility review incomplete: " + ", ".join(missing))
-        with self._lock:
+        with self._writing():
             person = self.get(person_id)
             if not any(r.id == body for r in person.body_revisions):
                 raise Invalid(f"unknown body revision: {body}")
@@ -421,7 +486,7 @@ class PersonRegistry:
 
     def activate(self, person_id: str, person_revision: str) -> Person:
         """The ONLY way any body, voice or personality becomes active."""
-        with self._lock:
+        with self._writing():
             person = self.get(person_id)
             rev = person.revision(person_revision)
             if rev is None:
@@ -435,7 +500,7 @@ class PersonRegistry:
     # ---- selection and resolution -----------------------------------------
 
     def select(self, person_id: str) -> Person:
-        with self._lock:
+        with self._writing():
             person = self.get(person_id)
             self._selected = person.person_id
             self._save()

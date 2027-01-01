@@ -33,15 +33,15 @@ DATA_FILES = [
     "kaliv-audit.db",        # tool audit log
     "kaliv-tools-state.json",  # kill-switch state
     "modelrig-data.json",    # server device tokens / pairing
-    "persons-registry.json",  # the persons, and which one is chosen
 ]
 
 
 def _candidate_dirs() -> list[str]:
-    """Directories a previous launch may have written relative data into."""
+    """Directories a previous launch may have written relative data into, this checkout among them."""
     home = os.path.expanduser("~")
     dirs = [
         os.getcwd(),
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
         os.path.join(home, "Desktop"),
         os.path.join(home, "Desktop", "ModelRig"),
         os.path.join(home, "Desktop", "modelrig"),
@@ -75,13 +75,47 @@ def find() -> list[tuple[str, str]]:
     return found
 
 
+def _persons(apply: bool, keep: bool) -> int:
+    """The persons, by another rule than the rest: which file is newer says nothing of which has the right ones, so one that
+    is in the data root is never replaced. Returns how many there are that a person has to decide about."""
+    from .person_registry import DEFAULT_STORE, PERSONS_STORE_ENV, TwoRegistries, publish, registry_path
+
+    home, left = registry_path(), 0
+    if os.getenv(PERSONS_STORE_ENV):
+        return 0
+    for src in (os.path.join(d, DEFAULT_STORE) for d in _candidate_dirs()):
+        if not os.path.isfile(src) or os.path.realpath(src) == os.path.realpath(home):
+            continue
+        if os.path.lexists(home):
+            with open(src, "rb") as old, open(home, "rb") as new:
+                same = old.read() == new.read()
+            print(f"  {'SKIP' if same else 'CONFLICT'}  {src}\n        "
+                  + ("(the same is already in the root)" if same else "(other persons, or another choice, are in the root. Neither is changed: decide which is right, and move the other away)"))
+            left += not same
+            continue
+        print(f"  {'COPY' if keep else 'MOVE'}  {src}\n     -> {home}")
+        if not apply:
+            print("     (dry run: --apply does it)")
+        else:
+            try:
+                publish(src)
+            except TwoRegistries as why:  # it came meanwhile
+                print(f"  CONFLICT  {why}")
+                left += 1
+                continue
+            if not keep:
+                os.remove(src)
+    return left
+
+
 def run(apply: bool, keep: bool) -> int:
     root = _paths.data_root()
     print(f"data root: {root}")
+    left = _persons(apply, keep)
     hits = find()
     if not hits:
-        print("Nothing to migrate -- no data files found in old locations.")
-        return 0
+        print("Nothing more to migrate -- no data files found in old locations.")
+        return 1 if left else 0
 
     for src, dst in hits:
         action = "COPY" if keep else "MOVE"
@@ -106,7 +140,7 @@ def run(apply: bool, keep: bool) -> int:
         print("\nDry run. Re-run with --apply to move the files (add --keep to copy instead).")
     else:
         print("\nDone.")
-    return 0
+    return 1 if left else 0
 
 
 def main() -> int:
