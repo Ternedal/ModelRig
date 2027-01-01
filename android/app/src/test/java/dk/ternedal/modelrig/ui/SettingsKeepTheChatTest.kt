@@ -62,9 +62,12 @@ class SettingsKeepTheChatTest {
     private val changes = CopyOnWriteArrayList<String>()
     private val reads = AtomicInteger()
     private val updates = AtomicInteger()
+    private val asked = AtomicInteger()
     private val mayAnswer = CountDownLatch(1)
     @Volatile private var toolsOn = true
     @Volatile private var changeFails = false
+    @Volatile private var changeIsLost = false
+    @Volatile private var readsFail = false
 
     private fun tools() = MockResponse().setBody("""{"enabled":$toolsOn,"tools":[{"name":"notes","risk":"read","description":"d","enabled":true}]}""")
 
@@ -72,14 +75,20 @@ class SettingsKeepTheChatTest {
     fun setUp() {
         rig.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                "/api/v1/tools" -> tools().also { reads.incrementAndGet() }
+                "/api/v1/tools" -> if (readsFail) MockResponse().setResponseCode(502) else tools().also { reads.incrementAndGet() }
                 "/api/v1/tools/enabled" -> {
                     changes += request.body.readUtf8()
                     mayAnswer.await(20, TimeUnit.SECONDS)
-                    toolsOn = false // the rig did it, also when its answer is lost
+                    if (!changeIsLost) toolsOn = false // the rig did it, also when only its answer is lost
                     if (changeFails) MockResponse().setResponseCode(502) else tools()
                 }
                 "/api/v1/rag/sources" -> MockResponse().setBody("""{"sources":["Brygning.pdf"]}""")
+                "/healthz" -> MockResponse().setBody("{}")
+                "/api/v1/chat" -> {
+                    asked.incrementAndGet()
+                    mayAnswer.await(20, TimeUnit.SECONDS)
+                    MockResponse().setBody("""{"message":{"role":"assistant","content":"Her er det."},"done":true}""" + "\n")
+                }
                 else -> MockResponse().setResponseCode(404)
             }
         }
@@ -176,6 +185,61 @@ class SettingsKeepTheChatTest {
         assertEquals("the brake is not pulled twice", 1, changes.size)
     }
 
+    /** P2.1b: nothing gets through, the dialog is shut and opened again, and still nothing. */
+    @Test
+    fun theBrakeCanBePulledAgainThroughABadConnection() {
+        changeFails = true
+        changeIsLost = true
+        start()
+        openTools()
+        readsFail = true
+        mayAnswer.countDown()
+        pullTheBrake()
+        compose.waitForIdle()
+        openTools()
+
+        until(UNCONFIRMED)
+        changeFails = false
+        changeIsLost = false
+        compose.onNodeWithText("Slå alle værktøjer fra").performClick()
+        until("Slået fra — intet tool kan køre")
+        gone(UNCONFIRMED)
+        assertEquals(2, changes.size)
+        assertEquals("""{"enabled":false}""", changes.last())
+    }
+
+    /** P2.1a: another rig is looked at while the change is on its way to the first. */
+    @Test
+    fun eachRigHasItsOwnBrake() {
+        val other = MockWebServer()
+        other.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                MockResponse().setBody("""{"enabled":true,"tools":[{"name":"den-andens","risk":"read","description":"d","enabled":true}]}""")
+        }
+        other.start()
+        try {
+            start()
+            openTools()
+            pullTheBrake()
+            val before = reads.get()
+            val a = dk.ternedal.modelrig.logic.RigTools.of(store.baseUrl!!, "token")
+            val b = dk.ternedal.modelrig.logic.RigTools.of(other.url("/").toString(), "token")
+            compose.runOnUiThread { b.open() }
+            compose.waitUntil("the other rig answers", 10_000) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); b.confirmed }
+            assertEquals("den-andens", b.registry!!.tools.single().name)
+            openTools() // and back to the first
+            assertTrue(a.changing)
+            assertTrue(shown(WAITING))
+            assertEquals("nothing is read under the change", before, reads.get())
+            mayAnswer.countDown()
+            until("Slået fra — intet tool kan køre")
+            assertFalse(a.registry!!.enabled)
+            assertTrue("the other one is not touched", b.registry!!.enabled)
+        } finally {
+            other.shutdown()
+        }
+    }
+
     // P2.2
 
     private fun askForAnUpdate() {
@@ -251,6 +315,122 @@ class SettingsKeepTheChatTest {
         assertFalse(shown("RAG · Til"))
     }
 
+    private fun conversation(source: String, title: String, at: Long): Long {
+        val db = ChatDb(context)
+        val id = db.newConversation(source, "m", title)
+        db.addMessage(id, "user", "Om $title")
+        db.writableDatabase.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf<Any>(at, id))
+        return id
+    }
+
+    /** P2.3a: a new one in the chat is another conversation too. */
+    @Test
+    fun aNewConversationDoesNotGetThem() {
+        conversation("rig", "Ferie", 1)
+        start("Om Ferie")
+        compose.onNodeWithText("RAG").performClick()
+        write("Kun til ferien")
+        more("Ny samtale")
+        until(START)
+        assertFalse(shown("Kun til ferien"))
+        assertFalse(shown("RAG · Til"))
+        menu("Modeller"); back(); until(START)
+        assertFalse(shown("Kun til ferien"))
+        // Nothing is left by asking for a new one in a new one.
+        write("Et nyt spørgsmål")
+        more("Ny samtale")
+        compose.waitForIdle()
+        assertTrue(shown("Et nyt spørgsmål"))
+    }
+
+    private fun send() = compose.onNodeWithContentDescription("Send").performClick()
+
+    /** P2.3b: written to the rig, and the rig is gone. Nothing was chosen, so nothing is sent. */
+    @Test
+    fun aDraftForTheRigIsNotSentToTheCloudUnasked() {
+        start()
+        write("Kun til riggen")
+        menu("Indstillinger")
+        until("Til chat →")
+        compose.onNodeWithText("Afbryd").performScrollTo().performClick()
+        compose.waitForIdle()
+        back()
+        until(START)
+        assertTrue(shown("Kun til riggen"))
+        send()
+        until("Kladden var til din rig")
+        compose.onNodeWithText("Behold kladden").performClick()
+        gone("Kladden var til din rig")
+        assertTrue("it is still a draft", shown("Kun til riggen"))
+        assertTrue("and the start screen is still there", shown(START))
+        send()
+        until("Kladden var til din rig") // and it is asked every time
+    }
+
+    @Test
+    fun norOneForTheCloudToTheRig() {
+        store.chatMode = "cloud"
+        start()
+        write("Kun til cloud")
+        menu("Indstillinger")
+        until("Til chat →")
+        compose.onNodeWithText("Ollama Cloud").performScrollTo().performClick()
+        until("Ryd")
+        compose.onNodeWithText("Ryd").performScrollTo().performClick()
+        compose.waitForIdle()
+        back()
+        until(START)
+        send()
+        until("Kladden var til cloud")
+    }
+
+    /** "Fortsæt" takes the draft along (#2788), and asks when that conversation has another source. */
+    @Test
+    fun continuingWithAnotherSourceAsks() {
+        conversation("cloud", "I skyen", 1)
+        conversation("rig", "Ferie", 2)
+        start("Om Ferie")
+        more("Ny samtale")
+        until("Fortsæt")
+        write("Skrevet til riggen")
+        compose.onNodeWithText("Ferie", substring = true).performClick()
+        until("Om Ferie")
+        assertTrue(shown("Skrevet til riggen"))
+        ChatDb(context).writableDatabase.execSQL("UPDATE conversation SET updated_at=3 WHERE title='I skyen'")
+        more("Ny samtale")
+        until("Fortsæt")
+        write("Også til riggen")
+        compose.onNodeWithText("I skyen", substring = true).performClick()
+        until("Om I skyen")
+        assertTrue(shown("Også til riggen"))
+        send()
+        until("Kladden var til din rig")
+    }
+
+    /** P2.1 under the running turn: the chat is not taken down, and the turn is not lost. */
+    @Test
+    fun theChoicesCanBeChangedWhileAnAnswerIsOnItsWay() {
+        start()
+        write("Et langsomt svar")
+        send()
+        compose.waitUntil("the rig is asked", 10_000) { asked.get() == 1 }
+        more("Hvad cloud må")
+        until("Stemmesvar fra cloud")
+        flip("Stemmesvar fra cloud")
+        flip("Dokumentuddrag må sendes til cloud")
+        compose.onNodeWithText("Luk").performClick()
+        gone("Luk")
+        mayAnswer.countDown()
+        compose.waitUntil("the answer comes to where it was asked for", 10_000) {
+            compose.onAllNodesWithText("Her er det.", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(listOf(true, true), listOf(store.voiceUsesCloud, store.allowRagCloud))
+        more("Kapaciteter")
+        compose.waitUntil("the chat itself has the new voice choice", 10_000) {
+            compose.onAllNodes(isToggleable() and androidx.compose.ui.test.isOn()).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     @Test
     fun theCloudChoicesAreAlsoInTheChat() {
         start()
@@ -291,6 +471,7 @@ class SettingsKeepTheChatTest {
 
     private companion object {
         const val START = "Hvad kan jeg hjælpe med?"
+        const val UNCONFIRMED = "Sidst kendt. Riggen har ikke bekræftet det."
         const val WAITING = "Venter på riggen…"
         val MENU = SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Menu")
     }

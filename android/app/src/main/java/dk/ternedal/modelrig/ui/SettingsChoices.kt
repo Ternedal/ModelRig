@@ -51,7 +51,7 @@ import dk.ternedal.modelrig.ui.theme.KalivTokens
 /** Said as narrowly as the routes are (TurnRouter, CloudFallbackPolicy); the switches decide no more than this. */
 internal object CloudChoiceText {
     fun stepsIn(on: Boolean) = if (on) {
-        "Slået til. Kan riggen ikke svare på en almindelig besked, sendes den til cloud uden billeder. Gælder ikke, når RAG eller Tools er slået til."
+        "Slået til. Kan riggen ikke svare på en almindelig besked, kan den blive sendt til cloud, uden billeder. Gælder ikke, når RAG eller Tools er slået til."
     } else {
         "Slået fra. Kaliv skifter ikke selv til cloud."
     }
@@ -60,9 +60,9 @@ internal object CloudChoiceText {
         if (on) "Slået til. Det, du siger, sendes som tekst til cloud." else "Slået fra. Stemmen bruger din rig."
 
     fun documents(on: Boolean) = if (on) {
-        "Slået til. Når cloud svarer og søger i dine dokumenter, får den de uddrag, der bliver fundet."
+        "Slået til. Når cloud svarer med dine dokumenter, finder riggen uddragene, og cloud får dem."
     } else {
-        "Slået fra. Uddrag fra søgning i dine dokumenter sendes ikke til cloud."
+        "Slået fra. Uddrag, riggen finder i dine dokumenter, sendes ikke til cloud."
     }
 
     const val ALWAYS = "Cloud får ikke samtalens tidligere beskeder. Værktøjer har deres egne regler på riggen, også for hvad cloud må se."
@@ -187,11 +187,10 @@ private fun RowText(title: String, under: String, modifier: Modifier) {
 /** The rig's tools, and the brake for all of them. What the switches show is the rig's own answer. */
 @Composable
 internal fun ToolControlDialog(store: TokenStore, onDismiss: () -> Unit) {
-    val rigTools = RigTools.shared
-    LaunchedEffect(Unit) { rigTools.open(RigTools.Rig(store.baseUrl ?: "", store.token)) }
+    val rigTools = remember { RigTools.of(store.baseUrl ?: "", store.token) }
+    LaunchedEffect(rigTools) { rigTools.open() }
     val registry = rigTools.registry
     val registryError = rigTools.error?.let { errorText(it) }
-    val registryBusy = rigTools.busy
     AlertDialog(
         onDismissRequest = { onDismiss() },
         confirmButton = {
@@ -208,7 +207,14 @@ internal fun ToolControlDialog(store: TokenStore, onDismiss: () -> Unit) {
                 if (reg == null && registryError == null) {
                     Text("Henter…", color = KalivTheme.colors.textMuted, fontSize = 13.sp)
                 }
-                if (reg != null && registryBusy) Text("Venter på riggen…", color = KalivTheme.colors.textMuted, fontSize = 13.sp)
+                if (!rigTools.busy && !rigTools.confirmed) {
+                    if (reg != null) {
+                        Text("Sidst kendt. Riggen har ikke bekræftet det.", color = KalivTheme.colors.amber, fontSize = 13.sp)
+                    }
+                    // Whatever the switches show, and also when there are none.
+                    TextButton(onClick = { rigTools.set(false, null) }) { Text("Slå alle værktøjer fra", color = KalivTheme.colors.signal) }
+                }
+                if (reg != null && rigTools.busy) Text("Venter på riggen…", color = KalivTheme.colors.textMuted, fontSize = 13.sp)
                 reg?.let { r ->
                     // The kill switch. Turning tools OFF is never
                     // confirmed and never delayed: an emergency
@@ -223,7 +229,7 @@ internal fun ToolControlDialog(store: TokenStore, onDismiss: () -> Unit) {
                         }
                         Switch(
                             checked = r.enabled,
-                            enabled = !registryBusy,
+                            enabled = !rigTools.changing,
                             onCheckedChange = { rigTools.set(it, null) },
                         )
                     }
@@ -256,7 +262,7 @@ internal fun ToolControlDialog(store: TokenStore, onDismiss: () -> Unit) {
                             }
                             Switch(
                                 checked = tool.enabled,
-                                enabled = !registryBusy && r.enabled,
+                                enabled = !rigTools.changing && r.enabled,
                                 onCheckedChange = { rigTools.set(it, tool.name) },
                             )
                         }

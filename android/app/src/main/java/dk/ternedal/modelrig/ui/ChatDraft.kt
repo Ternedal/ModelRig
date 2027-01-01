@@ -7,22 +7,53 @@ import androidx.compose.runtime.setValue
 /**
  * What is not sent yet, and how it was going to be sent. The chat is taken down while another screen
  * is shown, so this is kept above the screens: one goes to Indstillinger to allow something for the
- * question one is writing (P2.3 on #2820). It is for the conversation it was written in; choosing
- * another one in Samtaler clears it, as before.
+ * question one is writing (P2.3 on #2820).
+ *
+ * It belongs to the conversation it was written in. Another conversation does not get it, and a new
+ * one does not either. The one exception is "Fortsæt" on the start screen (#2788): what was written
+ * there has no conversation yet, and is taken along to the one that is chosen.
+ *
+ * It is also written to somebody. If that source is gone, or the conversation has another, the draft
+ * is [held]: it is not sent to the other one before the user has said so.
  */
 internal class ChatDraft {
-    var text by mutableStateOf("")
-    var picture by mutableStateOf<String?>(null)
+    private var written by mutableStateOf("")
+    private var attached by mutableStateOf<String?>(null)
+
+    var text: String
+        get() = written
+        set(value) { written = value; if (isEmpty) held = false }
+    var picture: String?
+        get() = attached
+        set(value) { attached = value; if (isEmpty) held = false }
     var documents by mutableStateOf(false)
     var documentSource by mutableStateOf<String?>(null)
 
-    /** The source and the model as the chat was left, and what was stored then. */
-    private class Left(val conversation: Long?, val mode: String, val storedMode: String, val model: String, val storedModel: String)
+    /** The source was changed under it, by something else than a choice of source. */
+    var held by mutableStateOf(false)
+        private set
+
+    private val isEmpty get() = written.isEmpty() && attached == null
+
+    /** How the chat was left. [mode] and [model] are null when its conversation was not on screen yet. */
+    private class Left(val conversation: Long?, val mode: String?, val model: String?)
     private var left: Left? = null
 
-    fun leave(conversation: Long?, mode: String, storedMode: String, model: String, storedModel: String) {
-        left = Left(conversation, mode, storedMode, model, storedModel)
+    // Chosen in another screen. A choice is a choice also when it is what was stored already.
+    private var chosenMode: String? = null
+    private var chosenModel: String? = null
+
+    fun leave(conversation: Long?, mode: String?, model: String?) {
+        left = Left(conversation, mode, model)
+        chosenMode = null
+        chosenModel = null
     }
+
+    fun choose(mode: String) { chosenMode = mode; release() }
+    fun chooseModel(model: String) { chosenModel = model }
+
+    fun hold() { held = !isEmpty }
+    fun release() { held = false }
 
     fun clear() {
         left = null
@@ -32,23 +63,26 @@ internal class ChatDraft {
         documentSource = null
     }
 
-    /** True when the chat comes back to the conversation it was left in. Anything else starts afresh. */
+    /** Taken along from the start screen; the documents are the new conversation's own. */
+    fun carry() { documentSource = null }
+
+    /** True when the chat comes back to the conversation it was left in, and as it was left. */
     fun returnTo(conversation: Long?): Boolean {
         if (left != null && left?.conversation != conversation) clear()
-        return left != null
+        return left?.mode != null
     }
 
-    /** As it was left, unless another was chosen meanwhile, or what it needs is gone. */
     fun mode(storedMode: String, hasRig: Boolean, hasCloud: Boolean): String {
-        val wanted = left?.takeIf { it.storedMode == storedMode }?.mode ?: storedMode
+        val wanted = chosenMode ?: left?.mode ?: storedMode
         val mode = when {
             hasRig && hasCloud -> wanted
             hasCloud -> "cloud"
             else -> "rig"
         }
         if (mode == "cloud") documents = false
+        if (mode != wanted) hold()
         return mode
     }
 
-    fun model(storedModel: String): String = left?.takeIf { it.storedModel == storedModel }?.model ?: storedModel
+    fun model(storedModel: String): String = chosenModel ?: left?.model ?: storedModel
 }

@@ -172,6 +172,7 @@ fun AppUi(
                     darkMode = darkMode,
                     onDark = { store.darkMode = it; darkMode = it },
                     onLookForUpdate = { lookForUpdate = true; screen = Screen.Chat },
+                    onChosen = { draft.choose(it) },
                 )
                 Screen.Chat -> ChatScreen(
                     store, db, openConvId, draft,
@@ -202,7 +203,7 @@ fun AppUi(
                     onActiveDeleted = { draft.clear(); openConvId = null },
                     onBack = { screen = Screen.Chat },
                 )
-                Screen.Models -> ModelsScreen(store, onBack = { screen = Screen.Chat })
+                Screen.Models -> ModelsScreen(store, onChosen = { draft.chooseModel(it) }, onBack = { screen = Screen.Chat })
                 Screen.RigStatus -> RigStatusScreen(store, onBack = { screen = Screen.Chat })
                 Screen.Memories -> PersonalMemoryScreen(store, onBack = { screen = Screen.Chat })
                 Screen.Devices -> DevicesScreen(
@@ -255,6 +256,7 @@ private fun SetupScreen(
     darkMode: Boolean,
     onDark: (Boolean) -> Unit,
     onLookForUpdate: () -> Unit,
+    onChosen: (String) -> Unit,
     pairingLink: dk.ternedal.modelrig.net.PairingLink? = null,
     onScanQr: (() -> Unit)? = null,
 ) {
@@ -273,9 +275,9 @@ private fun SetupScreen(
             if (access.any) TextButton(onClick = onDone) { Text("Til chat →", color = KalivTheme.colors.signal) }
         }
         Spacer(Modifier.height(22.dp))
-        RigCard(store, db, onConnected = { onAccessChanged(); onDone() }, onAccessChanged = onAccessChanged, pairingLink = pairingLink, onScanQr = onScanQr)
+        RigCard(store, db, onConnected = { onAccessChanged(); onChosen("rig"); onDone() }, onAccessChanged = onAccessChanged, pairingLink = pairingLink, onScanQr = onScanQr)
         Spacer(Modifier.height(13.dp))
-        CloudCard(store, db, onAccessChanged) { onAccessChanged(); onDone() }
+        CloudCard(store, db, onAccessChanged) { onAccessChanged(); onChosen("cloud"); onDone() }
         if (access.cloud) {
             Spacer(Modifier.height(13.dp))
             CloudChoices(store, hasRig = access.rig)
@@ -958,8 +960,11 @@ private fun ChatScreen(
     // D4 consent, persisted (2a trin 1): may RAG document content be sent to
     // a CLOUD model? Off -> the rig keeps document content local. Backed by
     // TokenStore so the choice survives restarts; toggled in the ⋮-menu.
-    var allowRagCloud by remember { mutableStateOf(store.allowRagCloud) }
-    var autoFallback by remember { mutableStateOf(store.autoCloudFallback) }
+    // All three are read again whenever one is changed, so none can be left behind.
+    var cloudChoicesRead by remember { mutableStateOf(0) }
+    val allowRagCloud = remember(cloudChoicesRead) { store.allowRagCloud }
+    val autoFallback = remember(cloudChoicesRead) { store.autoCloudFallback }
+    val voiceUsesCloud = remember(cloudChoicesRead) { store.voiceUsesCloud }
     var ragSources by remember { mutableStateOf(listOf<String>()) }
     var ragSourceFilter by draft::documentSource
     var ragSourceMenu by remember { mutableStateOf(false) }
@@ -967,7 +972,11 @@ private fun ChatScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var showCloudChoices by remember { mutableStateOf(false) }
     androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { draft.leave(convId, mode, store.chatMode, currentModel, store.model) }
+        onDispose {
+            // Not on screen yet: what is saved with it has not been read, so it is read next time.
+            val known = asLeft || !opening.closed
+            draft.leave(convId, mode.takeIf { known }, currentModel.takeIf { known })
+        }
     }
     // Beskeden der er valgt til en agent-plan (null = ingen). Saettes KUN af
     // et tryk i Kapaciteter; intet i send-stien roerer den.
@@ -1186,7 +1195,6 @@ private fun ChatScreen(
     // go to the cloud. That lets a spoken question be answered by a big model
     // (kimi-k2.6) instead of what fits in 12 GB of VRAM. Off by default: the
     // transcript would leave the house, and the local path is the private one.
-    var voiceUsesCloud by remember { mutableStateOf(store.voiceUsesCloud) }
 
     // Barge-in: let the user cut Kaliv off by speaking while she talks. Needs
     // echo cancellation on speaker (the mic hears Kaliv otherwise); trivially
@@ -1604,6 +1612,7 @@ private fun ChatScreen(
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         pendingImageError = null
+        val pickedIn = voiceNavigationRevision
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1614,6 +1623,7 @@ private fun ChatScreen(
                     android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
                 }
             }
+            if (voiceNavigationRevision != pickedIn) return@launch // another conversation since
             result.onSuccess { pendingImageB64 = it }
                 .onFailure { pendingImageError = safeErrorText(it, "Billedet kunne ikke vedhæftes.") }
         }
@@ -1760,9 +1770,12 @@ private fun ChatScreen(
             // the chip showing a stale model after a switch (Anders, 8/7).
             // What it was left with wins over what is saved with it, when one only was in another screen.
             if (!asLeft) {
+                val before = mode
                 if (meta.source == "cloud" && hasCloud) { mode = "cloud"; ragMode = false }
                 if (meta.source == "rag" && hasRig) { mode = "rig"; ragMode = true; if (meta.model.isNotBlank()) { currentModel = meta.model } }
                 if (meta.source == "rig" && hasRig) { mode = "rig"; ragMode = false; if (meta.model.isNotBlank()) { currentModel = meta.model } }
+                // What was written for the one is not sent to the other unasked.
+                if (mode != before) draft.hold()
             }
             // Cloud model always reflects the current default, even after
             // loading an old conversation.
@@ -1795,6 +1808,7 @@ private fun ChatScreen(
         if (messages.isNotEmpty()) listState.scrollToItem(messages.size - 1)
     }
 
+    var askAboutSource by remember { mutableStateOf(false) }
     val onSend: () -> Unit = onSend@{
         // U1-S3c (P1.1 on #2629, rev. 3): a message from the offline queue leaves the queue
         // only once this turn has been accepted for its conversation (below); any refusal on
@@ -1810,6 +1824,8 @@ private fun ChatScreen(
         if (rigDeleted || opening.closed) return@onSend
         // An open confirmation card blocks a new turn (desktop #933).
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@onSend
+        // A queued message is sent as itself, and is not the draft.
+        if (draft.held && fromQueue == null) { askAboutSource = true; return@onSend }
         val userMessageId = dk.ternedal.modelrig.net.ConversationClient.newMessageId()
         messages.add(Msg("user", t, clientMessageId = userMessageId)); input = taken.draftAfter; busy = true
         val turnStop = dk.ternedal.modelrig.logic.RecordedRigTurn.Stop()
@@ -2529,6 +2545,7 @@ private fun ChatScreen(
                         // already null (the switch effect does not run then).
                         overflow = false; voiceNavigationRevision++; stopVoiceTurn()
                         opening.none(); rigDeleted = false
+                        if (convId != null) draft.clear() // it was for the conversation that is left
                         messages.clear(); convId = null; onConvChanged(null)
                     })
                     DropdownMenuItem(text = { Text("Kapaciteter") }, onClick = { overflow = false; showCapSheet = true })
@@ -2706,13 +2723,13 @@ private fun ChatScreen(
                             paramsLabel = paramsLabelFor(it),
                         )
                     },
-                    onSelectRig = { mode = "rig"; store.chatMode = "rig" },
+                    onSelectRig = { mode = "rig"; store.chatMode = "rig"; draft.release() },
                     onSelectCloud = {
                         if (mode == "cloud") {
                             showSourceSheet = false
                             onOpenCloudPicker()
                         } else {
-                            mode = "cloud"; store.chatMode = "cloud"; ragMode = false
+                            mode = "cloud"; store.chatMode = "cloud"; ragMode = false; draft.release()
                         }
                     },
                     onSelectModel = { currentModel = it; store.model = it },
@@ -2767,8 +2784,8 @@ private fun ChatScreen(
                     voiceCloudAvailable = mode == "rig" && store.cloudKey != null,
                     voiceViaCloud = voiceUsesCloud,
                     onToggleVoiceCloud = { on ->
-                        voiceUsesCloud = on
                         store.voiceUsesCloud = on
+                        cloudChoicesRead++
                     },
                     onOpenVoice = {
                         showCapSheet = false
@@ -2918,7 +2935,7 @@ private fun ChatScreen(
                 },
                 onSwitchCloud = {
                     cloudOfferTaken = true
-                    mode = "cloud"; store.chatMode = "cloud"; ragMode = false
+                    mode = "cloud"; store.chatMode = "cloud"; ragMode = false; draft.release()
                 },
                 modifier = Modifier.padding(horizontal = 15.dp, vertical = 6.dp),
             )
@@ -3100,7 +3117,7 @@ private fun ChatScreen(
                             still = { withContext(Dispatchers.IO) { db.canContinue(offer) } },
                             // The same way in as from the list of conversations. The attempt makes
                             // sure it is read also when the id is the one already asked for.
-                            go = { onConvChanged(offer.id); openAttempt++ },
+                            go = { draft.carry(); onConvChanged(offer.id); openAttempt++ },
                         )
                     }
                 }
@@ -3282,6 +3299,30 @@ private fun ChatScreen(
                 // a big green yes next to a grey line is a dark pattern, and it is
                 // how people approve things they did not read.
                 if (showToolCtl) ToolControlDialog(store) { showToolCtl = false }
+                if (askAboutSource) {
+                    val cloud = mode == "cloud"
+                    AlertDialog(
+                        onDismissRequest = { askAboutSource = false },
+                        confirmButton = {
+                            TextButton(onClick = { askAboutSource = false; draft.release(); onSend() }) {
+                                Text(if (cloud) "Send til cloud" else "Send til riggen", color = KalivTheme.colors.signal)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { askAboutSource = false }) { Text("Behold kladden", color = KalivTheme.colors.textMuted) }
+                        },
+                        title = { Text(if (cloud) "Kladden var til din rig" else "Kladden var til cloud", color = KalivTheme.colors.textHigh) },
+                        text = {
+                            Text(
+                                (if (cloud) "Nu svarer Ollama Cloud. Beskeden" else "Nu svarer din rig. Beskeden") +
+                                    (if (pendingImageB64 != null) " og billedet" else "") +
+                                    (if (cloud) " forlader enheden, hvis du sender." else " sendes til den, hvis du sender."),
+                                color = KalivTheme.colors.textMuted,
+                            )
+                        },
+                        containerColor = KalivTheme.colors.surfaceHigh,
+                    )
+                }
                 if (showCloudChoices) {
                     AlertDialog(
                         onDismissRequest = { showCloudChoices = false },
@@ -3290,11 +3331,7 @@ private fun ChatScreen(
                         },
                         text = {
                             Column(Modifier.verticalScroll(rememberScrollState())) {
-                                CloudChoices(store, hasRig = true) {
-                                    autoFallback = store.autoCloudFallback
-                                    voiceUsesCloud = store.voiceUsesCloud
-                                    allowRagCloud = store.allowRagCloud
-                                }
+                                CloudChoices(store, hasRig = true) { cloudChoicesRead++ }
                             }
                         },
                         containerColor = KalivTheme.colors.surfaceHigh,
@@ -4383,7 +4420,7 @@ private fun AuditScreen(store: TokenStore, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ModelsScreen(store: TokenStore, onBack: () -> Unit) {
+private fun ModelsScreen(store: TokenStore, onChosen: (String) -> Unit, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val client = remember { ModelRigClient(store.baseUrl ?: "", store.token) }
 
@@ -4534,7 +4571,7 @@ private fun ModelsScreen(store: TokenStore, onBack: () -> Unit) {
                             if (m.name != store.model) {
                                 DropdownMenuItem(
                                     text = { Text("S\u00e6t som standard", fontSize = 13.sp) },
-                                    onClick = { rowMenuFor = null; store.model = m.name },
+                                    onClick = { rowMenuFor = null; store.model = m.name; onChosen(m.name) },
                                 )
                             }
                             DropdownMenuItem(
