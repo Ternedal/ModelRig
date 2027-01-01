@@ -3,12 +3,13 @@
 Én rækkefølge for dagen. Den peger på de prøver, der findes, og gentager dem ikke. Kriterierne er de fire i
 [#2264, 30/12](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237).
 
-> **Ikke kørt på riggen.** Alt her er **[repo]**: kittet er bygget og læst i CI, og kontrollen har bygget, startet og
-> stoppet prøven på en Windows-maskine i CI, uden model og telefon. En grøn kontrol siger, at prøven kan begynde. Den er
-> ikke et bevis, og ingen gate læser den.
+> **Ikke kørt på riggen.** Alt her er **[repo]**. Hvert kit bliver øvet, når det bygges: sidens blokke køres med det på en
+> Windows-maskine i CI, fra checkout til oprydning. Model, enhed og bestillingen af kittet er efterlignet dér. En grøn
+> øvelse siger, at prøven kan begynde. Den er ikke et bevis, og ingen gate læser den.
 
-**Dagen kan først lægges fast, når** der står én fuld SHA på #2275, som er reviewet og grøn og har begge prøver med:
-`docs/RIGDAG_HUKOMMELSE.md` og `docs/RIGDAG_SAMME_KALIV.md`.
+**Der er ingen dag, før alle U1–U5 er samlet** (Anders, 1/1-2027,
+[#2264](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8286670012)). Derefter vælges én fuld SHA på
+#2275. Den skal være reviewet og grøn og have hver prøve med i tabellen i afsnit 2.
 
 Kittet er **ikke en release**: der er intet tag og ingen updater, og releasens egne beviser skal tages på releasens
 egne filer.
@@ -40,7 +41,7 @@ $Dag = "C:\Rig\unified-$($Sha.Substring(0,10))"
 }
 ```
 
-Når kørslen er grøn på GitHub, hentes kittet, og riggen ses efter. Samme vindue:
+Det tager omkring et kvarter: kittet bygges og øves. Når kørslen er grøn på GitHub, hentes kittet, og riggen ses efter. Samme vindue:
 
 ```powershell
 & {
@@ -69,6 +70,9 @@ Spørger Windows Firewall, så tillad private netværk. Porte må gerne mangle d
 være stoppet, når prøven begynder. Modellens navn skal skrives, som det står i `ollama list`, også det efter kolon:
 prøven starter ikke med andet. Pakkerne til tale fylder meget; springes talen over, så udelad den anden liste og
 `--speech`.
+
+Mangler stemmen, så hent den fra den mappe, beskeden nævner, med prøvens Python:
+`& "$Dag\python\Scripts\python.exe" -m piper_tts.download_voices da_DK-talesyntese-medium`.
 
 ## 2. På dagen
 

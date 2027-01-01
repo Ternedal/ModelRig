@@ -677,11 +677,19 @@ check(re.findall(r"^\s*permissions:\s*\n((?:\s+\S.*\n)+?)\n", code + "\n", re.M)
 check(not re.search(r"secrets\.|gh release|git tag|git push|action-gh-release|: write", code), "it holds no secret and releases nothing")
 check(not re.search(r"^\s*(push|schedule|workflow_run|pull_request_target):", code, re.M), "it starts by hand or on its own pull request")
 checkouts = code.split("uses: actions/checkout@")[1:]
-check(len(checkouts) == 5 and all("persist-credentials: false" in part.split("- ")[0] for part in checkouts), "no checkout keeps a token")
+check(len(checkouts) == 6 and all("persist-credentials: false" in part.split("- ")[0] for part in checkouts), "no checkout keeps a token")
 check(code.count("ref: ${{ needs.which.outputs.sha }}") == 2, "both apps are built from the same SHA")
 scripts = re.findall(r"run: \|\n((?:(?: {10}.*)?\n)+)", code) + re.findall(r"run: ([^|\n].*)", code)
 check(len(scripts) >= 8 and not any("${{" in script for script in scripts), "no input is pasted into a shell command")
 check("name: kaliv-trial-kit-${{ needs.which.outputs.sha }}" in code, "the artefact is named after the SHA that was built")
+
+day = code[code.index("\n  rehearse-the-day:"):]
+check("needs: [which, kit]" in day and "name: kaliv-trial-kit-${{ needs.which.outputs.sha }}" in day and "-KitSha $env:SHA" in day,
+      "every kit is rehearsed, and it is that kit")
+check(not re.search(r"^ {4}(?:if|continue-on-error):|^ {6,8}(?:- )?(?:if|continue-on-error):", day, re.M), "the rehearsal is never left out, and its fault is the run's")
+played = code_of(ROOT / "tests/support/rehearse_unified_day/day.ps1")
+check('"$Root\\docs\\RIGDAG_UNIFIED.md"' in played and all(f"$Blocks[{n}]" in played for n in range(4)) and "$Blocks.Count -eq 4" in played,
+      "the rehearsal runs the page's own four blocks")
 
 # --- the page's commands fit the tools ----------------------------------------------------
 page = code_of(ROOT / "docs/RIGDAG_UNIFIED.md")
