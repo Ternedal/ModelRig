@@ -101,6 +101,10 @@ class TurnMessagesTest {
         assertEquals(listOf("system" to "KUN-RIGGEN") + many.takeLast(20), TurnMessages.of(store, false, many).chosen)
         val long = List(5) { "user" to "$it".repeat(10_000) }
         assertEquals(listOf("system" to "KUN-SKYEN") + long.takeLast(2), TurnMessages.of(store, false, long).cloud)
+        val atTheLimit = listOf("user" to "a".repeat(12_000), "user" to "b".repeat(12_000)) // 24,000 together
+        assertEquals(atTheLimit, TurnMessages.of(store, false, atTheLimit).chosen.drop(1))
+        val oneOver = listOf("user" to "a".repeat(12_001), atTheLimit[1])
+        assertEquals(atTheLimit.drop(1), TurnMessages.of(store, false, oneOver).chosen.drop(1))
         val one = listOf("user" to "x".repeat(30_000))
         assertEquals("the question itself is never cut", one, TurnMessages.of(store, false, one).cloud.drop(1))
     }
