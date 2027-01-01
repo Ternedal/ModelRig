@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        broken: [none, no-voice-list, wrong-event, no-sha, daily-data, wrong-folder, wrong-order]
+        broken: [none, no-documents, no-rehearsal-check, early-exit, blank-block, other-voice, other-cleanup, wrong-event, no-sha, daily-data]
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -41,7 +41,8 @@ jobs:
           BROKEN: ${{ matrix.broken }}
         run: |
           python -X utf8 probe.py
-          ./tests/support/rehearse_unified_day/day.ps1 -KitSha c46d1b7244addb3de34d6dc8861607ec5a26939f -Fetched "$env:RUNNER_TEMP\fetched"
-          $Red = $LASTEXITCODE -ne 0
+          ./tests/support/rehearse_unified_day/day.ps1 -KitSha c46d1b7244addb3de34d6dc8861607ec5a26939f -Fetched "$env:RUNNER_TEMP\fetched" -Receipt "$env:RUNNER_TEMP\rehearsed.json"
+          $Red = $LASTEXITCODE -ne 0 -or -not (Test-Path "$env:RUNNER_TEMP\rehearsed.json")
+          Write-Host "PROBE code=$LASTEXITCODE receipt=$(Test-Path "$env:RUNNER_TEMP\rehearsed.json")"
           Write-Host "PROBE $env:BROKEN red=$Red"
           exit $(if ($Red -eq ($env:BROKEN -ne "none")) { 0 } else { 1 })
