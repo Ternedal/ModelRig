@@ -29,9 +29,11 @@ on LAND or READY.
 The six conditions of ``check`` (ADR-SYS-006 D3):
 
 1. The pull request is open and its head is the SHA of the go.
-2. The go is on record for that SHA, names the one review it was given on,
-   has not been stopped, and is at most 24 hours old; that review is still
-   the verdict on the commit, and the go is not older than it.
+2. The go is on record for that SHA, in a comment that was not edited,
+   names the one review it was given on and the fingerprint of that review's
+   text, has not been stopped, and is at most 24 hours old; that review is
+   still the verdict on the commit, still reads as it did, and the go is
+   later than it.
 3. The newest review of that SHA from the owner's account ends with the
    verdict ACCEPT for it, in the fixed form. A later review without such a
    line, also one with no text of its own, may be a refusal in other words
@@ -52,21 +54,32 @@ The six conditions of ``check`` (ADR-SYS-006 D3):
    confirms it with ``--no-standstill``.
 
 The seven conditions of ``ready`` (ADR-SYS-006 D13): 1, 2, 3 and 6 as above;
-4, the qualification run of the push exists on the commit and no check on it
-is red so far; 5, it merges cleanly and contains main's tip; 7, it is a
-draft. Green checks are not among them: Stage B has not run on a draft.
+4, the qualification run of the push exists on the commit, and no check and
+no commit status on it is red so far; 5, it merges cleanly and contains
+main's tip; 7, it is a draft. Green checks are not among them: Stage B has
+not run on a draft.
+
+``go-line`` prints the line a lead writes when the owner has given the go on
+the newest review of the commit, with that review's id and the fingerprint
+of its text. It prints; it does not post.
 
 What is on record, and where. All are single lines, written by the
 repository owner's account (anybody can comment on a public repository, so
 lines from other accounts are ignored). That account is shared by the owner,
 the leads and the reviewer: the tool cannot tell who wrote a line.
 
-    LANDING-GO <full sha> review <id>       a comment on the pull request;
+    LANDING-GO <full sha> review <id> <sha256>
+                                            a comment on the pull request;
                                             its GitHub timestamp is the time
-                                            of the go, and <id> is the review
-                                            the owner gave it on
+                                            of the go, <id> is the review the
+                                            owner gave it on, and <sha256> is
+                                            the fingerprint of that review's
+                                            text as it read then. A go in a
+                                            comment that was edited is no go
     LANDING-STOP                            a later comment there; ends every
-                                            go given before it
+                                            go given before it. A later
+                                            comment that was edited counts as
+                                            one: it may have been a stop
     LANDING-VERDICT ACCEPT <full sha>       in a review of the pull request,
     LANDING-VERDICT NO-ACCEPT <full sha>    submitted on that same commit: the
                                             review's only verdict line, and
@@ -75,6 +88,11 @@ the leads and the reviewer: the tool cannot tell who wrote a line.
 
     python scripts/landing_go.py check --pr 2700 --sha <full sha> --no-standstill
     python scripts/landing_go.py ready --pr 2700 --sha <full sha> --no-standstill
+    python scripts/landing_go.py go-line --pr 2700 --sha <full sha>
+
+What the tool cannot see: who wrote a line, a comment that was deleted, and
+whether a review was edited before the go was written on it. After the go,
+an edit of the review changes its fingerprint, and the go is void.
 
 Exit codes: 0 = LAND or READY, 10 = WAIT, 20 = VOID, 1 = GitHub gave no
 usable answer, 2 = unusable arguments. Needs no token; GITHUB_TOKEN or
@@ -84,6 +102,7 @@ printed. Stdlib only.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -132,7 +151,7 @@ OK = "ok"
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _REUSE_MESSAGE = re.compile(r"^main run ([1-9][0-9]*)$")
-_GO = re.compile(r"^LANDING-GO ([0-9a-f]{40}) review ([1-9][0-9]*)\s*$", re.MULTILINE)
+_GO = re.compile(r"^LANDING-GO ([0-9a-f]{40}) review ([1-9][0-9]*) ([0-9a-f]{64})\s*$", re.MULTILINE)
 _STOP = re.compile(r"^LANDING-STOP\s*$", re.MULTILINE)
 _VERDICT = re.compile(r"^LANDING-VERDICT (ACCEPT|NO-ACCEPT) ([0-9a-f]{40})\s*$", re.MULTILINE)
 
@@ -204,28 +223,50 @@ def judge_head(pull: dict, sha: str) -> tuple[str, str]:
     return OK, f"open, head is {sha}"
 
 
+def body_hash(body: object) -> str:
+    """The fingerprint of what a review says: sha256 of its text as GitHub returns it."""
+    return hashlib.sha256((body if isinstance(body, str) else "").encode("utf-8")).hexdigest()
+
+
+def _edited(comment: dict) -> bool:
+    """Was this comment changed after it was written? GitHub moves updated_at when the text is edited."""
+    return _time(comment.get("updated_at")) != _time(comment.get("created_at"))
+
+
 def judge_go(comments: Sequence[dict], sha: str, now: datetime) -> tuple[str, str, dict]:
-    """The newest go for this SHA, unless a stop came after it or it is too old."""
+    """The newest go for this SHA, unless it was edited, a stop came after it or it is too old.
+
+    A comment can be edited. A go in a comment that was edited is no go: what stands
+    there now need not be what was written. A comment written after the go that was
+    edited counts as a stop: it may have been one before the edit.
+    """
     go_at: datetime | None = None
     go_id: object = None
-    go_review: int | None = None
+    go_named: tuple[int, str] | None = None
+    go_edited = False
     stopped_at: datetime | None = None
     for comment in sorted((c for c in comments if _owner(c)), key=lambda c: _time(c.get("created_at"))):
         body = comment.get("body") or ""
         created = _time(comment.get("created_at"))
-        named = sorted({int(on_review) for commit, on_review in _GO.findall(body) if commit == sha})
+        named = sorted({(int(on_review), digest) for commit, on_review, digest in _GO.findall(body) if commit == sha})
         if named:
             # a comment that names two reviews for one commit says nothing usable, and it is the newest word
-            go_at, go_id, go_review, stopped_at = created, comment.get("id"), named[0] if len(named) == 1 else None, None
+            go_at, go_id, go_named, stopped_at = created, comment.get("id"), named[0] if len(named) == 1 else None, None
+            go_edited = _edited(comment)
+        elif go_at is not None and _edited(comment):
+            stopped_at = created
         if _STOP.search(body) and go_at is not None:
             stopped_at = created  # also when the same comment carries both lines
-    facts = {"go_comment_id": go_id, "go_at": go_at.isoformat() if go_at else None, "go_review_id": go_review}
+    facts = {"go_comment_id": go_id, "go_at": go_at.isoformat() if go_at else None,
+             "go_review_id": go_named[0] if go_named else None, "go_review_sha256": go_named[1] if go_named else None}
     if go_at is None:
         return VOID, "no LANDING-GO for this commit from the owner's account on the pull request", facts
-    if go_review is None:
-        return VOID, f"the newest go for this commit (comment {go_id}) names more than one review", facts
+    if go_named is None:
+        return VOID, f"the newest go for this commit (comment {go_id}) names more than one review or more than one text", facts
+    if go_edited:
+        return VOID, f"the newest go for this commit (comment {go_id}) was edited after it was written", facts
     if stopped_at is not None:
-        return VOID, f"the go of {go_at.isoformat()} was stopped at {stopped_at.isoformat()}", facts
+        return VOID, f"the go of {go_at.isoformat()} was stopped at {stopped_at.isoformat()} (a stop, or a later comment that was edited)", facts
     age = now - go_at
     if age < -CLOCK_SKEW:
         raise GitHubError("the go is dated after the time of the check")
@@ -269,10 +310,11 @@ def judge_verdict(reviews: Sequence[dict], sha: str) -> tuple[str, str, dict]:
     newest_at = max(_time(r.get("submitted_at")) for r in said)
     newest = [r for r in said if _time(r.get("submitted_at")) == newest_at]  # at the same instant, every one counts
     words = [(r.get("id"), verdict_line(r.get("body") or "", sha)) for r in newest]
+    texts = {r.get("id"): body_hash(r.get("body")) for r in newest}
     refused = [review_id for review_id, word in words if word == "NO-ACCEPT"]
     unread = [review_id for review_id, word in words if word is None]
     if refused:
-        facts = {"review_id": refused[0], "review_verdict": "NO-ACCEPT", "verdict_at": newest_at.isoformat()}
+        facts = {"review_id": refused[0], "review_verdict": "NO-ACCEPT", "verdict_at": newest_at.isoformat(), "review_sha256": texts[refused[0]]}
         return WAIT, f"the newest verdict on this commit is NO-ACCEPT (review {_listed(refused)})", facts
     if unread:
         return WAIT, (f"the newest review of this commit (review {_listed(unread)}) does not end with one LANDING-VERDICT line for it; "
@@ -280,20 +322,24 @@ def judge_verdict(reviews: Sequence[dict], sha: str) -> tuple[str, str, dict]:
     if len(words) != 1:
         return WAIT, f"{len(words)} reviews of this commit accept it at the same instant; a go names one review", {"review_id": None}
     review_id = words[0][0]
-    facts = {"review_id": review_id, "review_verdict": "ACCEPT", "verdict_at": newest_at.isoformat()}
+    facts = {"review_id": review_id, "review_verdict": "ACCEPT", "verdict_at": newest_at.isoformat(), "review_sha256": texts[review_id]}
     return OK, f"ACCEPT in review {review_id} of {newest_at.isoformat()}", facts
 
 
 def bind_go(go: tuple[str, str, dict], verdict: tuple[str, str, dict]) -> tuple[str, str, dict]:
-    """A go is given on one review that the owner has seen (D4). It holds only while that review is the verdict."""
+    """A go is given on one review that the owner has seen (D4). It holds only while that review is the verdict,
+    reads as it did when the go was given on it, and is older than the go."""
     state, _, facts = go
-    named, counted, judged = facts.get("go_review_id"), verdict[2].get("review_id"), verdict[2].get("verdict_at")
+    named, digest = facts.get("go_review_id"), facts.get("go_review_sha256")
+    counted, judged, text = verdict[2].get("review_id"), verdict[2].get("verdict_at"), verdict[2].get("review_sha256")
     if state != OK or counted is None:
         return go
     if named != counted:
         return VOID, f"the go was given on review {named}; the verdict on this commit is now in review {counted}", facts
-    if _time(facts.get("go_at")) < _time(judged):
-        return VOID, f"the go of {facts.get('go_at')} is older than review {counted} of {judged}, which it names", facts
+    if digest != text:
+        return VOID, f"review {counted} does not read as it did when the go was given on it: it was edited, or the go names another text", facts
+    if not _time(facts.get("go_at")) > _time(judged):
+        return VOID, f"the go of {facts.get('go_at')} is not later than review {counted} of {judged}, which it names", facts
     return go
 
 
@@ -563,7 +609,7 @@ def _look_up(
     return {
         "pull": pull, "head": head, "go": bind_go(go, verdict), "verdict": verdict, "checks": checks,
         "behind": compare.get("behind_by") if isinstance(compare, dict) else None,
-        "standstill": judge_standstill(runs, issue["labels"], no_standstill), "tip": tip, "run": judge_run(current),
+        "standstill": judge_standstill(runs, issue["labels"], no_standstill), "tip": tip, "run": judge_run(current, status),
     }
 
 
@@ -625,7 +671,7 @@ def judge_draft(pull: dict) -> tuple[str, str]:
     return WAIT, "GitHub did not say whether the pull request is a draft"
 
 
-def judge_run(current: Current) -> tuple[str, str]:
+def judge_run(current: Current, status: object) -> tuple[str, str]:
     """The run of the push is there, and nothing on the commit is red so far (HANDOFF, lesson 8)."""
     if current.qualification_suite is None:
         return WAIT, "no qualification run on this commit yet; a draft made ready before that run exists can lose Stage B"
@@ -634,7 +680,9 @@ def judge_run(current: Current) -> tuple[str, str]:
         return WAIT, "red checks on this commit: " + _listed(red)
     if current.not_green:
         return WAIT, "workflow runs that did not end green: " + _listed(current.not_green)
-    return OK, "the qualification run of the push exists on this commit, and no check is red so far"
+    if isinstance(status, dict) and status.get("total_count") and status.get("state") not in {"success", "pending"}:
+        return WAIT, f"commit statuses on this commit are {status.get('state')!r}"
+    return OK, "the qualification run of the push exists on this commit, and no check or commit status is red so far"
 
 
 def ready(
@@ -670,6 +718,27 @@ def ready(
     ], READY)
 
 
+def go_line(pr: int, sha: str, *, fetch: Fetch | None = None, api_base: str = API_BASE, repository: str = REPOSITORY) -> tuple[str, str]:
+    """The line a lead writes when the owner has given the go on the newest review of this commit.
+
+    It is only put together here, from what GitHub says now: the commit, the id of the
+    review that accepts it, and the fingerprint of that review's text. Nothing is posted,
+    and the line is no go until it stands in a comment on the pull request.
+    """
+    fetch = fetch or http_fetch
+    root = f"{api_base}/repos/{repository}"
+    pull = fetch(f"{root}/pulls/{pr}")
+    if not isinstance(pull, dict):
+        raise GitHubError("unexpected answer for the pull request")
+    state, detail = judge_head(pull, sha)
+    if state != OK:
+        return state, detail
+    state, detail, facts = judge_verdict(_pages(fetch, f"{root}/pulls/{pr}/reviews"), sha)
+    if state != OK:
+        return state, detail
+    return OK, f"LANDING-GO {sha} review {facts['review_id']} {facts['review_sha256']}"
+
+
 def render(report: dict) -> str:
     lines = [f"{report['verdict']}  pull request #{report['pull_request']}  {report['sha']}",
              f"checked {report['checked_at']} against {BASE_BRANCH} {report['base_tip']}"]
@@ -702,11 +771,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     two.add_argument("--no-standstill", action="store_true",
                      help="the lead confirms that no freeze or stand-still of main is announced")
     two.add_argument("--json", action="store_true", help="print the report as JSON")
+    three = sub.add_parser("go-line", help="print the go line for the newest review of this commit; it is not posted")
+    three.add_argument("--pr", type=int, required=True)
+    three.add_argument("--sha", required=True, help="the full commit the owner gave the go for")
     args = parser.parse_args(argv)
     if args.pr <= 0 or not _SHA.match(args.sha):
         print("unusable arguments: --pr must be positive and --sha a full lower-case commit id", file=sys.stderr)
         return 2
     try:
+        if args.command == "go-line":
+            state, text = go_line(args.pr, args.sha)
+            print(text if state == OK else f"{state}  no go line: {text}")
+            return 0 if state == OK else EXIT[state]
         report = (ready if args.command == "ready" else check)(args.pr, args.sha, no_standstill=args.no_standstill)
     except GitHubError as exc:
         print(f"no verdict: {exc}", file=sys.stderr)

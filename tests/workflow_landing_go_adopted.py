@@ -62,7 +62,7 @@ def one_line(text: str) -> str:
 
 # The wording of the rule. Changing the rule is a decision: change this value in the same
 # change, and say in the record whose word it was. The test prints the new value.
-RULE_FINGERPRINT = "90762def574eee221f1573b602b5e76db0c377e4c4c837b427d81cb517467d68"
+RULE_FINGERPRINT = "eb40084a430cc7dde25aaa12d9de879fc13925aa72b7270da78bb0bd76a77872"
 
 SECTION_2, SECTION_3, SECTION_6, SECTION_7 = "## 2. Beslutninger", "## 3. Fravalgte alternativer", "## 6. Valg og Anders' svar", "## 7. Grundlag"
 POINTER = ('Ordet må også gives, før kørslen er grøn: "`Kør merge <fuld sha> når grøn`". Hvornår det må gives, hvad det dækker, '
@@ -116,16 +116,20 @@ CONTRACT: list[tuple[str, int, str]] = [
     ("D3 all six", 3, "**D3. Lead'en lander, når alle seks betingelser holder på samme SHA.**"),
     ("D3 looked up, never remembered", 3, "slår hver betingelse op via API umiddelbart før merge, aldrig fra hukommelsen:"),
     ("D3.1 head", 3, "1. PR'en er åben, og dens head er klartegnets SHA."),
-    ("D3.2 go", 3, "2. Klartegnet står på PR'en for den SHA, nævner det review, det er givet på, er ikke trukket tilbage og er højst 24 timer gammelt. "
-                   "Det review er stadig dommen på commit'en, og klartegnet er ikke ældre end det (D4)."),
+    ("D3.2 go", 3, "2. Klartegnet står på PR'en for den SHA i en kommentar, der ikke er rettet, nævner det review, det er givet på, og fingeraftrykket af reviewets tekst, "
+                   "er ikke trukket tilbage og er højst 24 timer gammelt. Det review er stadig dommen på commit'en, lyder stadig, som da klartegnet blev givet, "
+                   "og er ældre end klartegnet (D4)."),
     ("D3.3 verdict", 3, "3. Det nyeste review af den SHA slutter med `LANDING-VERDICT ACCEPT <fuld sha>` (D8)."),
     ("D3.4 checks", 3, "4. Hvert required check er `success` på den SHA, intet andet check er rødt, og Stage B har kørt (D11). "
                        "`skipped` tæller kun, hvor workflowet selv definerer det (docs-only)."),
     ("D3.5 mergeable", 3, "5. PR'en er ikke en kladde, er mergeable og indeholder `main`s tip (strict)."),
     ("D3.6 standstill", 3, "6. Der er ikke freeze, og `main` er ikke erklæret stillestående for en releasekandidat (D12)."),
     ("D3 nothing otherwise", 3, "Holder én betingelse ikke, sker der ingenting. Lead'en gætter ikke og lander ikke \"næsten\"."),
-    ("D4 with or after the verdict", 4, "Det gives sammen med eller efter ChatGPT's accept af indholdet på den fulde SHA, og stadig før kørslen er grøn."),
-    ("D4 names the review", 4, "Klartegnet nævner det review, det er givet på (D8)."),
+    ("D4 after the verdict", 4, "Det gives, efter at ChatGPT's accept af indholdet på den fulde SHA står på PR'en, og stadig før kørslen er grøn."),
+    ("D4 names the review and its text", 4, "Klartegnet nævner det review, det er givet på, og fingeraftrykket af reviewets tekst, som den lød (D8)."),
+    ("D4 an edited review", 4, "Rettes reviewet bagefter, passer fingeraftrykket ikke længere, og klartegnet er bortfaldet."),
+    ("D4 strictly after", 4, "Klartegnet skal være skrevet efter reviewet; står de to i samme sekund, gælder det ikke."),
+    ("D4 the lead compares", 4, "Lead'en skriver klartegnet med `go-line` og først, når reviewet på GitHub er den dom, Anders har givet den."),
     ("D4 a newer review", 4, "Kommer der et nyere review af samme commit, lander intet på det gamle klartegn: slutter det nye review med en dom, "
                              "er klartegnet bortfaldet, og slutter det uden, venter alt, til nogen har læst det."),
     ("D4 a review without text", 4, "Det gælder også et review uden egen tekst: det kan bære sine ord som kommentarer på linjer, og dem læser værktøjet ikke."),
@@ -134,9 +138,11 @@ CONTRACT: list[tuple[str, int, str]] = [
     ("D7 untouched", 7, "tag, release og fysisk validering kræver stadig hver deres klartegn."),
     ("D7 Kør is no go", 7, "`Kør` uden `merge` og SHA er stadig ikke et klartegn til landing."),
     ("D8 the owner's account", 8, "Tre linjer, hver på sin egen linje og skrevet fra repo-ejerens konto:"),
-    ("D8 the go line", 8, "| `LANDING-GO <fuld sha> review <review-id>` | Kommentar på PR'en, skrevet af den lead, der fik Anders' ord | Klartegnet, givet på det review (D4). "
-                          "GitHubs tidsstempel på kommentaren er klartegnets tidspunkt. Nævner én kommentar to reviews for samme SHA, er den ikke et klartegn |"),
-    ("D8 the stop line", 8, "| `LANDING-STOP` | Senere kommentar på PR'en | Ophæver ethvert klartegn givet før den (D5, D13) |"),
+    ("D8 the go line", 8, "| `LANDING-GO <fuld sha> review <review-id> <sha256>` | Kommentar på PR'en, skrevet af den lead, der fik Anders' ord | Klartegnet, givet på det review (D4). "
+                          "`<sha256>` er fingeraftrykket af reviewets tekst, som den lød. GitHubs tidsstempel på kommentaren er klartegnets tidspunkt. "
+                          "Er kommentaren rettet, er den ikke et klartegn. Nævner én kommentar to reviews eller to tekster for samme SHA, er den heller ikke et klartegn |"),
+    ("D8 the stop line", 8, "| `LANDING-STOP` | Senere kommentar på PR'en | Ophæver ethvert klartegn givet før den (D5, D13). "
+                            "En senere kommentar fra ejerens konto, der er rettet, tæller som et stop: den kan have været et |"),
     ("D8 the verdict line", 8, "| `LANDING-VERDICT ACCEPT <fuld sha>` eller `LANDING-VERDICT NO-ACCEPT <fuld sha>` | I ChatGPT's review, afgivet på netop den commit: "
                                "reviewets eneste domslinje og dets sidste linje, der siger noget | Dommen. Det nyeste review af commit'en gælder, også et uden egen tekst; "
                                "står to på samme tidspunkt, tæller ingen af dem som ACCEPT |"),
@@ -144,11 +150,16 @@ CONTRACT: list[tuple[str, int, str]] = [
     ("D8 prose is no verdict", 8, "En dom i prosa uden linjen tæller ikke."),
     ("D8 quoted or followed", 8, "En domslinje, der er citeret højere oppe i et review eller fulgt af mere tekst, tæller heller ikke: så skal reviewet læses."),
     ("D8 what the line is not", 8, "Den er ikke ejerens klartegn, ikke en tilladelse til at gøre en kladde klar, ikke en attest for CI og ikke en ret til at genbruge dommen på en anden SHA."),
-    ("D8 what the tool cannot see", 8, "Hvem der skrev en linje, kan det ikke se (afsnit 4)."),
+    ("D8 what the tool holds", 8, "Værktøjet håndhæver formen: kontoen, commit'en, at domslinjen er reviewets eneste og sidste, at klartegnet ikke er rettet, "
+                                  "nævner reviewet og dets tekst og er skrevet efter det."),
+    ("D8 what the tool cannot see", 8, "Tre ting kan det ikke se: hvem der skrev en linje, en kommentar, der er slettet, og om et review blev rettet, "
+                                       "før klartegnet blev skrevet på det (afsnit 4)."),
     ("D9 the content verdict is enough", 9, "`LANDING-VERDICT ACCEPT <fuld sha>` betyder derfor: indholdet er accepteret til landing på præcis denne commit, forudsat at alle checks er grønne på den."),
     ("D9 no second verdict", 9, "Der kræves ingen ny dom, når kørslen er blevet grøn."),
     ("D10 check", 10, "`check`: må der landes nu? Det slår de seks betingelser i D3 op og svarer LAND, WAIT eller VOID; lead'en lander kun på LAND."),
     ("D10 ready", 10, "`ready`: må kladden gøres klar? Det slår de syv betingelser i D13 op og svarer READY, WAIT eller VOID; lead'en gør kun klar på READY."),
+    ("D10 go-line", 10, "`go-line` skriver klartegnslinjen ud for det nyeste review af commit'en, med reviewets id og tekstens fingeraftryk; "
+                        "linjen er først et klartegn, når lead'en har skrevet den på PR'en."),
     ("D10 reads only", 10, "Værktøjet læser kun: det merger ikke, gør intet klar, kommenterer ikke og ændrer intet."),
     ("D11 Stage B by name", 11, "Kørt betyder admission-jobbet og hver af de otte shards, ved navn og netop én gang, alle grønne i den nyeste kvalifikationskørsel på commit'en."),
     ("D12 the label", 12, "Den markeres med labelen `main-standstill` på koordinationsissuet (#2275), sat af den, der erklærer releasekandidaten, og fjernet, når `main` åbner igen."),
@@ -158,7 +169,7 @@ CONTRACT: list[tuple[str, int, str]] = [
     ("D13.2 go", 13, "2. Klartegnet er gyldigt som i D3, punkt 2."),
     ("D13.3 verdict", 13, "3. Det nyeste review af SHA'en slutter med `LANDING-VERDICT ACCEPT <fuld sha>`. "
                           "Uden dom, med NO-ACCEPT eller med et nyere review uden domslinje bliver kladden ved at være kladde."),
-    ("D13.4 run", 13, "4. Pushets kvalifikationskørsel findes på commit'en, og intet check på den er rødt. "
+    ("D13.4 run", 13, "4. Pushets kvalifikationskørsel findes på commit'en, og intet check og ingen commit-status på den er rød. "
                       "En kladde, der gøres klar, før kørslen findes, kan miste Stage B (HANDOFF, lektie 8)."),
     ("D13.5 mergeable", 13, "5. PR'en er mergeable og indeholder `main`s tip (strict)."),
     ("D13.6 standstill", 13, "6. Der er ikke freeze, og `main` er ikke erklæret stillestående for en releasekandidat (D12)."),
@@ -171,10 +182,11 @@ CONTRACT: list[tuple[str, int, str]] = [
     ("D13 the window closes", 13, "Det lukkes uden landing, når `check` svarer VOID, når et check bliver rødt, eller når PR'en ikke er landet to timer efter, at den blev gjort klar."),
     ("D13 stop when it closes", 13, "Lead'en skriver da også `LANDING-STOP` på PR'en, så klartegnet ikke kan bruges senere, og intet andet sker uden et nyt ord fra Anders."),
     ("Q1", 0, "| Q1 | Gyldighed: 24 timer, kortere eller længere? | 24 timer. Dækker en nat, men ikke en weekend |"),
-    ("Q2", 0, "| Q2 | Må klartegnet gives før ACCEPT, eller først efter? | Afventer Anders' svar. Anbefaling efter review 6591099402: "
-              "først sammen med eller efter ACCEPT, på det review, og stadig før grøn (D4) |"),
+    ("Q2", 0, "| Q2 | Må klartegnet gives før ACCEPT, eller først efter? | Afventer Anders' svar. Anbefaling efter review 6591099402 og 6591515345: "
+              "først efter ACCEPT, på netop det review og den tekst, og stadig før grøn (D4) |"),
     ("Q3", 0, "| Q3 | Skal ordningen også gælde landingstog? | Ja, på togets egen SHA |"),
-    ("Q5", 0, "| Q5 | Er de tre linjer i D8 den rigtige form? | Ja. De gør opslaget ens hver gang og kan læses af enhver. Klartegnslinjen nævner efter review 6591099402 også reviewet |"),
+    ("Q5", 0, "| Q5 | Er de tre linjer i D8 den rigtige form? | Ja. De gør opslaget ens hver gang og kan læses af enhver. "
+              "Klartegnslinjen nævner efter review 6591099402 også reviewet og efter review 6591515345 fingeraftrykket af dets tekst |"),
     ("Q6", 0, "| Q6 | Er ChatGPT's accept af indholdet nok, når checks slås op mekanisk (D9)? | Ja. Ellers venter landingen stadig på, at Anders beder ChatGPT om den samlede ACCEPT |"),
     ("Q7", 0, "| Q7 | Hvordan markeres en stillestående `main`: label på #2275 (D12) eller `KALIV_FREEZE=1`? | Label. `KALIV_FREEZE=1` gør alle kladder røde og kan ikke læses af agenterne |"),
     ("Q8", 0, "| Q8 | Hvem lander om natten? | Den lead, der ejer landingen, ved sit eget planlagte opslag. En workflow, der selv merger, er et senere og større skridt |"),
@@ -256,8 +268,9 @@ tool_says = G.__doc__ or ""
 test_says = ast.get_docstring(ast.parse(text_of(HERE / "workflow_landing_go.py"))) or ""
 check(tool_says.startswith("ADR-SYS-006: ") and test_says.startswith("ADR-SYS-006: ") and "draft)" not in tool_says.splitlines()[0] + test_says.splitlines()[0],
       "the tool and its test do not say draft in their first line")
-check("LANDING-GO <full sha> review <id>" in tool_says and "ready --pr 2700 --sha <full sha> --no-standstill" in tool_says,
-      "the tool's own description gives the go line with its review, and the second question")
+check("LANDING-GO <full sha> review <id> <sha256>" in tool_says and "ready --pr 2700 --sha <full sha> --no-standstill" in tool_says
+      and "go-line --pr 2700 --sha <full sha>" in tool_says,
+      "the tool's own description gives the go line with its review and the fingerprint of its text, the second question, and the command that prints the line")
 
 # ------------------------------------------------------------- the tool, asked ---
 SHA, OTHER, TIP = "a" * 40, "b" * 40, "c" * 40
@@ -266,6 +279,9 @@ NOW = datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc)
 REQUIRED = ["exact-head-core", "test / test"]
 STAGE_B = [G.STAGE_B_ADMISSION, *sorted(G.STAGE_B_SHARD_CHECKS)]
 ACCEPT, REFUSE = f"LANDING-VERDICT ACCEPT {SHA}", f"LANDING-VERDICT NO-ACCEPT {SHA}"
+ACCEPTED = f"Ingen blokerende fund.\n\n{ACCEPT}\n"   # what review 21 says in the world below
+PRINT = G.body_hash(ACCEPTED)                          # the fingerprint of that text, which the go carries
+GO = f"LANDING-GO {SHA} review 21 {PRINT}"
 
 
 def stamp(hours: float) -> str:
@@ -281,8 +297,8 @@ def workflow(run_id: int, suite: int, path: str) -> dict:
             "run_started_at": stamp(3), "path": path, "name": path.rsplit("/", 1)[-1]}
 
 
-def comment(hours: float, body: str, who: str = "OWNER", comment_id: int = 12) -> dict:
-    return {"id": comment_id, "author_association": who, "created_at": stamp(hours), "body": body}
+def comment(hours: float, body: str, who: str = "OWNER", comment_id: int = 12, edited: float | None = None) -> dict:
+    return {"id": comment_id, "author_association": who, "created_at": stamp(hours), "updated_at": stamp(hours if edited is None else edited), "body": body}
 
 
 def review(hours: float, body: str, who: str = "OWNER", commit: str = SHA, review_id: int = 22) -> dict:
@@ -295,8 +311,8 @@ def world(draft: bool) -> dict:
     qualification += [run("stage-b-slices", 100, "skipped")] if draft else [run(name, 100) for name in STAGE_B]
     return {
         "pull": {"state": "open", "merged": False, "draft": draft, "mergeable": True, "base": {"ref": "main"}, "head": {"sha": SHA}},
-        "comments": [comment(1, f"Anders' ord 2/1 kl. 11:00.\n\nLANDING-GO {SHA} review 21\n", comment_id=11)],
-        "reviews": [review(2, f"Ingen blokerende fund.\n\n{ACCEPT}\n", review_id=21)],
+        "comments": [comment(1, f"Anders' ord 2/1 kl. 11:00.\n\n{GO}\n", comment_id=11)],
+        "reviews": [review(2, ACCEPTED, review_id=21)],
         "branch": {"commit": {"sha": TIP}, "protection": {"required_status_checks": {
             "contexts": list(REQUIRED), "checks": [{"context": name, "app_id": ACTIONS} for name in REQUIRED]}}},
         "check_runs": qualification + [run("test / test", 101), run(G.FREEZE_GUARD, 102)],
@@ -353,8 +369,16 @@ def set_run(name: str, **changes):
     return change
 
 
-def go(body: str, hours: float = 1):
-    return lambda state: state["comments"].__setitem__(0, comment(hours, body))
+def go(body: str, hours: float = 1, edited: float | None = None):
+    return lambda state: state["comments"].__setitem__(0, comment(hours, body, edited=edited))
+
+
+def says(body: str):
+    """Review 21 says this, and the go was given on exactly this text."""
+    def change(state: dict) -> None:
+        state["reviews"][0] = review(2, body, review_id=21)
+        state["comments"][0] = comment(1, f"LANDING-GO {SHA} review 21 {G.body_hash(body)}")
+    return change
 
 
 def drop_run(name: str):
@@ -373,14 +397,21 @@ BREAK_D3 = [
     ("D3.1 head", "the pull request is closed", lambda s: s["pull"].update(state="closed"), "1 head", G.VOID),
     ("D3.2 go", "no go on the pull request", lambda s: s["comments"].clear(), "2 go", G.VOID),
     ("D3.2 go", "a go that names no review", go(f"LANDING-GO {SHA}"), "2 go", G.VOID),
-    ("D3.2 go", "a go that names another review than the one that accepts", go(f"LANDING-GO {SHA} review 20"), "2 go", G.VOID),
-    ("D3.2 go", "a go that names two reviews", go(f"LANDING-GO {SHA} review 21\nLANDING-GO {SHA} review 20"), "2 go", G.VOID),
+    ("D3.2 go", "a go that names a review but not the fingerprint of its text", go(f"LANDING-GO {SHA} review 21"), "2 go", G.VOID),
+    ("D3.2 go", "a go that names another review than the one that accepts", go(f"LANDING-GO {SHA} review 20 {PRINT}"), "2 go", G.VOID),
+    ("D3.2 go", "a go that names two reviews", go(f"{GO}\nLANDING-GO {SHA} review 20 {PRINT}"), "2 go", G.VOID),
+    ("D3.2 go", "a go that names another text than the review has", go(f"LANDING-GO {SHA} review 21 {G.body_hash('Foreløbig note.')}"), "2 go", G.VOID),
+    ("D3.2 go", "the review was edited after the go, and still accepts", lambda s: s["reviews"][0].update(body="Rettet.\n\n" + ACCEPTED), "2 go", G.VOID),
+    ("D3.2 go", "the go stands in a comment that was edited", go(GO, 1, edited=0.5), "2 go", G.VOID),
+    ("D3.2 go", "an older comment was edited to carry the go", go(GO, 1.5, edited=0.2), "2 go", G.VOID),
     ("D3.2 go", "a go that was taken back", lambda s: s["comments"].append(comment(0.5, "LANDING-STOP")), "2 go", G.VOID),
-    ("D3.2 go", "a go more than 24 hours old", lambda s: (s["reviews"][0].update(submitted_at=stamp(30)), go(f"LANDING-GO {SHA} review 21", 24.01)(s)), "2 go", G.VOID),
-    ("D3.2 go", "a go older than the review it names", go(f"LANDING-GO {SHA} review 21", 3), "2 go", G.VOID),
-    ("D3.2 go", "a go from another account", lambda s: s["comments"].__setitem__(0, comment(1, f"LANDING-GO {SHA} review 21", who="CONTRIBUTOR")), "2 go", G.VOID),
+    ("D3.2 go", "a comment after the go was edited (it may have been a stop)", lambda s: s["comments"].append(comment(0.5, "Status.", edited=0.2)), "2 go", G.VOID),
+    ("D3.2 go", "a go more than 24 hours old", lambda s: (s["reviews"][0].update(submitted_at=stamp(30)), go(GO, 24.01)(s)), "2 go", G.VOID),
+    ("D3.2 go", "a go older than the review it names", go(GO, 3), "2 go", G.VOID),
+    ("D3.2 go", "a go written in the same second as the review it names", go(GO, 2), "2 go", G.VOID),
+    ("D3.2 go", "a go from another account", lambda s: s["comments"].__setitem__(0, comment(1, GO, who="CONTRIBUTOR")), "2 go", G.VOID),
     ("D3.3 verdict", "no review", lambda s: s["reviews"].clear(), "3 verdict", G.WAIT),
-    ("D3.3 verdict", "NO-ACCEPT in the review the go names", lambda s: s["reviews"][0].update(body=REFUSE), "3 verdict", G.WAIT),
+    ("D3.3 verdict", "NO-ACCEPT in the review the go names", says(REFUSE), "3 verdict", G.WAIT),
     ("D3.3 verdict", "a newer review that says something without a verdict line", lambda s: s["reviews"].append(review(0.2, "Der er et problem i D3.")), "3 verdict", G.WAIT),
     ("D3.3 verdict", "ACCEPT from another account", lambda s: s["reviews"][0].update(author_association="NONE"), "3 verdict", G.WAIT),
     ("D3.3 verdict", "ACCEPT in a review of another commit", lambda s: s["reviews"][0].update(commit_id=OTHER), "3 verdict", G.WAIT),
@@ -429,15 +460,21 @@ BREAK_D13 = [
     ("D13.1 head", "the head has moved", lambda s: s["pull"]["head"].update(sha=OTHER), "1 head", G.VOID),
     ("D13.2 go", "no go on the pull request", lambda s: s["comments"].clear(), "2 go", G.VOID),
     ("D13.2 go", "a go that was taken back", lambda s: s["comments"].append(comment(0.5, "LANDING-STOP")), "2 go", G.VOID),
-    ("D13.2 go", "a go more than 24 hours old", lambda s: (s["reviews"][0].update(submitted_at=stamp(30)), go(f"LANDING-GO {SHA} review 21", 24.01)(s)), "2 go", G.VOID),
-    ("D13.2 go", "a go that names another review than the one that accepts", go(f"LANDING-GO {SHA} review 20"), "2 go", G.VOID),
-    ("D13.2 go", "a go older than the review it names", go(f"LANDING-GO {SHA} review 21", 3), "2 go", G.VOID),
+    ("D13.2 go", "a go more than 24 hours old", lambda s: (s["reviews"][0].update(submitted_at=stamp(30)), go(GO, 24.01)(s)), "2 go", G.VOID),
+    ("D13.2 go", "a go that names another review than the one that accepts", go(f"LANDING-GO {SHA} review 20 {PRINT}"), "2 go", G.VOID),
+    ("D13.2 go", "a go older than the review it names", go(GO, 3), "2 go", G.VOID),
+    ("D13.2 go", "a go written in the same second as the review it names", go(GO, 2), "2 go", G.VOID),
+    ("D13.2 go", "the review was edited after the go, and still accepts", lambda s: s["reviews"][0].update(body="Rettet.\n\n" + ACCEPTED), "2 go", G.VOID),
+    ("D13.2 go", "the go stands in a comment that was edited", go(GO, 1, edited=0.5), "2 go", G.VOID),
+    ("D13.2 go", "a comment after the go was edited (it may have been a stop)", lambda s: s["comments"].append(comment(0.5, "Status.", edited=0.2)), "2 go", G.VOID),
     ("D13.3 verdict", "no review", lambda s: s["reviews"].clear(), "3 verdict", G.WAIT),
-    ("D13.3 verdict", "NO-ACCEPT in the review the go names", lambda s: s["reviews"][0].update(body=REFUSE), "3 verdict", G.WAIT),
+    ("D13.3 verdict", "NO-ACCEPT in the review the go names", says(REFUSE), "3 verdict", G.WAIT),
     ("D13.3 verdict", "a newer review without a verdict line", lambda s: s["reviews"].append(review(0.2, "Der er et problem i D3.")), "3 verdict", G.WAIT),
     ("D13.3 verdict", "an ACCEPT that is followed by more text", lambda s: s["reviews"][0].update(body=ACCEPT + "\n\nMen vent med at gøre den klar."), "3 verdict", G.WAIT),
     ("D13.4 run", "the run of the push is not there yet", lambda s: s["workflow_runs"].pop(0), "4 run", G.WAIT),
     ("D13.4 run", "a check on the commit is red", set_run("test / test", conclusion="failure"), "4 run", G.WAIT),
+    ("D13.4 run", "a commit status on the commit is red", lambda s: s["status"].update(state="failure", total_count=1), "4 run", G.WAIT),
+    ("D13.4 run", "a commit status on the commit is in error", lambda s: s["status"].update(state="error", total_count=1), "4 run", G.WAIT),
     ("D13.5 mergeable", "a conflict with main", lambda s: s["pull"].update(mergeable=False), "5 mergeable", G.VOID),
     ("D13.5 mergeable", "behind main's tip", lambda s: s["compare"].update(behind_by=1), "5 mergeable", G.VOID),
     ("D13.6 standstill", "the label of D12 on #2275", lambda s: s["issue"]["labels"].append({"name": "main-standstill"}), "6 standstill", G.WAIT),
@@ -452,8 +489,16 @@ report = ask("ready", lambda s: s["reviews"].append(review(0.2, REFUSE)))
 check(report["verdict"] == G.VOID, "D13.3 verdict: a NO-ACCEPT after the go: VOID, the draft stays a draft")
 check({clause for clause, *_ in BREAK_D13} == {name for name, number, _ in CONTRACT if name.startswith("D13.")},
       "each of the seven conditions of D13 was broken at least once, and no other")
-check(ask("ready", set_run("test / test", conclusion=None, status="in_progress"))["verdict"] == G.READY,
-      "D13: green checks are not asked for before a draft is made ready; a check still running does not hold it back")
+check(ask("ready", set_run("test / test", conclusion=None, status="in_progress"))["verdict"] == G.READY
+      and ask("ready", lambda s: s["status"].update(state="pending", total_count=1))["verdict"] == G.READY,
+      "D13: green checks are not asked for before a draft is made ready; a check or a commit status still running does not hold it back")
+check(ask("check", lambda s: s["status"].update(state="failure", total_count=1))["verdict"] == G.WAIT,
+      "and the red commit status that holds a draft back also keeps `check` from LAND: the two questions see the same red")
+state, line = G.go_line(PR, SHA, fetch=github(world(False)))
+check(state == G.OK and line == GO and ask("check", go(line))["verdict"] == G.LAND,
+      "D10 go-line: the line the tool prints for the accepting review is the go of the world, and written as a comment it lands")
+state, line = G.go_line(PR, SHA, fetch=github({**world(False), "reviews": [review(2, REFUSE, review_id=21)]}))
+check(state == G.WAIT and "LANDING-GO" not in line, "D10 go-line: no line is printed for a review that refuses")
 
 print("4. the rewrites of review 6591099402, and some more: each is refused")
 REWRITES = [
@@ -465,8 +510,18 @@ REWRITES = [
      "| Ja. Ellers venter landingen stadig på, at Anders beder ChatGPT om den samlede ACCEPT |", "| Nej. Der kræves en ny samlet ACCEPT, når kørslen er grøn |"),
     ("D9 asks for a second verdict after green", "D9 no second verdict",
      "Der kræves ingen ny dom, når kørslen er blevet grøn.", "Der kræves en ny dom, når kørslen er blevet grøn."),
-    ("D4 lets the go come before the verdict", "D4 with or after the verdict",
-     "Det gives sammen med eller efter ChatGPT's accept af indholdet på den fulde SHA, og stadig før kørslen er grøn.", "Det må gives, før ChatGPT's accept foreligger."),
+    ("D4 lets the go come before the verdict", "D4 after the verdict",
+     "Det gives, efter at ChatGPT's accept af indholdet på den fulde SHA står på PR'en, og stadig før kørslen er grøn.", "Det må gives, før ChatGPT's accept foreligger."),
+    ("review 6591515345: D4 lets an edited review keep the go", "D4 an edited review",
+     "Rettes reviewet bagefter, passer fingeraftrykket ikke længere, og klartegnet er bortfaldet.", "Rettes reviewet bagefter, gælder klartegnet fortsat."),
+    ("review 6591515345: D4 takes the same second for proof of order", "D4 strictly after",
+     "står de to i samme sekund, gælder det ikke.", "står de to i samme sekund, gælder det."),
+    ("review 6591515345: D8 lets an edited comment be a go", "D8 the go line",
+     "Er kommentaren rettet, er den ikke et klartegn.", "Er kommentaren rettet, er den stadig et klartegn."),
+    ("review 6591515345: D13 lets a red commit status pass", "D13.4 run",
+     "og intet check og ingen commit-status på den er rød.", "og intet check på den er rødt."),
+    ("D8 lets an edited later comment stand", "D8 the stop line",
+     "En senere kommentar fra ejerens konto, der er rettet, tæller som et stop: den kan have været et |", "En senere kommentar, der er rettet, ændrer intet |"),
     ("D2 lets a clean sync keep the go", "D2 no clean sync", 'Der er ingen undtagelse for en "ren" synk i denne udgave.', 'En "ren" synk bevarer klartegnet.'),
     ("D3 says five of six are enough", "D3 all six", "når alle seks betingelser holder på samme SHA", "når fem af seks betingelser holder på samme SHA"),
     ("D3.2 gives the go a week", "D3.2 go", "højst 24 timer gammelt", "højst 168 timer gammelt"),
@@ -477,10 +532,10 @@ REWRITES = [
     ("D13 sets the release label for a landing window", "D13 not the release label", "Labelen `main-standstill` sættes ikke:", "Labelen `main-standstill` sættes:"),
     ("D13 lands without asking `check`", "D13 lands only on LAND", "og lander først, når `check` svarer LAND (D3).", "og lander, når Stage B er i gang."),
     ("D8 counts lines from any account", "D8 other accounts", "Linjer fra andre konti tæller ikke, hverken for eller imod", "Linjer fra andre konti tæller med"),
-    ("D8 drops the review from the go line", "D8 the go line", "`LANDING-GO <fuld sha> review <review-id>`", "`LANDING-GO <fuld sha>`"),
+    ("D8 drops the fingerprint from the go line", "D8 the go line", "`LANDING-GO <fuld sha> review <review-id> <sha256>`", "`LANDING-GO <fuld sha> review <review-id>`"),
     ("D10 lets the tool merge", "D10 reads only", "det merger ikke, gør intet klar, kommenterer ikke og ændrer intet", "det merger selv på LAND"),
     ("D7 takes Kør for a go", "D7 Kør is no go", "`Kør` uden `merge` og SHA er stadig ikke et klartegn til landing.", "`Kør` uden `merge` og SHA er også et klartegn til landing."),
-    ("Q2 is answered for the owner", "Q2", "| Afventer Anders' svar. Anbefaling efter review 6591099402:", "| Ja:"),
+    ("Q2 is answered for the owner", "Q2", "| Afventer Anders' svar. Anbefaling efter review 6591099402 og 6591515345:", "| Ja:"),
     ("Q9 is answered for the owner", "Q9", "| Afventer Anders' svar. Anbefaling: ja,", "| Ja,"),
 ]
 for what, clause, old, new in REWRITES:
@@ -525,26 +580,29 @@ check(early["verdict"] == G.LAND and early["review_id"] == 21, "an ACCEPT given 
 
 print("5. the three lines are the ones the tool reads, in the form the record gives")
 flat_adr = one_line(ADR)
-check(all(name in flat_adr for name in ("`LANDING-GO <fuld sha> review <review-id>`", "`LANDING-STOP`", "`LANDING-VERDICT ACCEPT <fuld sha>`", "`LANDING-VERDICT NO-ACCEPT <fuld sha>`")),
+check(all(name in flat_adr for name in ("`LANDING-GO <fuld sha> review <review-id> <sha256>`", "`LANDING-STOP`", "`LANDING-VERDICT ACCEPT <fuld sha>`", "`LANDING-VERDICT NO-ACCEPT <fuld sha>`")),
       "the record names the three lines")
 
 
-def go_state(body: str, hours: float = 1, who: str = "OWNER") -> str:
-    return G.judge_go([comment(hours, body, who=who)], SHA, NOW)[0]
+def go_state(body: str, hours: float = 1, who: str = "OWNER", edited: float | None = None) -> str:
+    return G.judge_go([comment(hours, body, who=who, edited=edited)], SHA, NOW)[0]
 
 
 def verdict_state(body: str, who: str = "OWNER", commit: str = SHA) -> str:
     return G.judge_verdict([review(2, body, who=who, commit=commit)], SHA)[0]
 
 
-check(go_state(f"Anders' ord 2/1 kl. 11:00.\nLANDING-GO {SHA} review 21") == G.OK, "LANDING-GO with the full commit id and the review, on a line of its own, is a go")
-check(go_state(f"`LANDING-GO {SHA} review 21`") == G.VOID and go_state(f"**LANDING-GO {SHA} review 21**") == G.VOID
-      and go_state(f"Kør merge {SHA} når grøn") == G.VOID and go_state(f"LANDING-GO {SHA}") == G.VOID,
-      "in backticks, in bold, as the owner's sentence alone, or without the review it is not")
-check(go_state(f"LANDING-GO {SHA} review 21", who="CONTRIBUTOR") == G.VOID and go_state(f"LANDING-GO {OTHER} review 21") == G.VOID, "nor from another account, nor for another commit")
-check(G.judge_go([comment(1, f"LANDING-GO {SHA} review 21"), comment(0.5, "LANDING-STOP")], SHA, NOW)[0] == G.VOID, "LANDING-STOP after it takes the go away")
-check(go_state(f"LANDING-GO {SHA} review 21", hours=24.01) == G.VOID and go_state(f"LANDING-GO {SHA} review 21", hours=24) == G.OK
-      and G.MAX_GO_AGE.total_seconds() == 24 * 3600, "a go is good for 24 hours (Q1)")
+check(go_state(f"Anders' ord 2/1 kl. 11:00.\n{GO}") == G.OK, "LANDING-GO with the full commit id, the review and the fingerprint of its text, on a line of its own, is a go")
+check(go_state(f"`{GO}`") == G.VOID and go_state(f"**{GO}**") == G.VOID and go_state(f"Kør merge {SHA} når grøn") == G.VOID
+      and go_state(f"LANDING-GO {SHA}") == G.VOID and go_state(f"LANDING-GO {SHA} review 21") == G.VOID,
+      "in backticks, in bold, as the owner's sentence alone, without the review or without the fingerprint it is not")
+check(go_state(GO, who="CONTRIBUTOR") == G.VOID and go_state(f"LANDING-GO {OTHER} review 21 {PRINT}") == G.VOID, "nor from another account, nor for another commit")
+check(go_state(GO, edited=0.5) == G.VOID, "nor in a comment that was edited after it was written")
+check(G.judge_go([comment(1, GO), comment(0.5, "LANDING-STOP")], SHA, NOW)[0] == G.VOID, "LANDING-STOP after it takes the go away")
+check(G.judge_go([comment(1, GO), comment(0.5, "Status.", edited=0.2)], SHA, NOW)[0] == G.VOID
+      and G.judge_go([comment(1, GO), comment(0.5, "Status.")], SHA, NOW)[0] == G.OK, "and so does a later comment that was edited, but not one that was left as written")
+check(go_state(GO, hours=24.01) == G.VOID and go_state(GO, hours=24) == G.OK and G.MAX_GO_AGE.total_seconds() == 24 * 3600, "a go is good for 24 hours (Q1)")
+check(len(PRINT) == 64 and G.body_hash(ACCEPTED) == PRINT and G.body_hash(ACCEPTED + "\n") != PRINT, "the fingerprint is sha256 of the review's text: one more line end, and it is another")
 check(verdict_state(f"Ingen blokerende fund.\n\n{ACCEPT}") == G.OK, "LANDING-VERDICT ACCEPT with the full commit id as the last line of the review is the verdict")
 check(verdict_state(f"### ACCEPT — PR #1\n\nIngen blokerende fund.\n\n**ACCEPT — `{SHA}`**") == G.WAIT, "a review in the form used until now, without the line, is not: the tool waits")
 check(verdict_state(f"**{ACCEPT}**") == G.WAIT and verdict_state(f"`{ACCEPT}`") == G.WAIT and verdict_state(f"LANDING-VERDICT ACCEPT `{SHA}`") == G.WAIT,
