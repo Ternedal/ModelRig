@@ -9,6 +9,10 @@ worker's is started in one way, both are written out below to the last character
 it is right. Every line that names an installer has to be an installation in that way, and the workflows that install
 the worker's packages are listed by name, so that none can leave the list unseen.
 
+An installation is more than its command, so where it stands is held to as well: which keys its job and its step
+may have, which variables, and which lines may come before it. And a workflow that others call is only as good as
+the one that calls it for a pull request, so that one is named too.
+
 Not seen: a program that installs packages without the workflow naming an installer or a list, and a job's own `if:`.
 
 Run: python3 tests/workflow_dependency_triggers.py
@@ -30,8 +34,19 @@ KNOWN = {
     "ci.yml", "exact-head-qualification.yml", "personal-memory-trial-windows.yml", "release-build-rehearsal.yml",
     "rig-simulator.yml", "t038-home-assistant-e2e.yml", "t038-home-rig-runtime.yml", "t038-operator-router.yml", "trial-kit.yml",
 }
-# Installs them, and is not for pull requests. What starts it, as it stands there.
-ELSEWHERE = {"build-and-release.yml": '  push:\n    tags:\n      - "v*"\n  workflow_dispatch:\n'}
+# Of those, the ones that others call, and who does it for every pull request.
+CALLED_BY = {"_tests.yml": "ci.yml", "_stage_b_slices.yml": "exact-head-qualification.yml"}
+# And the one that is not for pull requests: all that starts it, as it stands there.
+ELSEWHERE = {"build-and-release.yml": """on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      force_full_matrix:
+        description: "Byg Windows-jar + server-exes, selv hvis intet er ændret"
+        type: boolean
+        default: true"""}
 
 # --- how packages are installed ------------------------------------------------------------
 INSTALLER = re.compile(r"(?<![\w.])(?:pip[\d.]*|pipx|pipenv|uvx?|poetry|pdm|hatch|conda|mamba|micromamba|easy_install|ensurepip|get-pip)(?!\w)", re.I)
@@ -42,6 +57,18 @@ INSTALL = re.compile(
     r'(?:if ! PIP_PROGRESS_BAR=off )?(?:(?:python|& "\$env:RUNNER_TEMP\\venv\\Scripts\\python\.exe") -m )?'
     rf'pip install(?: (?:{FLAG}|{LIST}|{TOOL}))+(?: >"\$log" 2>&1; then)?')
 A_LIST = re.compile(r"[\w.*?\[\]$(){}-]*requirements[\w.*?\[\]$(){}-]*\.txt", re.I)
+
+# --- where it may stand ----------------------------------------------------------------------
+JOB_KEYS = {"name", "runs-on", "if", "needs", "strategy", "timeout-minutes", "permissions", "concurrency", "outputs", "env", "steps"}
+STEP_KEYS = {"name", "id", "if", "shell", "env", "run"}
+VARIABLES = {"EXPECTED_BUILD_SHA", "KALIV_TRIAL_MUST_RUN", "PYTHONUTF8"}
+BEFORE = {  # in the same run, before the installation
+    '$ErrorActionPreference = "Stop"', 'python -m venv "$env:RUNNER_TEMP\\venv"', 'log="$RUNNER_TEMP/browser-use-install.log"',
+    "$actual = (git rev-parse HEAD).Trim()", "$env:GITHUB_SHA = $actual",
+    'if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_BUILD_SHA) { throw "worker package checkout identity mismatch" }',
+}
+# What pip takes from its surroundings, and what one step leaves for the next.
+SETTING = re.compile(r"PIP_(?!PROGRESS_BAR=off python -m pip install )\w*|GITHUB_ENV|GITHUB_PATH|set-env|add-path", re.I)
 
 # --- how a workflow is started ---------------------------------------------------------------
 TOP = re.compile(r"(name|run-name|on|permissions|concurrency|env|defaults|jobs):(?: .*)?")
@@ -106,6 +133,69 @@ def commands(jobs: list[str]) -> tuple[list[str], list[str]]:
     return run, rest
 
 
+def keys(lines: list[str], at: int, allowed: set[str], where: str) -> None:
+    """Holds the keys at this depth to the list, and the variables under env: to theirs."""
+    under = ""
+    for line in lines:
+        depth = len(line) - len(line.lstrip(" "))
+        if depth == at:
+            key = re.match(r" *([\w-]+):(.*)", line)
+            if not key or key[1] not in allowed:
+                raise Odd(f"{where} has {line.strip()[:60]!r}")
+            under = key[1]
+            if under == "env" and key[2].strip():
+                raise Odd(f"{where} has variables in another way: {line.strip()[:60]!r}")
+        elif depth < at:
+            raise Odd(f"{where} is set in another way: {line.strip()[:60]!r}")
+        elif under == "env":
+            name = re.match(r" *(\w+): ", line)
+            if depth != at + 2 or not name or name[1] not in VARIABLES:
+                raise Odd(f"{where} has the variable {line.strip()[:60]!r}")
+
+
+def place(found: dict[str, list[str]]) -> None:
+    """Holds every job that installs, and the step that does it, to the one way of setting them up."""
+    jobs: list[list[str]] = []
+    for line in found["jobs"][1:]:
+        if re.fullmatch(r"  [\w-]+:", line):
+            jobs.append([])
+        elif not jobs or not line.startswith("    "):
+            raise Odd(f"a job in another way: {line[:60]!r}")
+        else:
+            jobs[-1].append(line)
+    for job in jobs:
+        if not any(INSTALLER.search(line) for line in job):
+            continue
+        for key in ("env", "defaults"):
+            if key in found:
+                raise Odd(f"{key}: for the whole workflow")
+        for line in job:
+            if setting := SETTING.search(line):
+                raise Odd(f"changes how packages are installed: {setting[0]}")
+        if "    steps:" not in job:
+            raise Odd("a job without plain steps:")
+        start = job.index("    steps:") + 1
+        end = next((n for n in range(start, len(job)) if not job[n].startswith("      ")), len(job))
+        keys(job[:start] + job[end:], 4, JOB_KEYS, "the job")
+        steps: list[list[str]] = []
+        for line in job[start:end]:
+            if line.startswith("      - "):
+                steps.append(["        " + line[8:]])
+            elif not steps or not line.startswith("        "):
+                raise Odd(f"a step in another way: {line[:60]!r}")
+            else:
+                steps[-1].append(line)
+        for step in steps:
+            if not any(INSTALLER.search(line) for line in step):
+                continue
+            keys(step, 8, STEP_KEYS, "the step")
+            run, _ = commands(step)
+            last = max((n for n, line in enumerate(run) if INSTALL.fullmatch(line)), default=-1)
+            for line in run[:last + 1]:
+                if line not in BEFORE and not INSTALL.fullmatch(line):
+                    raise Odd(f"before the installation: {line[:100]!r}")
+
+
 def installs(found: dict[str, list[str]]) -> set[str]:
     """The worker's lists that are named; Odd for an installer that is used in any other way than the one."""
     run, rest = commands(found["jobs"])
@@ -116,6 +206,7 @@ def installs(found: dict[str, list[str]]) -> set[str]:
     for line in rest:
         if INSTALLER.search(line):
             raise Odd(f"an installer outside a plain run: {line.strip()[:100]!r}")
+    place(found)
     text = "\n".join([*run, *rest])
     names = set(A_LIST.findall(text)) - {path.rsplit("/", 1)[-1] for path in OTHERS}
     if names - LISTS:
@@ -183,11 +274,16 @@ def verdict(name: str, flows: dict[str, str]) -> str | None:
             return None
         on = parts(flows[name])["on"]
         if name in ELSEWHERE:
-            return "" if "\n".join(on).startswith("on:\n" + ELSEWHERE[name]) and set(events(on)) == {"push", "workflow_dispatch"} else \
-                "is no longer started as it is written here"
+            return "" if "\n".join(on) == ELSEWHERE[name] else "is no longer started as it is written here"
         when = events(on)
         if "pull_request" not in when:
-            return "" if set(when) == {"workflow_call"} else "installs the packages, and no pull request starts it"
+            caller = CALLED_BY.get(name)
+            if set(when) != {"workflow_call"} or caller not in flows:
+                return "installs the packages, and no pull request starts it"
+            other = parts(flows[caller])
+            if "pull_request" not in events(other["on"]) or f"    uses: ./.github/workflows/{name}" not in other["jobs"]:
+                return f"is no longer called by {caller} for pull requests"
+            return verdict(caller, flows) and f"is called by {caller}, which {verdict(caller, flows)}"
         paths = pull_request(when["pull_request"])
     except Odd as why:
         return f"not the one way: {why}"
@@ -208,8 +304,11 @@ on:
 
 jobs:
   a:
+    runs-on: ubuntu-latest
     steps:
-      - run: pip install -q -r worker/requirements.txt --break-system-packages
+      - uses: a/b@c
+      - name: Install
+        run: pip install -q -r worker/requirements.txt --break-system-packages
       - run: python3 tests/x.py
 """
 LINE = '      - "worker/requirements.txt"\n'
@@ -238,7 +337,7 @@ for path in sorted(COVERS):
 for path in ("worker/*", "**/requirements.txt", "worker/app/**", "requirements.txt"):
     check(said(GOOD.replace(LINE, f'      - "{path}"\n')), f"{path} is not one of the forms that are known to")
 for what, command in {
-    "in a block": block("echo hej", COMMAND),
+    "in a block": block('$ErrorActionPreference = "Stop"', COMMAND),
     "over two lines": block("python -m pip install -q \\", "  -r worker/requirements.txt"),
     "by the Python of a venv": block('& "$env:RUNNER_TEMP\\venv\\Scripts\\python.exe" -m pip install -r worker\\requirements.txt'),
     "by a script that is given the list": "python scripts/setup.py --list worker/requirements.txt",
@@ -276,7 +375,7 @@ for what, command in {
     "inside Python": "python -c \"import subprocess; subprocess.run(['pip', 'install', 'fastapi'])\"",
 }.items():
     check(odd(BARE.replace(COMMAND, command)), f"installed {what}: a fault")
-STEP = "      - run: " + COMMAND + "\n"
+STEP = "      - name: Install\n        run: " + COMMAND + "\n"
 for what, step in {
     "a step on one line": "      - {run: pip install wheel}\n",
     "a quoted key": '      - "run": pip install wheel\n',
@@ -290,11 +389,40 @@ for what, step in {
     check(odd(BARE.replace(STEP, step)), f"{what}: a fault")
 check(odd(BARE.replace("jobs:", "env:\n  HOW: pip install\njobs:")), "an installer in a variable: a fault")
 
-CALLED = "on:\n  workflow_call:\n\njobs:\n  b:\n    steps:\n" + STEP
-CALLS = BARE[:BARE.index("    steps:")] + "    uses: ./.github/workflows/y.yml\n"
+for what, context in {
+    "pip's own variable on the step": STEP.replace("        run:", "        env:\n          PIP_REQUIREMENT: worker/extra.txt\n        run:"),
+    "a variable nobody knows on the step": STEP.replace("        run:", "        env:\n          HOME: /tmp/x\n        run:"),
+    "variables from an expression": STEP.replace("        run:", "        env: ${{ fromJSON(vars.X) }}\n        run:"),
+    "another folder for the step": STEP + "        working-directory: bodyrig\n",
+    "another folder before it": STEP.replace("run: " + COMMAND, "run: " + block("cd bodyrig", COMMAND)),
+    "a variable before it": STEP.replace("run: " + COMMAND, "run: " + block("export PIP_REQUIREMENT=worker/extra.txt", COMMAND)),
+    "a setting left by a step before": "      - run: echo PIP_REQUIREMENT=worker/extra.txt >> x\n" + STEP,
+    "a variable left by a step before": '      - run: cat x >> "$GITHUB_ENV"\n' + STEP,
+    "pip's own file": "      - run: cp x ~/.config/pip/pip.conf\n" + STEP,
+}.items():
+    check(context != STEP and odd(GOOD.replace(STEP, context)), f"{what}: a fault")
+for what, job in {
+    "a variable on the job": "    env:\n      PIP_REQUIREMENT: worker/extra.txt\n",
+    "a folder for the job": "    defaults:\n      run:\n        working-directory: bodyrig\n",
+    "a container": "    container: python:3\n",
+}.items():
+    check(odd(GOOD.replace("    steps:\n", job + "    steps:\n")), f"{what}: a fault")
+    check(odd(GOOD + job), f"{what}, below the steps: a fault")
+check(odd(GOOD.replace("jobs:", "env:\n  PIP_REQUIREMENT: worker/extra.txt\njobs:")), "a variable for the whole workflow: a fault")
+check(odd(GOOD.replace("jobs:", "defaults:\n  run:\n    working-directory: bodyrig\njobs:")), "a folder for the whole workflow: a fault")
+
+CALLED = GOOD.replace(GOOD[GOOD.index("on:"):GOOD.index("jobs:")], "on:\n  workflow_call:\n")
+CALLS = BARE[:BARE.index("    runs-on:")] + "    uses: ./.github/workflows/y.yml\n"
 check(said(CALLS, y=CALLED) == NOT_RUN, "one that calls a workflow that installs them is seen")
 check(odd(CALLS), "and one that calls a workflow that is not there")
-check(verdict("y.yml", {"y.yml": CALLED}) == "", "one that is only called is its callers' matter")
+check(verdict("y.yml", {"y.yml": CALLED}) == "installs the packages, and no pull request starts it", "one that is only called, and by nobody that is written here, is a fault")
+REUSED, CI = "_tests.yml", CALLS.replace("y.yml", "_tests.yml")
+FULL = CI.replace("      - \"worker/app/x.py\"\n", "      - \"worker/**\"\n")
+check(verdict(REUSED, {REUSED: CALLED, "ci.yml": FULL}) == "", "one that its caller runs for each change of the packages is good")
+check("which does not run for" in (verdict(REUSED, {REUSED: CALLED, "ci.yml": CI}) or ""), "but not when the caller leaves them out")
+for what, caller in {"no longer calls it": GOOD, "is not for pull requests": FULL.replace(FULL[FULL.index("on:"):FULL.index("jobs:")], "on:\n  push:\n")}.items():
+    check(verdict(REUSED, {REUSED: CALLED, "ci.yml": caller}) == "is no longer called by ci.yml for pull requests", f"nor when the caller {what}")
+check(verdict(REUSED, {REUSED: CALLED}), "nor when it is gone")
 
 PATHS = '    paths:\n      - "worker/app/x.py"\n' + LINE
 ON = GOOD[GOOD.index("on:"):GOOD.index("jobs:")]
@@ -335,7 +463,7 @@ flows = {path.name: path.read_text(encoding="utf-8") for path in files}
 verdicts = {name: verdict(name, flows) for name in flows}
 for name, why in verdicts.items():
     if why is not None:
-        check(not why, f"{name}: {why or ('started by a tag' if name in ELSEWHERE else 'runs when its packages change, or its callers do')}")
+        check(not why, f"{name}: {why or ('started by a tag' if name in ELSEWHERE else f'runs when its packages change{(", by " + CALLED_BY[name]) if name in CALLED_BY else ""}')}")
 there = {name for name, why in verdicts.items() if why is not None}
 check(there == KNOWN, f"the workflows that install the packages are the {len(KNOWN)} that are written here"
       + "".join(f"; {name} is {what}" for what, names in (("new", there - KNOWN), ("gone", KNOWN - there)) for name in sorted(names)))
