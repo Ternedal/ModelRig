@@ -334,7 +334,11 @@ matchede nogen fil).
   på PR'ens aktuelle head. Ordet må også gives, før kørslen er grøn:
   "`Kør merge <fuld sha> når grøn`". Lead'en lander da, når betingelserne i
   ADR-SYS-006 D3 holder på præcis den sha, og ellers ikke. Flytter headet
-  sig, er klartegnet bortfaldet. Sessionen slår altid headet op via API, før den
+  sig, er klartegnet bortfaldet. Dommen tæller i den ordning kun, når
+  ChatGPT's review af netop den commit bærer linjen
+  `LANDING-VERDICT ACCEPT <fuld sha>`; review-blokken beder om den. Er PR'en
+  en kladde, gør lead'en den klar, når dommen foreligger (ADR-SYS-006 D13).
+  Sessionen slår altid headet op via API, før den
   skriver en sha — aldrig fra hukommelsen (19/11: en sha skrevet fra
   hukommelsen var forkert). Når/hvis repoet får en merge-kø (ADR-SYS-003,
   kræver organisationsejerskab — se §9 19/11), bliver ordet "sæt i kø #N".
@@ -382,7 +386,8 @@ halv release og lignede en hel. Flowet nu:
 3. **Alt landes gennem CI — ikke ved push til main.** Arbejdet ligger paa
    en gren, får sin PR, kvalificeres på sit exact head (14 required checks,
    strict: branchen skal indeholde `main`s tip), og lander på Anders'
-   "`Kør merge <fuld sha>`" som **merge-commit via API på præcis den sha**
+   "`Kør merge <fuld sha>`" (også givet på forhånd som
+   "`Kør merge <fuld sha> når grøn`", §3) som **merge-commit via API på præcis den sha**
    (træet er identisk med det testede head; ADR-SYS-002 D4 bekræfter det).
    Prisen på strict er, at enhver anden landing sender PR'en tilbage til
    `behind` og ~3,5 t rekvalifikation (#2436: syv gange 19/11). Derfor

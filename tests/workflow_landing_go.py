@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ADR-SYS-006 (draft): a go given before green lands only when all six conditions hold.
+"""ADR-SYS-006: a go given before green lands only when all six conditions hold.
 
 scripts/landing_go.py tells a lead whether a landing go that Anders gave
 before the run was green may be used now. A wrong LAND merges something

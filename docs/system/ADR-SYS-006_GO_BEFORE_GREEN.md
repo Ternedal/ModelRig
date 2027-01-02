@@ -1,8 +1,8 @@
 # ADR-SYS-006: Klartegn til landing må gives, før kørslen er grøn
 
-**Status:** UDKAST, 24-12-2026, udvidet 25-12-2026 med D8 til D12 og værktøjet `scripts/landing_go.py`. Skrevet af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til klartegn før grøn, bundet til SHA, men først efter V1. Landet 29-12-2026 som udkast i tog #2772 sammen med værktøjet, efter indholdsreview (ACCEPT 6546238937 på `dc491cc6a824af9e785bb822bb0738e16e0cb031`). Det er stadig ikke vedtaget, og nummeret er et forslag: landinger følger HANDOFF, ikke dette udkast.
+**Status:** VEDTAGET ved landingen af denne ændring på `main`, på Anders' `Kør merge`. Anders sagde 02-01-2027 kl. 12:13 ja til, at vedtagelsen blev skrevet med de anbefalede svar på Q1 til Q8; svarene står i afsnit 6. D13 og Q9 er nye i samme ændring. Historik: skrevet som udkast 24-12-2026 og udvidet 25-12-2026 med D8 til D12 og værktøjet `scripts/landing_go.py`, af Claude i en chat-session efter Anders' retningsbeslutning 22-12-2026 kl. 23:30 (#2275, kommentar 7970211071): ja til klartegn før grøn, bundet til SHA, men først efter V1. Landet 29-12-2026 i tog #2772 sammen med værktøjet, efter indholdsreview (ACCEPT 6546238937 på `dc491cc6a824af9e785bb822bb0738e16e0cb031`). V1 blev kvalificeret 27-12-2026.
 **Serie:** ADR-SYS (systemniveau). **Ejer:** Anders. **Berører:** alle agenter, der lander på `main`.
-**Stopreglen (A4-005) gælder:** dokumentet lander først. Reglen træder i kraft, når det er landet, og ikke før.
+**Stopreglen (A4-005) gælder:** dokumentet lander først. Reglen træder i kraft, når vedtagelsen er landet, og ikke før.
 
 ---
 
@@ -57,6 +57,8 @@ Linjer fra andre konti tæller ikke, hverken for eller imod: repoet er offentlig
 
 **D12. En stillestående `main` skal kunne ses.** Den markeres med labelen `main-standstill` på koordinationsissuet (#2275), sat af den, der erklærer releasekandidaten, og fjernet, når `main` åbner igen. Værktøjet svarer WAIT, når labelen sidder der, og kræver derudover lead'ens egen bekræftelse (`--no-standstill`). Grunden: `KALIV_FREEZE` sættes ikke under en stillestående `main` i dag (`freeze-guard` var grøn på #2719 25/12, mens `main` stod stille for 2.0.23), og agenterne kan ikke læse variablen.
 
+**D13. Klartegnet dækker, at en kladde gøres klar.** Står PR'en som kladde, og foreligger dommen på SHA'en (D8), gør lead'en den klar, så Stage B kører på den, og beder på #2275 om, at `main` står stille, som i ethvert landingsvindue. Foreligger dommen ikke endnu, bliver PR'en ved at være kladde, til den er der. At en kladde gøres klar, flytter ikke headet, så klartegnet består; kvalifikationen kører igen på samme SHA, og værktøjet svarer WAIT, til den er færdig.
+
 ## 3. Fravalgte alternativer
 
 | Alternativ | Hvorfor ikke |
@@ -72,27 +74,37 @@ Linjer fra andre konti tæller ikke, hverken for eller imod: repoet er offentlig
 - **Positivt:** lidt ny mekanik: tre linjer og ét værktøj, der kun læser. Samme ord, samme binding, og de samme opslag, som lead'en laver i dag, nu gjort ens hver gang.
 - **Risiko:** Anders godkender, før han har set den færdige kørsel og ACCEPT. Værnet er D2 og D3: intet lander, medmindre netop den SHA er accepteret og grøn. Ordningen er frivillig pr. PR.
 - **Risiko:** en lead lander på et forældet klartegn. Værnet er opslaget i D3 og grænsen på 24 timer.
+- **Målt 2/1-2027:** efter #2809 og #2816 tager kvalifikationen med Stage B 10 til 14 minutter fra en PR er gjort klar. De syv landinger 1/1 gik i median 46 minutter fra sidste ACCEPT til landet; resten af tiden var ventetid på "klar" og "Kør merge". Gives ordet sammen med dommen, er der kun kvalifikationen tilbage (udledt, ikke målt).
 - **Ikke løst:** hvem der skrev en linje. Alle agenter og ChatGPT's reviews går gennem ejerens konto. Reglen om ejerens konto holder fremmede ude, men kan ikke skelne ChatGPT fra en agent. Det er som i dag.
 - **Ikke løst:** rekvalifikation efter synk. Det er Stage B-genbruget (ADR-SYS-005) og valget i ADR-SYS-003 afsnit 9.
 
 ## 5. Ændring i HANDOFF
 
-§3, punktet om `kør`, får tilføjet efter sætningen om `Kør merge <fuld sha>`:
+Sætningen om `Kør merge <fuld sha> når grøn` har stået i HANDOFF §3 siden 29-12-2026. Den landede sammen med udkastet i tog #2772, mens udkastet selv sagde, at det ikke var vedtaget, og at landinger fulgte HANDOFF. De to tekster sagde altså hver sit. Den modstrid lukkes med vedtagelsen:
 
 > Ordet må også gives, før kørslen er grøn: "`Kør merge <fuld sha> når grøn`". Lead'en lander da, når betingelserne i ADR-SYS-006 D3 holder på præcis den sha, og ellers ikke. Flytter headet sig, er klartegnet bortfaldet.
 
-## 6. Valg, Anders skal træffe
+Vedtagelsen føjer to sætninger til samme sted og en henvisning i "Sådan lander en PR på `main` nu", punkt 3:
 
-| # | Valg | Anbefaling |
+> Dommen tæller i den ordning kun, når ChatGPT's review af netop den commit bærer linjen `LANDING-VERDICT ACCEPT <fuld sha>`; review-blokken beder om den. Er PR'en en kladde, gør lead'en den klar, når dommen foreligger (ADR-SYS-006 D13).
+
+Labelen `main-standstill` (D12) findes ikke på repoet endnu. Den oprettes, når vedtagelsen er landet, på Anders' ord.
+
+## 6. Valg og Anders' svar
+
+Anders sagde 02-01-2027 ja til de anbefalede svar på Q1 til Q8. Q9 er nyt og afgøres med landingen af denne ændring.
+
+| # | Valg | Svar |
 |---|---|---|
 | Q1 | Gyldighed: 24 timer, kortere eller længere? | 24 timer. Dækker en nat, men ikke en weekend |
 | Q2 | Må klartegnet gives før ACCEPT (D4), eller først efter? | Før er tilladt. Betingelsen er, at begge findes på samme SHA ved merge |
 | Q3 | Skal ordningen også gælde landingstog? | Ja, på togets egen SHA |
-| Q4 | Skal udgaven, der overlever en ren synk, undersøges efter en prøveperiode? | Ja, efter fire uger med denne udgave og med et værktøj, der fører beviset |
+| Q4 | Skal udgaven, der overlever en ren synk, undersøges efter en prøveperiode? | Ja, efter fire uger med denne udgave og med et værktøj, der fører beviset. Forarbejdet til værktøjet (#2822) fik NO ACCEPT 6586375138 og er parkeret 02-01-2027 |
 | Q5 | Er de tre linjer i D8 den rigtige form? | Ja. De gør opslaget ens hver gang og kan læses af enhver |
 | Q6 | Er ChatGPT's accept af indholdet nok, når checks slås op mekanisk (D9)? | Ja. Ellers venter landingen stadig på, at Anders beder ChatGPT om den samlede ACCEPT |
 | Q7 | Hvordan markeres en stillestående `main`: label på #2275 (D12) eller `KALIV_FREEZE=1`? | Label. `KALIV_FREEZE=1` gør alle kladder røde og kan ikke læses af agenterne |
 | Q8 | Hvem lander om natten? | Den lead, der ejer landingen, ved sit eget planlagte opslag. En workflow, der selv merger, er et senere og større skridt |
+| Q9 (nyt) | Dækker klartegnet, at lead'en gør en kladde klar og beder om stilstand på #2275, når dommen foreligger (D13)? | Anbefaling: ja. Ellers kræver en landing stadig et særskilt "klar" fra Anders, og Stage B kan ikke køre på en kladde |
 
 ## 7. Grundlag
 
@@ -104,3 +116,5 @@ Linjer fra andre konti tæller ikke, hverken for eller imod: repoet er offentlig
 - **Værktøjet:** `tests/workflow_landing_go.py`, 182 tjek mod en falsk GitHub (137 før genbrugsreglen i D11). Mutationssweep: 289 mutanter, 278 fanget; de 11 andre ændrer kun formatering eller er ækvivalente. Over genbrugsreglens linjer 25/12: 103 mutanter og 10 håndvalgte, alle fanget. Kørt læsende mod #2692 og #2719. Annotationernes form (`annotation_level`, `title`, `message`) er læst fra GitHub på `123d5ba5`; at en notits skrevet med `::notice title=...::` får den titel, er ikke prøvet.
 - **Udledt:** at de lange ventetider skyldes fravær og ikke tøven. Fordelingen passer med nætter, men årsagen er ikke målt.
 - **Ikke verificeret:** hvor stor en del af ventetiden der forsvinder. Det afhænger af, hvor ofte klartegnet faktisk gives på forhånd.
+- **Verificeret 02-01-2027 på `main` @ `4d461ff0bc270130b2d9764b9f3565b9caa7db18`:** sætningen om `når grøn` står i HANDOFF §3 (kom ind med commit `5380127` i tog #2772). Ordningen er aldrig brugt: ingen af de 204 PR'er, der landede 8/12 til 1/1, har en `LANDING-GO`-kommentar, og ingen af deres reviews bærer en `LANDING-VERDICT`-linje; det samme gælder #2817, #2819 og #2823. Labelen `main-standstill` findes ikke. `scripts/landing_go.py` er kørt læsende mod en klar PR (#2823, mens dens CI kørte): den læser head, klartegn, dom, checks, fletbarhed og stilstand og svarer VOID uden klartegn. De ni Stage B-job i en færdig kvalifikationskørsel (53281371152) hedder præcis det, værktøjet kræver i D11.
+- **Ikke verificeret 02-01-2027:** værktøjets LAND på en rigtig PR. Det kan først ses, når en PR bærer både klartegn og dom i den faste form.

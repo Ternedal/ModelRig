@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ADR-SYS-006 (draft): may a landing go that was given before green be used now?
+"""ADR-SYS-006: may a landing go that was given before green be used now?
 
 Anders may give the landing go before a pull request is green:
 ``Kør merge <full sha> når grøn``. The lead who owns the landing then has to
