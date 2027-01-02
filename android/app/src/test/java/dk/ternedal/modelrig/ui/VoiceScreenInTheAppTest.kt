@@ -15,6 +15,7 @@ import androidx.test.core.app.ApplicationProvider
 import dk.ternedal.modelrig.MainActivity
 import dk.ternedal.modelrig.data.FakeKeystore
 import dk.ternedal.modelrig.data.TokenStore
+import dk.ternedal.modelrig.voice.BargeInDetector
 import dk.ternedal.modelrig.voice.MicGate
 import dk.ternedal.modelrig.voice.VoiceCapture
 import okhttp3.mockwebserver.Dispatcher
@@ -235,6 +236,49 @@ class VoiceScreenInTheAppTest {
         mayStop.countDown()
         hidden.join(5_000)
         assertEquals(false to 0, hidden.isAlive to Microphone.open.get())
+    }
+
+    /** Review 6591496338 on #2830: one that will not be stopped is not closed, and is not forgotten. */
+    @Test
+    fun oneThatWillNotBeStoppedStaysOnTheGate() {
+        val late = CountDownLatch(1)
+        Microphone.lateRead = late
+        val gate = MicGate()
+        val capture = VoiceCapture(gate)
+        capture.start()
+        assertTrue(Microphone.reading.await(10, TimeUnit.SECONDS))
+        Microphone.trouble = "will not stop"
+        capture.cancel()
+        assertEquals(1, Microphone.open.get())
+        Microphone.trouble = null
+        gate.hide()
+        assertEquals("the gate tries again", 0, Microphone.open.get())
+        late.countDown()
+    }
+
+    /** P2.1b on #2830: what one sentence's listening heard, and only says during the next. */
+    @Test
+    fun aLateFrameDoesNotInterruptTheNextSentence() {
+        val detector = BargeInDetector(framesToTrigger = 1)
+        val mayGoOn = CountDownLatch(1)
+        val heard = CountDownLatch(1)
+        var first: Thread? = null
+        detector.beforeMeasured = {
+            if (first == null) first = Thread.currentThread()
+            if (first === Thread.currentThread()) { heard.countDown(); mayGoOn.await(20, TimeUnit.SECONDS) }
+        }
+        Microphone.loud = 1
+        detector.start()
+        assertTrue(heard.await(10, TimeUnit.SECONDS)) // it has its loud frame, and is past asking whether it still runs
+        detector.stop()
+        detector.start()
+        mayGoOn.countDown()
+        first!!.join(10_000)
+        assertEquals("nobody has spoken into this one", false to 0.0, detector.triggered to detector.lastRms)
+        assertEquals(0.0, detector.peakRms, 0.0)
+        Microphone.loud = 2
+        compose.waitUntil("somebody does", 10_000) { detector.triggered }
+        detector.stop()
     }
 
     private val second = ByteArray(44 + 200_000).also { VoiceCapture.wrapPcmAsWav(ByteArray(200_000), 16000, 1, 16).copyInto(it) }

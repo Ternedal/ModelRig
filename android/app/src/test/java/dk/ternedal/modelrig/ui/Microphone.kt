@@ -30,7 +30,7 @@ internal class Microphone {
     @Implementation fun getState(): Int = AudioRecord.STATE_INITIALIZED
     @Implementation fun getAudioSessionId(): Int = 1
     @Implementation fun getRecordingState(): Int = if (on) AudioRecord.RECORDSTATE_RECORDING else AudioRecord.RECORDSTATE_STOPPED
-    @Implementation fun stop() { if (number == 1) slowStop?.await(20, TimeUnit.SECONDS); off() }
+    @Implementation fun stop() { if (number == 1) slowStop?.await(20, TimeUnit.SECONDS); check(trouble != "will not stop"); off() }
     @Implementation fun release() = off()
     @Implementation fun read(buffer: ByteArray, offset: Int, size: Int): Int {
         val late = lateRead
@@ -45,7 +45,12 @@ internal class Microphone {
         buffer.fill(number.toByte(), offset, offset + size)
         return size
     }
-    @Implementation fun read(buffer: ShortArray, offset: Int, size: Int): Int { Thread.sleep(5); return if (on) size else 0 }
+    @Implementation fun read(buffer: ShortArray, offset: Int, size: Int): Int {
+        Thread.sleep(5)
+        if (!on) return 0
+        buffer.fill(if (number == loud) 20_000 else 0, offset, offset + size)
+        return size
+    }
     @Synchronized private fun off() { if (on) { on = false; open.decrementAndGet() } }
 
     companion object {
@@ -54,6 +59,8 @@ internal class Microphone {
         val opened = AtomicInteger()
         private val made = AtomicInteger()
         @Volatile var trouble: String? = null
+        /** The number of the one somebody speaks into while Kaliv does. */
+        @Volatile var loud = 0
         /** The first microphone's read does not return before this, whatever happens to it. */
         @Volatile var lateRead: CountDownLatch? = null
         @Volatile var reading = CountDownLatch(1)
@@ -61,7 +68,7 @@ internal class Microphone {
         @Volatile var slowStop: CountDownLatch? = null
 
         fun reset() {
-            open.set(0); opened.set(0); made.set(0); trouble = null; lateRead = null; slowStop = null; reading = CountDownLatch(1)
+            open.set(0); opened.set(0); made.set(0); trouble = null; loud = 0; lateRead = null; slowStop = null; reading = CountDownLatch(1)
         }
     }
 }

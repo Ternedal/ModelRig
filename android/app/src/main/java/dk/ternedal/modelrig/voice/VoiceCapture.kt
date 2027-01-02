@@ -47,13 +47,14 @@ class VoiceCapture(private val gate: MicGate = MicGate()) {
             closeMicrophone()
             // Here and nowhere else: a recorder is not released under a read that has not returned.
             rec.release()
+            gate.closed(this)
             if (died) onLost()
         }
 
         /** The gate answers for this microphone, and for no other, until it is stopped. */
         private fun closeMicrophone() {
-            runCatching { rec.stop() }
-            gate.closed(this)
+            // One that will not be stopped may still be open. It stays on the gate until it is released.
+            if (runCatching { rec.stop() }.isSuccess) gate.closed(this)
         }
 
         fun begin() = reader.start()
@@ -262,8 +263,11 @@ class BargeInDetector(
     /** Closes this microphone too when the app goes out of sight, and keeps it closed until it is back. */
     private val gate: MicGate = MicGate(),
 ) {
-    @Volatile var triggered = false
-        private set
+    /** Whether the one that listens now has heard somebody speak. */
+    val triggered: Boolean get() = current?.triggered == true
+
+    /** For the tests: runs between a frame and what is made of it. */
+    internal var beforeMeasured: () -> Unit = {}
 
     /** RMS of the most recent frame. Live calibration readout; 0 when stopped. */
     @Volatile var lastRms: Double = 0.0
@@ -289,6 +293,9 @@ class BargeInDetector(
         private val aec: android.media.audiofx.AcousticEchoCanceler?,
         size: Int,
     ) {
+        /** What it heard is its own: a late frame can say nothing about the sentence after. */
+        @Volatile var triggered = false
+            private set
         @Volatile private var running = true
         private val listener = Thread {
             val buf = ShortArray(size / 2)
@@ -300,8 +307,8 @@ class BargeInDetector(
                 var sum = 0.0
                 for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
                 val rms = kotlin.math.sqrt(sum / n)
-                lastRms = rms
-                if (rms > peakRms) peakRms = rms
+                beforeMeasured()
+                measured(this, rms)
                 if (rms > rmsThreshold) {
                     loudFrames++
                     if (loudFrames >= framesToTrigger) triggered = true
@@ -312,13 +319,14 @@ class BargeInDetector(
             closeMicrophone()
             aec?.let { runCatching { it.enabled = false; it.release() } }
             rec.release()
+            gate.closed(this)
         }
 
         fun begin() = listener.start()
 
         private fun closeMicrophone() {
-            runCatching { rec.stop() }
-            gate.closed(this)
+            // One that will not be stopped may still be open. It stays on the gate until it is released.
+            if (runCatching { rec.stop() }.isSuccess) gate.closed(this)
         }
 
         fun end() {
@@ -330,8 +338,15 @@ class BargeInDetector(
 
     fun start() {
         if (current != null) return
-        triggered = false
-        current = gate.open(close = { it.end() }) { listen() }
+        gate.open<Run>(close = { it.end() }) { listen() }
+    }
+
+    /** The readouts are shared, so only the one that listens now may write them: asked and written in one. */
+    private fun measured(by: Run, rms: Double) = synchronized(this) {
+        if (current === by) {
+            lastRms = rms
+            if (rms > peakRms) peakRms = rms
+        }
     }
 
     private fun listen(): Run? {
@@ -357,13 +372,15 @@ class BargeInDetector(
                 echoCancelerEnabled = it.enabled
             }
         }.getOrNull()
-        return Run(rec, aec, minBuf).also { it.begin() }
+        return Run(rec, aec, minBuf).also { synchronized(this) { current = it }; it.begin() }
     }
 
     fun stop() {
-        current?.end()
-        current = null
-        lastRms = 0.0   // peakRms deliberately survives: it IS the measurement
+        val last = synchronized(this) {
+            lastRms = 0.0   // peakRms deliberately survives: it IS the measurement
+            current.also { current = null }
+        }
+        last?.end()
     }
 }
 

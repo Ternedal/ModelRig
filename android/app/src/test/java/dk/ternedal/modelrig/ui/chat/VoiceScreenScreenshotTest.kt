@@ -97,6 +97,13 @@ class VoiceScreenScreenshotTest {
         now(VoiceState.LISTENING)
         compose.mainClock.advanceTimeBy(50)
         compose.onNodeWithText("Lytter").assertExists()
+        now(VoiceState.SPEAKING)
+        compose.mainClock.advanceTimeBy(100)
+        now(VoiceState.THINKING)
+        compose.mainClock.advanceTimeBy(100)
+        now(VoiceState.READY)
+        compose.mainClock.advanceTimeBy(50)
+        compose.onNodeWithText("Klar").assertExists()
     }
 
     @Test
