@@ -13,7 +13,8 @@ An installation is more than its command, so where it stands is held to as well:
 may have, which variables, and which lines may come before it. And a workflow that others call is only as good as
 the one that calls it for a pull request, so that one is named too.
 
-Not seen: a program that installs packages without the workflow naming an installer or a list, and a job's own `if:`.
+Not seen: a program that installs packages without the workflow naming an installer or a list, the `if:` of a job
+or a step, and what an earlier step does to the files.
 
 Run: python3 tests/workflow_dependency_triggers.py
 """
@@ -61,6 +62,8 @@ A_LIST = re.compile(r"[\w.*?\[\]$(){}-]*requirements[\w.*?\[\]$(){}-]*\.txt", re
 # --- where it may stand ----------------------------------------------------------------------
 JOB_KEYS = {"name", "runs-on", "if", "needs", "strategy", "timeout-minutes", "permissions", "concurrency", "outputs", "env", "steps"}
 STEP_KEYS = {"name", "id", "if", "shell", "env", "run"}
+# The keys whose value decides where the command runs, and all the values they may have.
+VALUES = {"shell": {"bash", "pwsh", "powershell"}, "runs-on": {"ubuntu-latest", "windows-latest"}}
 VARIABLES = {"EXPECTED_BUILD_SHA", "KALIV_TRIAL_MUST_RUN", "PYTHONUTF8"}
 BEFORE = {  # in the same run, before the installation
     '$ErrorActionPreference = "Stop"', 'python -m venv "$env:RUNNER_TEMP\\venv"', 'log="$RUNNER_TEMP/browser-use-install.log"',
@@ -145,8 +148,12 @@ def keys(lines: list[str], at: int, allowed: set[str], where: str) -> None:
             under = key[1]
             if under == "env" and key[2].strip():
                 raise Odd(f"{where} has variables in another way: {line.strip()[:60]!r}")
+            if under in VALUES and not any(line == f"{' ' * at}{under}: {value}" for value in VALUES[under]):
+                raise Odd(f"{where} has {line.strip()[:60]!r}")
         elif depth < at:
             raise Odd(f"{where} is set in another way: {line.strip()[:60]!r}")
+        elif under in VALUES:
+            raise Odd(f"{where} has more below {under}: {line.strip()[:60]!r}")
         elif under == "env":
             name = re.match(r" *(\w+): ", line)
             if depth != at + 2 or not name or name[1] not in VARIABLES:
@@ -410,6 +417,22 @@ for what, job in {
     check(odd(GOOD + job), f"{what}, below the steps: a fault")
 check(odd(GOOD.replace("jobs:", "env:\n  PIP_REQUIREMENT: worker/extra.txt\njobs:")), "a variable for the whole workflow: a fault")
 check(odd(GOOD.replace("jobs:", "defaults:\n  run:\n    working-directory: bodyrig\njobs:")), "a folder for the whole workflow: a fault")
+
+SHELL = "        shell: bash\n"
+check(said(GOOD.replace(STEP, STEP + SHELL)) == "", "a shell by its name is good")
+for what, line in {
+    "a shell of one's own": "        shell: bash -c 'cd bodyrig && bash {0}'\n",
+    "a shell with options": "        shell: bash -l {0}\n",
+    "a shell from an expression": "        shell: ${{ matrix.shell }}\n",
+    "a shell in quotes": '        shell: "bash"\n',
+    "a folded shell": "        shell: >-\n          bash\n",
+    "a shell that goes on below": "        shell: bash\n          -c x {0}\n",
+    "a shell below its key": "        shell:\n          bash\n",
+    "another shell by its name": "        shell: python\n",
+}.items():
+    check(odd(GOOD.replace(STEP, STEP + line)), f"{what}: a fault")
+for where in ("self-hosted", "[self-hosted, windows]", "${{ vars.RUNNER }}"):
+    check(odd(GOOD.replace("runs-on: ubuntu-latest", f"runs-on: {where}")), f"on {where}: a fault")
 
 CALLED = GOOD.replace(GOOD[GOOD.index("on:"):GOOD.index("jobs:")], "on:\n  workflow_call:\n")
 CALLS = BARE[:BARE.index("    runs-on:")] + "    uses: ./.github/workflows/y.yml\n"
