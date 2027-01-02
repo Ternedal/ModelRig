@@ -20,6 +20,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -677,11 +680,185 @@ check(re.findall(r"^\s*permissions:\s*\n((?:\s+\S.*\n)+?)\n", code + "\n", re.M)
 check(not re.search(r"secrets\.|gh release|git tag|git push|action-gh-release|: write", code), "it holds no secret and releases nothing")
 check(not re.search(r"^\s*(push|schedule|workflow_run|pull_request_target):", code, re.M), "it starts by hand or on its own pull request")
 checkouts = code.split("uses: actions/checkout@")[1:]
-check(len(checkouts) == 5 and all("persist-credentials: false" in part.split("- ")[0] for part in checkouts), "no checkout keeps a token")
+check(len(checkouts) == 6 and all("persist-credentials: false" in part.split("- ")[0] for part in checkouts), "no checkout keeps a token")
 check(code.count("ref: ${{ needs.which.outputs.sha }}") == 2, "both apps are built from the same SHA")
 scripts = re.findall(r"run: \|\n((?:(?: {10}.*)?\n)+)", code) + re.findall(r"run: ([^|\n].*)", code)
 check(len(scripts) >= 8 and not any("${{" in script for script in scripts), "no input is pasted into a shell command")
 check("name: kaliv-trial-kit-${{ needs.which.outputs.sha }}" in code, "the artefact is named after the SHA that was built")
+
+day = code[code.index("\n  rehearse-the-day:"):]
+check("needs: [which, kit]" in day and "name: kaliv-trial-kit-${{ needs.which.outputs.sha }}" in day and "-KitSha $env:SHA" in day,
+      "every kit is rehearsed, and it is that kit")
+check(not re.search(r"^ {4}(?:if|continue-on-error):|^ {6,8}(?:- )?(?:if|continue-on-error):", day, re.M), "the rehearsal is never left out, and its fault is the run's")
+played = code_of(ROOT / "tests/support/rehearse_unified_day/day.ps1")
+check('"$Root\\docs\\RIGDAG_UNIFIED.md"' in played and all(f"$Blocks[{n}]" in played for n in range(4)) and "$Blocks.Count -eq 4" in played,
+      "the rehearsal runs the page's own four blocks")
+
+check("$Receipt.rehearsed -cne $env:SHA" in day and day.index("day.ps1") < day.index("$Receipt ="), "the run asks for the rehearsal's receipt afterwards")
+check(played.rstrip().endswith("exit 0") and played.index("if ($script:Wrong.Count) { exit 1 }") < played.index("Set-Content $Receipt"), "the receipt is the last thing written, and not when something was wrong")
+
+wants = re.findall(r"^( *)(?:Want \(|Judge \$Out )", played, re.M)
+count = re.search(r"\$Receipt\.good -ne (\d+)", day)
+# One Want is the Judge's own, and the one for the holes in the first block is asked three times.
+check(count and int(count[1]) == len(wants) - 1 + 2, f"the receipt has to name every check there is: {len(wants) + 1}")
+
+# --- what the rehearsal calls good, tried with what is not ---------------------------------
+HERE = ROOT / "tests/support/rehearse_unified_day"
+spec = importlib.util.spec_from_file_location("judge", HERE / "judge.py")
+judge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(judge)
+VOICE = (r"STOPPET: talen virker ikke: RuntimeError: Piper voice 'da_DK-talesyntese-medium' not found in C:\Users\x/.kaliv/piper-voices. "
+         "Download it once with: python -m piper_tts.download_voices da_DK-talesyntese-medium (run from C:/x, or set TTS_VOICES_DIR)")
+CARD = ("STOPPET: talen virker ikke: Warning: You are sending unauthenticated requests to the HF Hub. RuntimeError: failed to load ASR model 'large-v3' on "
+        "cuda/int8: CUDA failed with error CUDA driver version is insufficient for CUDA runtime version. On a machine without a GPU, set ALVA_ASR_DEVICE=cpu ALVA_ASR_COMPUTE=int8.")
+
+
+def answer(documents=True, speech=True, lacks=None, leave=(), last=None):
+    lacks = lacks or {}
+    names = [*judge.LINES, *(["Modellen til dokumenter"] if documents else []), *(["Pakkerne til tale"] if speech else []), *judge.PORTS, judge.START]
+    lines = [f"{'MANGLER' if name in lacks else 'OK    '} {name}: {lacks.get(name, 'x')}" for name in names if name not in leave]
+    return "\n".join([*lines, last or (f"{len(lacks)} ting mangler. Ret dem, og kør igen." if lacks else "Klar til prøven.")]) + "\n"
+
+
+def judged(text, documents=True, speech=True, **lacks):
+    return not judge.ready(text, documents, speech, {judge.START if key == "start" else "Modellen til dokumenter": why for key, why in lacks.items()})
+
+
+check(judged(answer()) and judged(answer(False, False), False, False), "a day with everything is good")
+check(judged(answer().replace("\n", "\r\n")), "also with the line ends of Windows")
+check(judged(answer(lacks={judge.START: VOICE}), start="no-voice") and judged(answer(lacks={judge.START: CARD}), start="no-card"), "the two faults that are waited for are known")
+check(not judged(answer(False, True, {judge.START: VOICE}), start="no-voice"), "a page without --documents is seen, though only the voice is missing")
+check(not judged(answer(True, False)), "a page without --speech is seen")
+check(not judged(answer(lacks={judge.START: VOICE, "Modellen": "x"}), start="no-voice"), "one more thing missing is seen")
+check(not judged(answer(), start="no-voice"), "a fault that is waited for and does not come is seen")
+check(not judged(answer(lacks={judge.START: VOICE}), start="no-card") and not judged(answer(lacks={judge.START: CARD}), start="no-voice"), "the one is not taken for the other")
+for why in ("failed to load ASR model 'large-v3' on cuda/int8: An error happened while trying to locate the files on the Hub. On a machine without a GPU, set ALVA_ASR_DEVICE=cpu ALVA_ASR_COMPUTE=int8.",
+            "failed to load ASR model 'large-v3' on cuda/int8: Invalid model size 'large-v3'. On a machine without a GPU, set ALVA_ASR_DEVICE=cpu.",
+            "failed to load ASR model on CUDA: Library cublas64_12.dll is not found or cannot be loaded",
+            "failed to load ASR model 'small' on cuda/int8: CUDA failed with error CUDA driver version is insufficient for CUDA runtime version. On a machine",
+            "failed to load ASR model 'large-v3' on cuda/int8: CUDA failed with error out of memory. On a machine without a GPU"):
+    check(not judged(answer(lacks={judge.START: "STOPPET: talen virker ikke: RuntimeError: " + why}), start="no-card"), f"no card is not: {why[:75]}")
+check(judged(answer(lacks={judge.START: VOICE, "Modellen til dokumenter": "nomic-embed-text:latest står ikke"}), start="no-voice", model="no-embedder"), "a missing model for documents is known")
+check(not judged(answer(lacks={judge.START: VOICE}), start="no-voice", model="no-embedder"), "and when it is not missed, that is seen")
+check(not judged(answer(lacks={"Modellen": "x"}, last="Klar til prøven.")), "a line that says MANGLER is seen, whatever the last line says")
+check(not judged(answer(lacks={judge.START: VOICE}).replace("MANGLER", "OK    "), start="no-voice"), "OK with the words of a fault is no fault")
+check(not judged(answer(leave=["Testenheden"])) and not judged(answer(last="x")), "a line too few and another last line are seen")
+
+for more in ("MANGLER noget uden kolon", "MANGLER", "  MANGLER Modellen: x", " OK     Modellen: x", "Traceback (most recent call last):", "advarsel"):
+    check(not judged(more + "\n" + answer()), f"a line that is none of ready's is seen: {more!r}")
+check(judged("Bygger og starter prøven for at se, om den kan. Det tager et par minutter ...\n" + answer()), "the line before the start is one of them")
+
+GOOD = "help\n\nprøve>   Ingen endnu.\nprøve>   Kode: HMJ8-PXN7\nprøve>   Riggen har ingen samtaler.\nprøve>   Startet igen.\nprøve>   created C:\\x\\kaliv-backup-1-2.tar.gz (4 files, verified)\n  \n" \
+       "  Backup: kaliv-backup-1-2.tar.gz\n  sha256: " + "a" * 64 + "\n  Gjort, og det er hele backuppen.\nprøve> Prøvens egne processer er stoppet, og dens mappe er slettet.\n"
+check(not judge.trial(GOOD) and not judge.trial(GOOD.replace("\n", "\r\n")), "a good trial is known")
+for was, now in (("Ingen endnu.", "Ikke set: x"), ("Kode: HMJ8-PXN7", "Ingen kode: x"), ("Riggen har ingen samtaler.", "Ikke set: x"), ("  Startet igen.", "  "),
+                 ("det er hele backuppen", "IKKE BESTÅET"), ("og dens mappe er slettet", "men mappen er der"), ("help", "ADVARSEL: x"), ("prøve>   Startet igen.\n", "")):
+    check(judge.trial(GOOD.replace(was, now)), f"a trial with {now!r} for {was!r} is seen")
+check(judge.trial(GOOD + "prøve> x\n"), "one answer too many is seen")
+check(not judge.speech("Warning: x\nHEARD Hej, jeg hedder Caliv. Hvad kan jeg hjælpe med dig?\n"), "the sentence is known, though the name is heard otherwise")
+check(judge.speech("") and judge.speech("HEARD Tak fordi du så med.\n"), "no word and another sentence are seen")
+check(judge.speech("HEARD Hej, jeg hedder Kaliv. Hvad kan jeg hjælpe med?\n" * 2), "the sentence is heard once")
+check(judge.speech("HEARD Hjælpe hedder hej.\n") and judge.speech("HEARD Hej, jeg hedder Kaliv. Tak fordi du så med.\n") and judge.speech("HEARD Hej, hvad hedder du? Ingen kan hjælpe.\n") and judge.speech("HEARD Hejsa, hedder du hjælper?\n"), "the words in another order, or in others, are not the sentence")
+
+with tempfile.TemporaryDirectory() as temp:
+    temp = Path(temp)
+    for name in ("adb.py", "gh.py", "ollama.py", "book.py"):
+        shutil.copyfile(HERE / name, temp / name)
+    (temp / "kaliv-2.0.23-aaaaaaaaaa.apk").write_bytes(b"PK")
+    (temp / "other.apk").write_bytes(b"PK")
+    (temp / "kaliv-2.0.23-dddddddddd.apk").mkdir()  # and cccccccccc is not there
+    (temp / "kaliv-2.0.23-bbbbbbbbbb.apk").write_bytes(b"<html>")
+    book, right = temp / "unknown.txt", ["-s", "TAB1", "install", "-R", "--user", "0", str(temp / "kaliv-2.0.23-aaaaaaaaaa.apk")]
+
+    def ask_of(program, *asked):
+        """Whether the played program took it, whether the question was written down, and what it said."""
+        book.unlink(missing_ok=True)
+        env = {**os.environ, "PLAY_SHA": A, "PLAY_KIT": str(temp / "fetched"), "PLAY_TO": str(temp / "to")}
+        done = subprocess.run([sys.executable, str(temp / program), *asked], capture_output=True, text=True, env=env)
+        return done.returncode == 0, book.exists(), done.stdout
+
+    def tablet(*asked):
+        return ask_of("adb.py", *asked)[:2]
+
+    ask = ["-s", "TAB1", "shell", "pm", "list", "packages", "-u", "--user", "0"]
+    for asked in (["devices"], ["-s", "TAB1", "shell", "getprop", "ro.build.version.sdk"], ["-s", "TAB1", "shell", "pm", "list", "users"], ask):
+        check(tablet(*asked) == (True, False), f"the played tablet knows {asked[-1]}")
+    for asked in ([*right, "--more"], [*right[:3], *right[4:]], [*right[:-1], str(temp / "other.apk")], [*right[:-1], str(temp / "kaliv-2.0.23-bbbbbbbbbb.apk")],
+                  [*right[:-1], str(temp / "kaliv-2.0.23-cccccccccc.apk")], [*right[:-1], str(temp / "kaliv-2.0.23-dddddddddd.apk")], [" ".join(right)], ["-s", "TAB2", *right[2:]], right[2:],
+                  ["devices", "-l"], ask[:-1], [*ask[:6], *ask[7:]], [*ask, "-f"], []):
+        check(tablet(*asked) == (False, True), f"the played tablet refuses and writes down {' '.join(asked).replace(str(temp), '')!r}")
+    check(tablet(*right) == (True, False) and tablet(*right) == (False, True), "it takes the app once")
+
+    (temp / "fetched").mkdir()
+    (temp / "fetched" / "KIT.json").write_text("x")
+    repo, api = ["-R", "Ternedal/ModelRig"], "repos/Ternedal/ModelRig/actions"
+    order = ["workflow", "run", "trial-kit.yml", *repo, "--ref", "main", "-f", f"sha={A}"]
+    fetch = ["run", "download", "1", *repo, "-n", f"kaliv-trial-kit-{A}", "-D", str(temp / "to")]
+    listed = ["api", f"{api}/artifacts?name=kaliv-trial-kit-{A}&per_page=100"]
+    check(ask_of("gh.py", *order)[:2] == (True, False) and (temp / "ordered.txt").read_text() == A + "\n", "the played GitHub takes the order")
+    for asked in ([" ".join(order)], [*order[:7], f"-f sha={A}"], [*order[:3], " ".join(repo), *order[5:]], order[:-2], [*order, "x"], [*order[:-1], f"sha={B}"],
+                  [" ".join(listed)], [listed[1]], [*listed, "--paginate"], ["api", listed[1].replace("&", " &")], ["api", f"{api}/runs/10"], ["api", f"{api}/runs/0"], ["api", f"{api}/runs/1/jobs"],
+                  [" ".join(fetch)], [*fetch[:-1], str(temp / "elsewhere")], ["run", "download", "3", *fetch[3:]], []):
+        check(ask_of("gh.py", *asked)[:2] == (False, True), f"and refuses and writes down {asked!r}".replace(str(temp), "").replace(A, "<sha>"))
+    check((temp / "ordered.txt").read_text() == A + "\n", "a refused order is no order")
+    given = json.loads(ask_of("gh.py", *listed)[2])["artifacts"]
+    newest = [one["workflow_run"]["id"] for one in sorted(given, key=lambda one: one["created_at"], reverse=True)]
+    check(newest == [9, 8, 7, 6, 5, 4, 3, 2, 1] and [one["workflow_run"]["id"] for one in given] != newest, "it offers eight newer kits before the right one, and not in order")
+    fit = []
+    for one in given:
+        run_id = one["workflow_run"]["id"]
+        told, jobs = (json.loads(ask_of("gh.py", "api", f"{api}/runs/{run_id}{more}")[2]) for more in ("", "/jobs?per_page=100"))
+        faults = [one["expired"], told["conclusion"] != "success", told["path"] != ".github/workflows/trial-kit.yml", told["event"] != "workflow_dispatch", told["head_branch"] != "main",
+                  {"name": "rehearse-the-day", "conclusion": "success"} not in jobs["jobs"]]
+        fit += [run_id] if not any(faults) else []
+        check(sum(faults) == (run_id != 1), f"run {run_id} has {'one fault' if run_id != 1 else 'none'}")
+    check(fit == [1], "and only one of them is right")
+    check(ask_of("gh.py", *fetch)[:2] == (True, False) and (temp / "to" / "KIT.json").is_file(), "it gives the kit")
+    check(ask_of("gh.py", *fetch)[:2] == (False, True), "but not on top of another, and that is written down too")
+
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    server = subprocess.Popen([sys.executable, str(temp / "ollama.py"), str(port)])
+    try:
+        def models(method, path):
+            book.unlink(missing_ok=True)
+            request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method)
+            for _ in range(100):
+                try:
+                    with urllib.request.urlopen(request, timeout=5) as got:
+                        return got.status, [one["name"] for one in json.loads(got.read())["models"]], book.exists()
+                except urllib.error.HTTPError as why:
+                    return why.code, [], book.exists()
+                except urllib.error.URLError:
+                    time.sleep(0.1)
+            return 0, [], False
+
+        check(models("GET", "/api/tags") == (200, ["played:7b", "nomic-embed-text:latest"], False), "the played Ollama gives its list")
+        for method, path in (("GET", "/"), ("GET", "/api/tag"), ("GET", "/api/tags?x=1"), ("GET", "/api/tags/"), ("GET", "//api/tags"), ("GET", "///api/tags"), ("POST", "/api/tags"), ("POST", "/api/chat"), ("DELETE", "/api/delete"),
+                             ("PATCH", "/api/tags"), ("OPTIONS", "/api/tags"), ("HEAD", "/api/tags"), ("TRACE", "/api/tags"), ("BREW", "/api/tags")):
+            check(models(method, path) == (404 if method == "GET" else 501, [], True), f"the played Ollama refuses and writes down {method} {path}")
+        book.unlink(missing_ok=True)
+        for sent in (b"what is this?\r\n\r\n", b"\r\n", b"GET  /api/tags HTTP/1.1\r\n\r\n", b"GET /api/tags\r\n\r\n", b"GET http://127.0.0.1/api/tags HTTP/1.1\r\n\r\n"):
+            book.unlink(missing_ok=True)
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+                raw.sendall(sent)
+                while raw.recv(1000):
+                    pass
+            check(book.exists(), f"and {sent!r}, which is no question of a good day")
+        # The same by the tool's own way to Ollama: an address that was put together wrongly is seen.
+        for base, known in (("", True), ("/", False)):
+            book.unlink(missing_ok=True)
+            try:
+                kit.look_model("played:7b", f"http://127.0.0.1:{port}{base}")
+            except trial.Refused:
+                pass
+            check(book.exists() is not known, f"the tool asks for the list with {base!r} before it: {'known' if known else 'written down'}")
+        (temp / "no-embedder").write_text("")
+        check(models("GET", "/api/tags") == (200, ["played:7b"], False), "it can be without the documents' model")
+    finally:
+        server.terminate()
+        server.wait()
 
 # --- the page's commands fit the tools ----------------------------------------------------
 page = code_of(ROOT / "docs/RIGDAG_UNIFIED.md")
@@ -693,13 +870,14 @@ for one in used:
 for name in ("RIGDAG_UNIFIED.md", "RIGDAG_SAMME_KALIV.md", "RIGDAG_HUKOMMELSE.md"):
     blocks = "\n".join(re.findall(r"```powershell\n(.*?)```", code_of(ROOT / "docs" / name), re.S))
     check(not re.search(r"^\s*(?:&\s+)?(?:adb|java)\b|-jar", blocks, re.M), f"{name} installs and starts no app past the tool")
+check(used[0].endswith(" --documents --speech"), "the day before looks for all that the trials need")
 check("-f sha=$Sha" in page and '"kaliv-trial-kit-$Sha"' in page, "the page asks for and fetches that SHA's kit")
 for path in set(re.findall(r"`(docs/[\w.]+\.md)`", page)):
     check((ROOT / path).is_file(), f"{path} is there")
 check(trial.PORT in kit.PORTS, "the trial's port is among those looked at")
 worker = code_of(ROOT / "worker/app/ollama_client.py")
 check(f'"MODELRIG_EMBED_MODEL", "{kit.EMBED.removesuffix(":latest")}"' in worker, "the documents' model is the worker's own")
-for rule in ('.github/workflows/trial-kit.yml', '"success"', '"workflow_dispatch"', '"main"'):
+for rule in ('.github/workflows/trial-kit.yml', '"success"', '"workflow_dispatch"', '"main"', '/jobs?per_page=100"', '"rehearse-the-day" -and $_.conclusion -eq "success"'):
     check(rule in page, f"the page takes a kit only from a run with {rule}")
 
 print(f"\n===== TRIAL KIT: {passed} passed, {failed} failed =====")

@@ -12,6 +12,9 @@ name: trial-kit
 #   gh workflow run trial-kit.yml -R Ternedal/ModelRig --ref main -f sha=<full SHA>
 #
 # The run on a pull request builds its head, so that a fault in the kit is seen before the day.
+#
+# Last, every kit is REHEARSED: the blocks of docs/RIGDAG_UNIFIED.md are run with it on a Windows machine, in the
+# order of the day. The page takes a kit only from a run that is green all through, so not one that failed here.
 on:
   workflow_dispatch:
     inputs:
@@ -25,6 +28,10 @@ on:
       - ".github/workflows/trial-kit.yml"
       - "scripts/trial_kit.py"
       - "tests/workflow_trial_kit.py"
+      - "tests/support/rehearse_unified_day/**"
+      - "docs/RIGDAG_UNIFIED.md"
+      - "scripts/personal_memory_trial*.py"
+      - "worker/requirements*.txt"
 
 permissions:
   contents: read
@@ -233,3 +240,48 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\workflow_trial_kit.py
           exit $LASTEXITCODE
+
+  # The whole day with this kit. The page and the rehearsal are this workflow's own; what is tried is the SHA.
+  rehearse-the-day:
+    needs: [which, kit]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.23"
+          cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kaliv-trial-kit-${{ needs.which.outputs.sha }}
+          path: ${{ runner.temp }}/fetched
+      - name: The day
+        shell: pwsh
+        env:
+          SHA: ${{ needs.which.outputs.sha }}
+        run: |
+          ./tests/support/rehearse_unified_day/day.ps1 -KitSha $env:SHA -Fetched "$env:RUNNER_TEMP\fetched" -Receipt "$env:RUNNER_TEMP\rehearsed.json"
+          exit $LASTEXITCODE
+      # The script runs the page's blocks as its own, so one that ends early could end it with 0. Its receipt is
+      # the last thing it writes, and only when nothing was wrong. It has to name every check: fewer, and one was lost.
+      - name: It was rehearsed to the end
+        shell: pwsh
+        env:
+          SHA: ${{ needs.which.outputs.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Receipt = Get-Content "$env:RUNNER_TEMP\rehearsed.json" -Raw | ConvertFrom-Json
+          if ($Receipt.rehearsed -cne $env:SHA -or $Receipt.wrong -ne 0 -or $Receipt.good -ne 32) { throw "no good receipt for $env:SHA" }
+          Write-Host "Rehearsed: $($Receipt.good) checks for $env:SHA"
