@@ -381,6 +381,7 @@ internal object DesktopChatTurn {
         bind: (rigKey: String) -> Boolean,
         cloudBaseUrl: String = "https://ollama.com",
         answering: (() -> Unit) -> Unit = { it() },
+        onPerson: (String) -> Unit = {},
         onDelta: (dk.ternedal.modelrig.desktop.net.ChatResult.Source, String) -> Unit,
     ): dk.ternedal.modelrig.desktop.net.ChatResult.Source {
         val token = config.deviceToken.ifBlank { null }
@@ -428,7 +429,7 @@ internal object DesktopChatTurn {
             cloudSystem = config.cloudSystem,
             localRecordFor = preflight,
             answering = answering,
-        ).chatStream(history, onDelta)
+        ).chatStream(history, onPerson, onDelta)
     }
 }
 
@@ -622,6 +623,7 @@ internal object DesktopRagTurn {
         // #2646 Opfølgning A: around the answering request only, after both marks and the record.
         answering: (() -> Unit) -> Unit = { it() },
         system: String? = null,
+        onPerson: (String) -> Unit = {},
         onDelta: (String) -> Unit,
     ) {
         if (!stillWritable()) throw ConversationGoneException(fromRig = false)
@@ -633,7 +635,7 @@ internal object DesktopRagTurn {
         } else null
         // The mark once more after the preflight (a sync may have marked it meanwhile).
         if (!stillWritable()) throw ConversationGoneException(fromRig = false)
-        answering { client.chatStream(text, model, sourceFilter, onSources = onSources, onPhase = onPhase, record = record, system = system, onDelta = onDelta) }
+        answering { client.chatStream(text, model, sourceFilter, onSources = onSources, onPhase = onPhase, record = record, system = system, onPerson = onPerson, onDelta = onDelta) }
     }
 }
 

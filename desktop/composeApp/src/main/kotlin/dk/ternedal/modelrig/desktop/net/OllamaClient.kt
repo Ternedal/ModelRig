@@ -148,9 +148,11 @@ class OllamaClient(
         throw OllamaException(OllamaClientErrors.invalidEndpoint(operation))
     }
 
+    private val isRig: Boolean get() = chatPath.trimEnd('/').endsWith("/api/v1/chat")
+
     /** The model reasons are the rig's own; a direct Ollama's or the cloud's 403 stays a 403 (#2684 P2.1). */
     private fun failedStatus(status: Int, body: String?): Int =
-        if (chatPath.trimEnd('/').endsWith("/api/v1/chat")) RigRefusal.chatStatus(status, body) else status
+        if (isRig) RigRefusal.chatStatus(status, body) else status
 
     private fun authorize(builder: HttpRequest.Builder, operation: String) {
         try {
@@ -268,14 +270,15 @@ class OllamaClient(
     /** The model check is preflight, not a request for an answer (P2-T1 on #2683). */
     fun chatStream(
         model: String, messages: List<ChatMessage>, record: RecordedTurn? = null,
-        answering: (() -> Unit) -> Unit, onDelta: (String) -> Unit,
+        answering: (() -> Unit) -> Unit, onPerson: (String) -> Unit = {}, onDelta: (String) -> Unit,
     ) {
         requireLocalModel(model)
-        answering { streamAnswer(model, messages, record, onDelta) }
+        answering { streamAnswer(model, messages, record, onPerson, onDelta) }
     }
 
     private fun streamAnswer(
-        model: String, messages: List<ChatMessage>, record: RecordedTurn?, onDelta: (String) -> Unit,
+        model: String, messages: List<ChatMessage>, record: RecordedTurn?,
+        onPerson: (String) -> Unit, onDelta: (String) -> Unit,
     ) {
         var emitted = false
         val reply = StringBuilder()
@@ -311,6 +314,12 @@ class OllamaClient(
                     throw ConversationTurnRefusedException.fromResponse(resp.statusCode(), errorBody)
                 }
                 throw OllamaException(OllamaClientErrors.http("chat", failedStatus(resp.statusCode(), errorBody)))
+            }
+            // U4-P4c: who will answer, if it does (StreamedTurn shows it with the first words).
+            // Only the rig knows persons: a direct Ollama's or the cloud's headers are not asked.
+            if (isRig) {
+                fun header(name: String) = resp.headers().firstValue(name).orElse(null)
+                AnsweredBy.of(header(AnsweredBy.ID_HEADER), header(AnsweredBy.NAME_HEADER))?.let(onPerson)
             }
             // Fail-closed streaming (analysis F-005, ported from PR #3): EOF is not
             // success. A dropped socket or proxy timeout also ends the sequence

@@ -90,7 +90,12 @@ data class ToolTurn(
     // #2579/#2585: the rig refused a LATER model call of this answered turn (work was already
     // queued, so the turn stands). Raw for the same reason; only a known code is used.
     val refusal: JsonElement? = null,
+    // U4-P4c: who answered. Raw for the same reason; [AnsweredBy] reads it.
+    val person: JsonElement? = null,
 ) {
+    /** Who answered, as the bubble shows it; null when the rig names nobody. */
+    fun answeredBy(): String? = AnsweredBy.of(person)
+
     /** The well-formed timer actions of this answer; anything off the contract is dropped. */
     fun clientActions(): List<DesktopTimerAction> = DesktopClientActions.parse(client_actions)
 
