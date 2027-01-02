@@ -1045,8 +1045,8 @@ class Home(unittest.TestCase):
                     try:
                         archive = backup.create(str(self.root / "backups"))
                         copied = ("_copy_of_the_persons", True)
-                        asked = [number for number, moment in enumerate(moments, 1) if moment == ("not_done", True) and copied in moments[:number]]
-                        late = bool(asked) and at >= asked[0]  # it came when the backup had looked, after it had its copy
+                        asked = [number for number, moment in enumerate(moments, 1) if moment == ("not_done", False) and copied in moments[:number]]
+                        late = bool(asked) and at > asked[0]  # it came when the backup had its copy, and had begun to look for more
                     finally:
                         for patch in patches:
                             patch.stop()
