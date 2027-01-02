@@ -7,6 +7,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
+import dk.ternedal.modelrig.logic.AnsweredBy
 import dk.ternedal.modelrig.logic.StreamContract
 import dk.ternedal.modelrig.logic.StreamEvent
 import org.json.JSONObject
@@ -252,6 +253,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         system: String? = null,
         onTranscript: (String) -> Unit,
         onChunk: (index: Int, text: String, audioB64: String, utteranceId: String?) -> Unit,
+        /** Who answered, just before [onDone]. Not called when the rig names nobody. */
+        onPerson: (String) -> Unit = {},
         onDone: (reply: String, model: String?, viaCloud: Boolean) -> Unit,
         onError: (status: Int, detail: String) -> Unit,
     ) {
@@ -327,6 +330,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                     is StreamEvent.Chunk -> { sawReply = true; onChunk(ev.index, ev.text, ev.audioB64, ev.utteranceId) }
                     is StreamEvent.Done -> {
                         if (record == null) {
+                            ev.person?.let(onPerson)
                             onDone(ev.reply, ev.model, ev.viaCloud)
                             return@use
                         }
@@ -346,6 +350,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                 }
             }
             recordedDone?.let { done ->
+                done.person?.let(onPerson)
                 onDone(done.reply, done.model, done.viaCloud)
                 return@use
             }
@@ -411,6 +416,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         registerCall: ((okhttp3.Call) -> Unit)? = null,
         imageB64: String? = null,
         record: RecordedTurn? = null,
+        /** Who answers, just before the first words: a rig that fails before them answered nothing. */
+        onPerson: (String) -> Unit = {},
         onDelta: (String) -> Unit,
     ) {
         val arr = JSONArray()
@@ -469,12 +476,18 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                 // to drop on the floor. Both bit here before 1.58.49.
                 var sawDone = false
                 var sawContent = false
+                var person = AnsweredBy.of(resp.header(AnsweredBy.ID_HEADER), resp.header(AnsweredBy.NAME_HEADER))
+                fun words(text: String) {
+                    sawContent = true; emitted = true
+                    person?.let(onPerson); person = null
+                    onDelta(text)
+                }
                 while (!source.exhausted()) {
                     val line = source.readUtf8Line() ?: break
                     when (val ev = StreamContract.parse(line)) {
-                        is StreamEvent.Delta -> { sawContent = true; emitted = true; onDelta(ev.text) }
+                        is StreamEvent.Delta -> words(ev.text)
                         is StreamEvent.Done -> {
-                            if (ev.trailingDelta.isNotEmpty()) { sawContent = true; emitted = true; onDelta(ev.trailingDelta) }
+                            if (ev.trailingDelta.isNotEmpty()) words(ev.trailingDelta)
                             sawDone = true
                         }
                         is StreamEvent.Failure -> {
@@ -522,6 +535,8 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         onSources: (List<String>) -> Unit,
         onDelta: (String) -> Unit,
         onPhase: (String) -> Unit = {},
+        /** As [chatStream]: just before the first words. */
+        onPerson: (String) -> Unit = {},
     ) {
         val body = JSONObject()
             .put("query", query)
@@ -570,6 +585,12 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
             // with anything else lost its header handling.
             var sawDone = false
             var sawContent = false
+            var person: String? = null
+            fun words(text: String) {
+                sawContent = true; emitted = true
+                person?.let(onPerson); person = null
+                onDelta(text)
+            }
             while (!source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
                 when (val ev = StreamContract.parse(line)) {
@@ -577,10 +598,10 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                     // En fase er IKKE indhold: sawContent bliver staaende, saa
                     // en stroem der kun naaede at annoncere en fase rapporteres
                     // som "aldrig startet", ikke som "afbrudt undervejs".
-                    is StreamEvent.Phase -> onPhase(ev.name)
-                    is StreamEvent.Delta -> { sawContent = true; emitted = true; onDelta(ev.text) }
+                    is StreamEvent.Phase -> { ev.person?.let { person = it }; onPhase(ev.name) }
+                    is StreamEvent.Delta -> words(ev.text)
                     is StreamEvent.Done -> {
-                        if (ev.trailingDelta.isNotEmpty()) { sawContent = true; emitted = true; onDelta(ev.trailingDelta) }
+                        if (ev.trailingDelta.isNotEmpty()) words(ev.trailingDelta)
                         sawDone = true
                     }
                     is StreamEvent.Failure -> {
@@ -1373,8 +1394,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
                 )
             }
         } ?: emptyList(),
-        personName = o.optJSONObject("person")?.optString("display_name")?.takeIf { it.isNotBlank() },
-        personRevision = o.optJSONObject("person")?.optString("person_revision")?.takeIf { it.isNotBlank() },
+        answeredBy = AnsweredBy.of(o.optJSONObject("person")),
         mediaJobs = parseMediaJobs(o.optJSONArray("media_jobs")),
         mediaRefusals = parseMediaRefusals(o.optJSONArray("media_refusals")),
         clientActions = ClientActionContract.parse(o.optJSONArray("client_actions")),
@@ -1607,12 +1627,11 @@ data class ToolTurn(
      */
     val context: List<UsedChunk> = emptyList(),
     /**
-     * Hvem der svarede (#752): display name og Person Revision fra riggens
+     * Hvem der svarede (#752), i fladens ord (AnsweredBy), fra riggens
      * Person Profile-registry. Null når ingen person er valgt -- så taler
      * Kaliv med appens sædvanlige persona, og fladen viser ingenting.
      */
-    val personName: String? = null,
-    val personRevision: String? = null,
+    val answeredBy: String? = null,
     /**
      * #2419: ids of image jobs this turn queued through `image_generate`. The
      * app draws one bubble per id and polls `GET /api/v1/media/jobs/{id}`.

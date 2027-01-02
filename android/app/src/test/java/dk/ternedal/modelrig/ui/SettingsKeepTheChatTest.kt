@@ -68,6 +68,7 @@ class SettingsKeepTheChatTest {
     private val reads = AtomicInteger()
     private val updates = AtomicInteger()
     private val asked = AtomicInteger()
+    @Volatile private var person = false
     @Volatile private var lastChat = ""
     private val mayAnswer = CountDownLatch(1)
     @Volatile private var toolsOn = true
@@ -104,7 +105,13 @@ class SettingsKeepTheChatTest {
                     asked.incrementAndGet()
                     mayAnswer.await(20, TimeUnit.SECONDS)
                     MockResponse().setBody("""{"message":{"role":"assistant","content":"Her er det."},"done":true}""" + "\n")
+                        .apply { if (person) setHeader("X-Kaliv-Person", "p/person-r0003").setHeader("X-Kaliv-Person-Name", "S%C3%B8s") }
                 }
+                "/api/v1/rag/chat" -> MockResponse().setBody(
+                    """{"sources":[{"source":"Brygning.pdf"}]}""" + "\n" +
+                        """{"phase":"generating","person":{"display_name":"Søs","person_revision":"person-r0003"}}""" + "\n" +
+                        """{"message":{"content":"Fra dokumentet."},"done":true}""" + "\n",
+                )
                 else -> MockResponse().setResponseCode(404)
             }
         }
@@ -353,6 +360,28 @@ class SettingsKeepTheChatTest {
         assertEquals(1, updates.get())
         askForAnUpdate()
         compose.waitUntil("and again", 10_000) { updates.get() == 2 }
+    }
+
+    // U4-P4b
+
+    @Test
+    fun theBubbleSaysWhoAnswered() {
+        mayAnswer.countDown()
+        start()
+        write("Hvem er du?")
+        send()
+        until("Her er det.")
+        assertFalse("the rig named nobody", compose.onAllNodesWithText("Søs", substring = true).fetchSemanticsNodes().isNotEmpty())
+        person = true
+        write("Og nu?")
+        send()
+        until("◈ Søs · person-r0003")
+        compose.onNodeWithText("RAG").performClick()
+        until("RAG · Til")
+        write("Hvad står der?")
+        send()
+        until("Fra dokumentet.")
+        compose.waitUntil("she is named there too", 10_000) { compose.onAllNodesWithText("◈ Søs · person-r0003").fetchSemanticsNodes().size == 2 }
     }
 
     // P2.3

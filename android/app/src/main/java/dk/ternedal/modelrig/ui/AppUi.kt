@@ -1518,6 +1518,7 @@ private fun ChatScreen(
                                 audioChan.trySend(bytes to utteranceId)
                             }
                         },
+                        onPerson = { who -> if (!playbackStop.get()) updateOwnReply { it.copy(personLabel = who) } },
                         onDone = { reply, m, cloud ->
                             if (playbackStop.get()) return@voiceConverseStream
                             usedModel = m
@@ -2150,9 +2151,7 @@ private fun ChatScreen(
                             dk.ternedal.modelrig.ui.chat.MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->
                                 scope.launch { val cur = (if (shown()) messages.getOrNull(idx) else null) ?: return@launch; messages[idx] = cur.copy(mediaNotice = notice) }
                             }
-                            turn.personName?.let { name ->
-                                onPerson(if (turn.personRevision != null) "$name \u00b7 ${turn.personRevision}" else name)
-                            }
+                            turn.answeredBy?.let(onPerson)
                             if (turn.status == "confirmation_required") {
                                 proposal = turn
                             } else {
@@ -2175,7 +2174,7 @@ private fun ChatScreen(
                             stop = turnStop,
                         ) { rigClient, recorded, _ ->
                             rigClient.ragChatStream(t, rigModel, srcFilter, system = sys, registerCall = hook, record = recorded,
-                                onSources = onSources, onDelta = onDelta, onPhase = onPhase)
+                                onSources = onSources, onDelta = onDelta, onPhase = onPhase, onPerson = onPerson)
                         }
                         useCloud -> {
                             val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
@@ -2207,7 +2206,7 @@ private fun ChatScreen(
                                 chat = { rigClient, recorded, register, onEmit ->
                                     rigClient
                                         .chatStream(rigModel, history, registerCall = sent(register), imageB64 = imageB64,
-                                            record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
+                                            record = recorded, onPerson = onPerson, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
                                 cloud = cloudKey?.let { key -> { register ->
                                     CloudClient(key).chatStream(cModel, cloudHistory, registerCall = sent(register), onDelta = fromCloud(true))
@@ -2456,9 +2455,7 @@ private fun ChatScreen(
                             dk.ternedal.modelrig.ui.chat.MediaRefusalNotice.text(turn.mediaRefusals, turn.mediaJobs.size)?.let { notice ->
                                 scope.launch { val cur = (if (shown()) messages.getOrNull(i) else null) ?: return@launch; messages[i] = cur.copy(mediaNotice = notice) }
                             }
-                            turn.personName?.let { name ->
-                                onPersonRetry(if (turn.personRevision != null) "$name \u00b7 ${turn.personRevision}" else name)
-                            }
+                            turn.answeredBy?.let(onPersonRetry)
                             if (turn.status == "confirmation_required") {
                                 proposal = turn
                             } else {
@@ -2477,7 +2474,7 @@ private fun ChatScreen(
                             stop = turnStop,
                         ) { rigClient, recorded, _ ->
                             rigClient.ragChatStream(t, rigModel, srcFilter, system = sys, registerCall = hook, record = recorded,
-                                onSources = onSources, onDelta = onDelta, onPhase = onPhase)
+                                onSources = onSources, onDelta = onDelta, onPhase = onPhase, onPerson = onPersonRetry)
                         }
                         useCloud -> {
                             val key = store.cloudKey ?: throw UserFacingException("ingen cloud-nøgle")
@@ -2504,7 +2501,7 @@ private fun ChatScreen(
                                 chat = { rigClient, recorded, register, onEmit ->
                                     rigClient
                                         .chatStream(rigModel, history, registerCall = sent(register),
-                                            record = recorded, onDelta = { d -> onEmit(); onDelta(d) })
+                                            record = recorded, onPerson = onPersonRetry, onDelta = { d -> onEmit(); onDelta(d) })
                                 },
                                 cloud = cloudKey?.let { key -> { register ->
                                     CloudClient(key).chatStream(cModel, cloudHistory, registerCall = sent(register), onDelta = fromCloud(true))
