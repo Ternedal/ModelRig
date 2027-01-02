@@ -75,6 +75,13 @@ internal class ChatDraft {
     /** Taken along from the start screen; the documents are the new conversation's own. */
     fun carry() { documentSource = null }
 
+    /** Its conversation is gone without the user's doing; it goes on as the start of a new one. */
+    fun moveOn() {
+        left = null
+        chosen()
+        documentSource = null
+    }
+
     /** True when the chat comes back to the conversation it was left in, and as it was left. */
     fun returnTo(conversation: Long?): Boolean {
         if (left != null && left?.conversation != conversation) clear()

@@ -256,9 +256,9 @@ fun AssistantMessage(
 
 /** Samtale-topbaren: menu, mini-ankh-brik + titel (Inter 600), overflow. */
 @Composable
-fun ChatConversationTopBar(
+internal fun ChatConversationTopBar(
     title: String,
-    onMenu: () -> Unit,
+    leading: Leading?,
     onOverflow: () -> Unit,
     modifier: Modifier = Modifier,
     overflowContent: (@Composable () -> Unit)? = null,
@@ -267,7 +267,7 @@ fun ChatConversationTopBar(
         modifier = modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MenuButton(onMenu)
+        LeadingButton(leading)
         Spacer(Modifier.weight(1f))
         Box(
             modifier = Modifier
