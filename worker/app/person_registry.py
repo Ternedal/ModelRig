@@ -252,8 +252,8 @@ def move(source: str | os.PathLike[str]) -> bool:
             try:
                 came = [publish(path, content) for path, content in there.items()]
             except Exception as why:
-                if was is None and (isinstance(why, TwoRegistries) or not os.path.lexists(_paths.itself(registry_path()))):
-                    _write_sources(sources)  # nothing was put there by this, so nothing is begun
+                if isinstance(why, TwoRegistries) or not os.path.lexists(_paths.itself(registry_path())):
+                    _write_sources(sources)  # nothing was put there by this, so it is as it was
                 raise
             _sync(_record().parent)
             try:
