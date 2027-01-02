@@ -5,7 +5,7 @@
 
 **Version på main:** `2.0.23`
 **Kørende appliance:** ingen fundet på 127.0.0.1:8080 — dommen bygger på dette miljøs rapportstier (CI-fallback)
-**Genereret:** 2027-01-01 18:29 UTC
+**Genereret:** 2027-01-01 07:05 UTC
 
 ---
 
@@ -82,7 +82,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 
 ## Switches (læst fra koden, ikke fra hukommelsen)
 
-**0 af 49 feature-switches er tændt som default.** (40 af posterne nedenfor er indstillinger — tal og stier, ikke beslutninger.)
+**0 af 49 feature-switches er tændt som default.** (41 af posterne nedenfor er indstillinger — tal og stier, ikke beslutninger.)
 
 | Switch | Default | Tilstand |
 |---|---|---|
@@ -139,6 +139,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 | `KALIV_OLLAMA_EGRESS_LOCK` | `(unset)` | indstilling |
 | `KALIV_PERSONAL_MEMORY_API` | `(tom)` | slukket |
 | `KALIV_PERSONAL_MEMORY_GRANT_ADMIN` | `0` | slukket |
+| `KALIV_PERSONS_STORE` | `(unset)` | indstilling |
 | `KALIV_PULL_READ_TIMEOUT_S` | `600` | indstilling |
 | `KALIV_READ_CONNECTOR_PILOT` | `0` | slukket |
 | `KALIV_SCHEDULER` | `(tom)` | slukket |

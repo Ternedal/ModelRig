@@ -198,6 +198,8 @@ class Trial:
             "MODELRIG_DB": inside("rag.db"), "KALIV_AGENT3_MEMORY_DB": inside("memory.db"), "KALIV_AGENT3_MEMORY_STORE": "legacy",
             "MODELRIG_DATA": inside("devices.json"), "MODELRIG_CONVERSATIONS_DIR": inside("conversations"),
             "KALIV_TOOLS_DIR": inside("notes"),  # or notes would be written to, and restored over, the real ones in Documents
+            # Or the worker looks for persons from older versions in this machine's own folders, and stops if there are any.
+            "KALIV_PERSONS_STORE": inside(os.path.join("data", "persons-registry.json")),
             "MODELRIG_HOST": host, "MODELRIG_PORT": str(port), "MODELRIG_WORKER_URL": f"http://127.0.0.1:{self.worker_port}",
             "MODELRIG_OLLAMA_URL": ollama, "MODELRIG_GEN_MODEL": model, "MODELRIG_ADMIN_KEY": admin_key,
             "KALIV_PERSONAL_MEMORY_GRANT_ADMIN": "1", "KALIV_CONVERSATIONS_GRANT_ADMIN": "1",
