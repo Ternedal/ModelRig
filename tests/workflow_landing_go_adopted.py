@@ -62,7 +62,7 @@ def one_line(text: str) -> str:
 
 # The wording of the rule. Changing the rule is a decision: change this value in the same
 # change, and say in the record whose word it was. The test prints the new value.
-RULE_FINGERPRINT = "a2449444d9f780bfd8d057f7efd36102895418d2b27ac9fb3635a1f3cfb10fa1"
+RULE_FINGERPRINT = "90762def574eee221f1573b602b5e76db0c377e4c4c837b427d81cb517467d68"
 
 SECTION_2, SECTION_3, SECTION_6, SECTION_7 = "## 2. Beslutninger", "## 3. Fravalgte alternativer", "## 6. Valg og Anders' svar", "## 7. Grundlag"
 POINTER = ('Ordet må også gives, før kørslen er grøn: "`Kør merge <fuld sha> når grøn`". Hvornår det må gives, hvad det dækker, '
@@ -118,7 +118,7 @@ CONTRACT: list[tuple[str, int, str]] = [
     ("D3.1 head", 3, "1. PR'en er åben, og dens head er klartegnets SHA."),
     ("D3.2 go", 3, "2. Klartegnet står på PR'en for den SHA, nævner det review, det er givet på, er ikke trukket tilbage og er højst 24 timer gammelt. "
                    "Det review er stadig dommen på commit'en, og klartegnet er ikke ældre end det (D4)."),
-    ("D3.3 verdict", 3, "3. Det nyeste review af den SHA, der siger noget, slutter med `LANDING-VERDICT ACCEPT <fuld sha>` (D8)."),
+    ("D3.3 verdict", 3, "3. Det nyeste review af den SHA slutter med `LANDING-VERDICT ACCEPT <fuld sha>` (D8)."),
     ("D3.4 checks", 3, "4. Hvert required check er `success` på den SHA, intet andet check er rødt, og Stage B har kørt (D11). "
                        "`skipped` tæller kun, hvor workflowet selv definerer det (docs-only)."),
     ("D3.5 mergeable", 3, "5. PR'en er ikke en kladde, er mergeable og indeholder `main`s tip (strict)."),
@@ -126,8 +126,9 @@ CONTRACT: list[tuple[str, int, str]] = [
     ("D3 nothing otherwise", 3, "Holder én betingelse ikke, sker der ingenting. Lead'en gætter ikke og lander ikke \"næsten\"."),
     ("D4 with or after the verdict", 4, "Det gives sammen med eller efter ChatGPT's accept af indholdet på den fulde SHA, og stadig før kørslen er grøn."),
     ("D4 names the review", 4, "Klartegnet nævner det review, det er givet på (D8)."),
-    ("D4 a newer review", 4, "Kommer der et nyere review af samme commit, der siger noget, lander intet på det gamle klartegn: slutter det nye review med en dom, "
+    ("D4 a newer review", 4, "Kommer der et nyere review af samme commit, lander intet på det gamle klartegn: slutter det nye review med en dom, "
                              "er klartegnet bortfaldet, og slutter det uden, venter alt, til nogen har læst det."),
+    ("D4 a review without text", 4, "Det gælder også et review uden egen tekst: det kan bære sine ord som kommentarer på linjer, og dem læser værktøjet ikke."),
     ("D4 why", 4, "Når klartegnet først gives, efter at Anders har set dommen, og peger på netop den, kan en dom, han ikke har set, ikke bære en landing."),
     ("D5 stop", 5, "`Stop merge #N` fra Anders ophæver klartegnet med det samme."),
     ("D7 untouched", 7, "tag, release og fysisk validering kræver stadig hver deres klartegn."),
@@ -137,7 +138,7 @@ CONTRACT: list[tuple[str, int, str]] = [
                           "GitHubs tidsstempel på kommentaren er klartegnets tidspunkt. Nævner én kommentar to reviews for samme SHA, er den ikke et klartegn |"),
     ("D8 the stop line", 8, "| `LANDING-STOP` | Senere kommentar på PR'en | Ophæver ethvert klartegn givet før den (D5, D13) |"),
     ("D8 the verdict line", 8, "| `LANDING-VERDICT ACCEPT <fuld sha>` eller `LANDING-VERDICT NO-ACCEPT <fuld sha>` | I ChatGPT's review, afgivet på netop den commit: "
-                               "reviewets eneste domslinje og dets sidste linje, der siger noget | Dommen. Det nyeste review af commit'en, der siger noget, gælder; "
+                               "reviewets eneste domslinje og dets sidste linje, der siger noget | Dommen. Det nyeste review af commit'en gælder, også et uden egen tekst; "
                                "står to på samme tidspunkt, tæller ingen af dem som ACCEPT |"),
     ("D8 other accounts", 8, "Linjer fra andre konti tæller ikke, hverken for eller imod: repoet er offentligt, og enhver kan kommentere."),
     ("D8 prose is no verdict", 8, "En dom i prosa uden linjen tæller ikke."),
@@ -155,7 +156,7 @@ CONTRACT: list[tuple[str, int, str]] = [
                               "`python scripts/landing_go.py ready --pr <N> --sha <fuld sha> --no-standstill` svarer READY, og kun da."),
     ("D13.1 head", 13, "1. PR'en er åben, og dens head er klartegnets SHA."),
     ("D13.2 go", 13, "2. Klartegnet er gyldigt som i D3, punkt 2."),
-    ("D13.3 verdict", 13, "3. Det nyeste review af SHA'en, der siger noget, slutter med `LANDING-VERDICT ACCEPT <fuld sha>`. "
+    ("D13.3 verdict", 13, "3. Det nyeste review af SHA'en slutter med `LANDING-VERDICT ACCEPT <fuld sha>`. "
                           "Uden dom, med NO-ACCEPT eller med et nyere review uden domslinje bliver kladden ved at være kladde."),
     ("D13.4 run", 13, "4. Pushets kvalifikationskørsel findes på commit'en, og intet check på den er rødt. "
                       "En kladde, der gøres klar, før kørslen findes, kan miste Stage B (HANDOFF, lektie 8)."),
@@ -405,7 +406,10 @@ check(report["verdict"] == G.VOID and {c["condition"]: c["state"] for c in repor
       "D4 a newer review: a NO-ACCEPT after the go ends the go (VOID), and the verdict is no longer ACCEPT")
 report = ask("check", lambda s: s["reviews"].append(review(0.2, ACCEPT)))
 check(report["verdict"] == G.VOID and only(report, "2 go", G.VOID), "D4 a newer review: a second ACCEPT in another review ends the go too; it was given on the first")
-check(ask("check", lambda s: s["reviews"].append(review(0.2, "")))["verdict"] == G.LAND, "a newer review that says nothing (a reply in a thread) changes nothing")
+report = ask("check", lambda s: s["reviews"].append(review(0.2, "")))
+check(report["verdict"] == G.WAIT and only(report, "3 verdict", G.WAIT),
+      "D4 a review without text: a newer review with no text of its own (it may speak in comments on lines) stops the landing until it is read")
+check(ask("ready", lambda s: s["reviews"].append(review(0.2, "")))["verdict"] == G.WAIT, "and it keeps a draft a draft")
 check({clause for clause, *_ in BREAK_D3} == {name for name, number, _ in CONTRACT if name.startswith("D3.")},
       "each of the six conditions of D3 was broken at least once, and no other")
 
@@ -468,6 +472,8 @@ REWRITES = [
     ("D3.2 gives the go a week", "D3.2 go", "højst 24 timer gammelt", "højst 168 timer gammelt"),
     ("D13 takes WAIT for a permission", "D13 WAIT is no permission",
      "Et WAIT fra `check` er ikke en tilladelse til at gøre noget klar; kun READY fra `ready` er det.", "Et WAIT fra `check` er tilladelse nok til at gøre kladden klar."),
+    ("D4 lets a review without text pass unread", "D4 a review without text",
+     "Det gælder også et review uden egen tekst:", "Det gælder ikke et review uden egen tekst:"),
     ("D13 sets the release label for a landing window", "D13 not the release label", "Labelen `main-standstill` sættes ikke:", "Labelen `main-standstill` sættes:"),
     ("D13 lands without asking `check`", "D13 lands only on LAND", "og lander først, når `check` svarer LAND (D3).", "og lander, når Stage B er i gang."),
     ("D8 counts lines from any account", "D8 other accounts", "Linjer fra andre konti tæller ikke, hverken for eller imod", "Linjer fra andre konti tæller med"),

@@ -19,7 +19,8 @@ nobody looked at, so every condition is driven here against a fake GitHub:
 7. A go is given on one review and names it (D4): a go on another review than
    the one that holds the verdict, or older than the review it names, is VOID.
 8. A verdict is the review's only verdict line and its last line; a newer
-   review that says something without one stops everything until it is read.
+   review without one, also one with no text of its own, stops everything
+   until it is read.
 9. The second question (D13): a draft may be made ready only on READY, which
    needs the go, the accepting review, the run of the push with nothing red,
    a clean merge with main's tip in it, no stand-still, and a draft.
@@ -310,9 +311,14 @@ expect("a second ACCEPT in a newer review: the go was given on the first", lambd
 report = expect("a newer review that says something without a verdict line", lambda s: s["reviews"].append(review(0.5, "Jeg har set på det igen. Der er et problem i D3.")), landing.WAIT, 3)
 check("review 98) does not end with one LANDING-VERDICT line for it; read it" in str(report["conditions"]), "the report says which review has to be read")
 expect("a newer review in the form used before the fixed line", lambda s: s["reviews"].append(review(0.5, f"### NO ACCEPT\n\n**NO ACCEPT — `{SHA}`**")), landing.WAIT, 3)
-expect("a newer review with nothing in it (a reply in a thread)", lambda s: s["reviews"].append(review(0.5, "")), landing.LAND)
-expect("a newer review with only blanks in it", lambda s: s["reviews"].append(review(0.5, " \n\n")), landing.LAND)
-expect("a newer review with no body at all", lambda s: s["reviews"].append(dict(review(0.5, ""), body=None)), landing.LAND)
+# a review without a text of its own may carry its words as comments on lines, which the tool does not read
+expect("a newer review with no text of its own (comments on lines, or a reply in a thread)", lambda s: s["reviews"].append(review(0.5, "")), landing.WAIT, 3)
+expect("a newer review with only blanks in it", lambda s: s["reviews"].append(review(0.5, " \n\n")), landing.WAIT, 3)
+expect("a newer review with no body at all", lambda s: s["reviews"].append(dict(review(0.5, ""), body=None)), landing.WAIT, 3)
+expect("an older review with no text of its own", lambda s: s["reviews"].insert(0, review(40, "")), landing.LAND)
+expect("a newer review with no text of its own from another account", lambda s: s["reviews"].append(review(0.5, "", owner=False)), landing.LAND)
+expect("a newer review with no text of its own on another commit", lambda s: s["reviews"].append(review(0.5, "", commit=OTHER)), landing.LAND)
+expect("the only review has no text of its own", lambda s: s["reviews"].__setitem__(0, review(30, "", review_id=21)), landing.WAIT, 3)
 expect("a newer review without a line from another account", lambda s: s["reviews"].append(review(0.5, "Looks fine to me.", owner=False)), landing.LAND)
 expect("a newer review without a line on another commit", lambda s: s["reviews"].append(review(0.5, "Looks fine to me.", commit=OTHER)), landing.LAND)
 expect("a newer review without a line that was dismissed", lambda s: s["reviews"].append(review(0.5, "Looks fine to me.", state="DISMISSED")), landing.LAND)
@@ -743,6 +749,8 @@ check(report["verdict"] == landing.READY and [c["state"] for c in report["condit
 check(report["question"] == "ready" and report["tool_made_ready"] is False and report["tool_merged"] is False
       and report["go_review_id"] == 21 and report["review_id"] == 21 and report["review_verdict"] == "ACCEPT" and "checks" not in report,
       "the READY report names the go, the review it was given on and the accepting review, and claims nothing about the checks")
+check(report["conditions"][4]["detail"] == "merges cleanly, contains main's tip" and report["conditions"][6]["detail"] == "the pull request is a draft",
+      "READY does not call the draft ready: it merges cleanly, and it is a draft")
 text = landing.render(report)
 check(text.startswith(f"READY  pull request #{PR}  {SHA}") and "This tool does not make it ready, and nothing may land yet." in text,
       "READY is rendered with the commit and the reminder that nothing may land yet")
@@ -756,6 +764,7 @@ report = judge_ready(lambda s: s["reviews"].append(review(0.5, NO)))
 check(report["verdict"] == landing.VOID and state_of(report, 2) == landing.VOID and state_of(report, 3) == landing.WAIT,
       "ready, a NO-ACCEPT after the go: the go is void and the verdict waits")
 expect_ready("a newer review without a verdict line", lambda s: s["reviews"].append(review(0.5, "Der er et problem i D3.")), landing.WAIT, 3)
+expect_ready("a newer review with no text of its own", lambda s: s["reviews"].append(review(0.5, "")), landing.WAIT, 3)
 expect_ready("ACCEPT from another account", lambda s: s["reviews"].__setitem__(0, review(30, ACCEPT, owner=False)), landing.WAIT, 3)
 expect_ready("ACCEPT in a review of another commit", lambda s: s["reviews"].__setitem__(0, review(30, ACCEPT, commit=OTHER)), landing.WAIT, 3)
 expect_ready("no go", lambda s: s["comments"].pop(), landing.VOID, 2)

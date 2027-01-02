@@ -32,10 +32,10 @@ The six conditions of ``check`` (ADR-SYS-006 D3):
 2. The go is on record for that SHA, names the one review it was given on,
    has not been stopped, and is at most 24 hours old; that review is still
    the verdict on the commit, and the go is not older than it.
-3. The newest review of that SHA from the owner's account that says
-   anything ends with the verdict ACCEPT for it, in the fixed form. A later
-   review without such a line may be a refusal in other words: nothing older
-   counts until someone has read it.
+3. The newest review of that SHA from the owner's account ends with the
+   verdict ACCEPT for it, in the fixed form. A later review without such a
+   line, also one with no text of its own, may be a refusal in other words
+   or in comments on lines: nothing older counts until someone has read it.
 4. Every check on that SHA is green: the newest run of every workflow ended
    green, all contexts that branch protection requires are green from the app
    it names, every other check-run is green, and Stage B has RUN on this
@@ -258,14 +258,12 @@ def verdict_line(body: str, sha: str) -> str | None:
 def judge_verdict(reviews: Sequence[dict], sha: str) -> tuple[str, str, dict]:
     """The newest review of this commit from the owner's account, and it must say ACCEPT for it.
 
-    A review that says nothing (a reply in a thread) is not a review of the content. A
-    later review that says something but carries no verdict in the fixed form is: it may
-    be a refusal in other words, so nothing older counts until someone has read it.
+    Every review counts, also one without a text of its own: it may carry its words as
+    comments on lines, which are not read here. A later review that does not end with a
+    verdict in the fixed form may be a refusal in other words, so nothing older counts
+    until someone has read it.
     """
-    said = [
-        r for r in reviews
-        if _owner(r) and r.get("commit_id") == sha and r.get("state") not in {"DISMISSED", "PENDING"} and (r.get("body") or "").strip()
-    ]
+    said = [r for r in reviews if _owner(r) and r.get("commit_id") == sha and r.get("state") not in {"DISMISSED", "PENDING"}]
     if not said:
         return WAIT, "no LANDING-VERDICT for this commit in a review of this commit", {"review_id": None}
     newest_at = max(_time(r.get("submitted_at")) for r in said)
@@ -658,12 +656,15 @@ def ready(
     now = now or datetime.now(timezone.utc)
     found = _look_up(pr, sha, no_standstill=no_standstill, fetch=fetch or http_fetch, now=now,
                      api_base=api_base, repository=repository, coordination_issue=coordination_issue)
+    mergeable = judge_mergeable(dict(found["pull"], draft=False), found["behind"])  # judged as it will be once it is ready
+    if mergeable[0] == OK:
+        mergeable = (OK, f"merges cleanly, contains {BASE_BRANCH}'s tip")
     return _report(pr, sha, now, found, [
         ("1 head", found["head"]),
         ("2 go", found["go"]),
         ("3 verdict", found["verdict"]),
         ("4 run", found["run"]),
-        ("5 mergeable", judge_mergeable(dict(found["pull"], draft=False), found["behind"])),
+        ("5 mergeable", mergeable),
         ("6 standstill", found["standstill"]),
         ("7 draft", judge_draft(found["pull"])),
     ], READY)
