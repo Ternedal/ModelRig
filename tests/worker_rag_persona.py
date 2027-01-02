@@ -13,10 +13,11 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "worker")]
+sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tests/support"), str(ROOT / "worker")]
 os.environ["MODELRIG_DB"] = os.path.join(tempfile.mkdtemp(prefix="rag_persona_"), "docs.db")
 
 import worker_cloud_identity as identity  # noqa: E402  (its registry and its recorder)
+from person_store import ThenChoose, choose_person, take_the_text_away  # noqa: E402
 
 wire = identity.wire
 oc = wire.oc
@@ -74,7 +75,7 @@ def run():
                 check(got == [[{"role": "system", "content": system}, CONTEXT]], f"{body or 'an older app'}")
             got, text = asked(client, route, question="hvad er klokken", system=APP)
             check(got == [] and "Jeg kan ikke finde noget relevant" in text, "nothing found: no model is asked, as before")
-        identity.choose_person(HERS)
+        choose_person(identity.STORE, "Alva", HERS)
         for route in routes:
             print(f"== {route}, a person chosen on the rig")
             for body in ({"system": APP}, {}):
@@ -86,6 +87,24 @@ def run():
                       f"she answers, and the rule stands last ({sorted(body)})")
             got, text = asked(client, route, question="hvad er klokken", system=APP)
             check(got == [] and who(route, text) == [], "nothing found: nobody was asked, so nobody is named")
+        for route in routes:
+            print(f"== {route}, another is chosen while the model is asked")
+            choose_person(identity.STORE, "Alva", HERS)
+            recorder, wire.sent = wire.sent, ThenChoose(lambda: choose_person(identity.STORE, "Freja", "Du er Freja."))
+            try:
+                resp = client.post(route, json={"query": QUESTION, "model": "hermes3:8b", "system": APP})
+                told = wire.sent[0]["body"]["messages"][0]["content"]
+            finally:
+                wire.sent = recorder
+            check(told.startswith(HERS) and [p["display_name"] for p in who(route, resp.text)] == ["Alva"],
+                  "the one whose text the model got is the one who is named")
+        take_the_text_away(identity.STORE)
+        for route in routes:
+            print(f"== {route}, a person without a text")
+            for body, system in (({"system": APP}, f"{APP}\n\n{RULE}"), ({}, RULE)):
+                got, text = asked(client, route, **body)
+                check(got == [[{"role": "system", "content": system}, CONTEXT]], f"as if nobody were chosen ({sorted(body)})")
+                check(who(route, text) == [], "and it is not signed with her name")
     finally:
         oc.embed, oc.embed_many, oc.httpx.AsyncClient = embed, embed_many, wire.real_client
 

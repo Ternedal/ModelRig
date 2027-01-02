@@ -1275,9 +1275,10 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" 
         )
     finally:
         CONVERSATION_IMAGE_JOBS.reset(shown)
-    if person is not None and isinstance(result, dict):
+    if person is not None and origin == "local" and isinstance(result, dict):
         # Which person answered -- additive, so older clients ignore it and a
-        # newer one can show it. Absent means "no person selected".
+        # newer one can show it. A cloud model is told her text too, but it is not the rig's
+        # person who answers then (U4-P4a): the answer says "cloud", and nobody is named.
         result["person"] = person
     return result
 

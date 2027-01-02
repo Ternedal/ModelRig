@@ -121,8 +121,10 @@ func TestTheChosenPersonAnswersPlainChatRecordedAndNot(t *testing.T) {
 // out, and the person is still named by id.
 func TestANameIsWrittenSoThatAHeaderCanHoldIt(t *testing.T) {
 	for name, want := range map[string]string{
-		" Søren Ågård ":                        "S%C3%B8ren%20%C3%85g%C3%A5rd",
-		"A\r\nX-Evil: 1":                       "A%0D%0AX-Evil:%201",
+		" Søren Ågård ":  "S%C3%B8ren%20%C3%85g%C3%A5rd",
+		"A\r\nX-Evil: 1": "A%0D%0AX-Evil:%201",
+		"A+B 🦊":          "A+B%20%F0%9F%A6%8A",
+		strings.Repeat("🦊", chatPersonMaxName): strings.Repeat("%F0%9F%A6%8A", chatPersonMaxName),
 		"50% / to":                             "50%25%20%2F%20to",
 		"":                                     "",
 		"   ":                                  "",

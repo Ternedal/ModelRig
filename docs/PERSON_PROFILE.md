@@ -106,12 +106,21 @@ arbejdsmappe).
   (person_id, display_name, person_revision, personality_revision), når en
   valgt person svarede: `tools/chat` og `tools/chat/stream`, `voice/converse/*`
   (i strømmen på `done`), `rag/query`, og `rag/chat` på linjen
-  `{"phase": "generating"}`. Uden feltet svarede appens egen tekst, også når
-  registret ikke kunne læses, og når cloud svarede. Et dokumentsvar, hvor intet
-  blev fundet, spørger ingen model og nævner ingen.
+  `{"phase": "generating"}`. Personen nævnes kun, når modellen fik personens
+  egen tekst. Mangler feltet, tilskrives svaret ingen person, og mere siger det
+  ikke. Det sker, når
+  - ingen er valgt, registret ikke kan læses, eller personen ikke har nogen
+    tekst: modellen får appens egen tekst, hvis appen sendte en. En ældre app
+    sender måske ingen; dokumentsvar har altid reglen om konteksten;
+  - cloud svarede. En talt tur sender kun de talte ord. En tur med værktøjer
+    sender stadig personens tekst, omskrevet til cloud, men nævner ingen;
+  - intet blev fundet i dokumenterne: da spørges ingen model;
+  - en handling blev godkendt (`tools/confirm/chat`): svaret efter den nævner
+    ingen, heller ikke på riggen.
   Almindelig chat siger det i headeren `X-Kaliv-Person`
   (`<person_id>/<person_revision>`) og navnet i `X-Kaliv-Person-Name`
-  (UTF-8, procentkodet). Et navn over 200 tegn udelades; det forkortes ikke.
+  (UTF-8, procentkodet som en del af en sti: `+` er et plus, ikke et
+  mellemrum). Et navn over 200 tegn udelades; det forkortes ikke.
 - Almindelig chat går fra backenden direkte til Ollama. Derfor henter backenden
   først personens færdige tekst hos workeren (`GET /persons/active/prompt`, som
   ikke er åben for klienter) og sætter den, hvor appens egen tekst stod, før

@@ -74,7 +74,11 @@ def resolve_system_prompt(client_system: str | None) -> tuple[str | None, dict[s
     if bindings is None:
         return (client_system or None), None
     prompt, descriptor = _as_told(bindings)
-    return (prompt or (client_system or None)), descriptor
+    if not prompt:
+        # A damaged file can hold an approved person without a text. The client's own stands
+        # then, and it is not signed with a name whose words the model never got (U4-P4a).
+        return (client_system or None), None
+    return prompt, descriptor
 
 
 def _as_told(bindings: dict[str, Any]) -> tuple[str, dict[str, Any]]:
