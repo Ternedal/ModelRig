@@ -505,8 +505,28 @@ class SettingsKeepTheChatTest {
         compose.onNodeWithText("Send nu").performClick()
         compose.waitUntil("the rig is asked", 10_000) { asked.get() == 1 }
         compose.waitForIdle()
+        val sent = org.json.JSONObject(lastChat).getJSONArray("messages")
+        assertEquals("its own words, and not the draft's", "Fra i går", sent.getJSONObject(sent.length() - 1).getString("content"))
+        assertFalse(lastChat, lastChat.contains("Kun til cloud"))
         assertFalse(shown("Kladden var til cloud"))
         assertTrue("the draft is where it was", shown("Kun til cloud"))
+    }
+
+    /** Taken out of the queue to be changed: it was still written for the rig. */
+    @Test
+    fun aQueuedMessageEditedUnderTheCloudIsHeld() {
+        queue().add("Fra i går", System.currentTimeMillis())
+        store.chatMode = "cloud"
+        start()
+        compose.onNodeWithText("Rediger").performClick()
+        compose.waitUntil("it is out of the queue", 10_000) { compose.waitForIdle(); queue().all().isEmpty() }
+        assertTrue("and in the field", shown("Fra i går"))
+        send()
+        until("Kladden var til din rig")
+        compose.onNodeWithText("Behold kladden").performClick()
+        gone("Kladden var til din rig")
+        assertTrue(shown("Fra i går"))
+        assertTrue("nothing was sent", shown(START))
     }
 
     @Test
