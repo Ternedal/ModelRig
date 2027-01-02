@@ -32,6 +32,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +67,7 @@ import dk.ternedal.modelrig.R
 import dk.ternedal.modelrig.ui.theme.KalivTheme
 import dk.ternedal.modelrig.ui.theme.KalivTokens
 import dk.ternedal.modelrig.ui.theme.KalivType
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -100,6 +106,33 @@ fun VoiceOverlayContent(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     motion: Boolean = ValueAnimator.areAnimatorsEnabled(),
+) {
+    // The breath between two sentences is not a new thought: without this the mark, and TalkBack with
+    // it, would say "Tænker" and "Taler" again at every full stop. The words are gone meanwhile.
+    var spoke by remember { mutableStateOf(false) }
+    LaunchedEffect(state) {
+        if (state == VoiceState.THINKING && spoke) delay(BREATH_MS)
+        spoke = state == VoiceState.SPEAKING
+    }
+    VoiceScreenAs(
+        if (state == VoiceState.THINKING && spoke) VoiceState.SPEAKING else state,
+        viaCloud, heard, if (state == VoiceState.SPEAKING) saying else "", error, onMainTap, onClose, modifier, motion,
+    )
+}
+
+private const val BREATH_MS = 400L
+
+@Composable
+private fun VoiceScreenAs(
+    state: VoiceState,
+    viaCloud: Boolean,
+    heard: String,
+    saying: String,
+    error: String?,
+    onMainTap: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier,
+    motion: Boolean,
 ) {
     val c = KalivTheme.colors
     val gold = if (c.isDark) KalivTokens.Ember.gold else KalivTokens.Light.accent

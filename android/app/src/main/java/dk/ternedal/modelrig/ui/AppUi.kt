@@ -1444,18 +1444,15 @@ private fun ChatScreen(
                 dk.ternedal.modelrig.voice.BargeInDetector(rmsThreshold = bargeInThreshold.toDouble(), gate = micGate)
             } else null
             val player = launch(Dispatchers.IO) {
-                while (true) {
-                    val (bytes, utteranceId, words) = audioChan.tryReceive().getOrNull() ?: run {
-                        // Nothing more to play yet, or at all: nobody speaks meanwhile.
-                        if (voiceCancellation === cancellation) speaking = false
-                        audioChan.receiveCatching().getOrNull()
-                    } ?: break
+                for ((bytes, utteranceId, words) in audioChan) {
                     if (playbackStop.get()) break
                     bodyReporter.report(utteranceId, "started")
                     val cut = dk.ternedal.modelrig.voice.VoiceCapture.playWav(bytes, detector, playbackStop) {
                         // "Taler" and the words come with the sound, not before it.
                         if (voiceCancellation === cancellation && !playbackStop.get()) { voiceSaying = words.orEmpty(); speaking = true }
                     }
+                    // And they go with it, also when the next one is ready: its own sound brings its own words.
+                    if (voiceCancellation === cancellation) { speaking = false; voiceSaying = "" }
                     bodyReporter.report(utteranceId, "ended")
                     // Barge-in ends the turn: stop the audio and close the stream.
                     if (cut) { wasInterrupted = true; cancellation.stop(); break }

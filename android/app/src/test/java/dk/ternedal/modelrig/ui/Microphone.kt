@@ -30,7 +30,7 @@ internal class Microphone {
     @Implementation fun getState(): Int = AudioRecord.STATE_INITIALIZED
     @Implementation fun getAudioSessionId(): Int = 1
     @Implementation fun getRecordingState(): Int = if (on) AudioRecord.RECORDSTATE_RECORDING else AudioRecord.RECORDSTATE_STOPPED
-    @Implementation fun stop() = off()
+    @Implementation fun stop() { if (number == 1) slowStop?.await(20, TimeUnit.SECONDS); off() }
     @Implementation fun release() = off()
     @Implementation fun read(buffer: ByteArray, offset: Int, size: Int): Int {
         val late = lateRead
@@ -39,7 +39,7 @@ internal class Microphone {
             late.await(20, TimeUnit.SECONDS)
         } else {
             Thread.sleep(5)
-            if (trouble == "dies") return AudioRecord.ERROR_DEAD_OBJECT
+            if (trouble == "dies" || trouble == "the first dies" && number == 1) return AudioRecord.ERROR_DEAD_OBJECT
             if (!on) return 0
         }
         buffer.fill(number.toByte(), offset, offset + size)
@@ -57,9 +57,11 @@ internal class Microphone {
         /** The first microphone's read does not return before this, whatever happens to it. */
         @Volatile var lateRead: CountDownLatch? = null
         @Volatile var reading = CountDownLatch(1)
+        /** The first microphone does not let itself be stopped before this. */
+        @Volatile var slowStop: CountDownLatch? = null
 
         fun reset() {
-            open.set(0); opened.set(0); made.set(0); trouble = null; lateRead = null; reading = CountDownLatch(1)
+            open.set(0); opened.set(0); made.set(0); trouble = null; lateRead = null; slowStop = null; reading = CountDownLatch(1)
         }
     }
 }

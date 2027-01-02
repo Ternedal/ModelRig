@@ -1,6 +1,10 @@
 package dk.ternedal.modelrig.ui.chat
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -67,6 +71,32 @@ class VoiceScreenScreenshotTest {
         compose.onNodeWithContentDescription("Luk stemme").assertIsDisplayed().performClick()
         assertEquals(1 to 1, taps to closed)
         compose.onNodeWithText("Kaliv").performScrollTo().assertIsDisplayed()
+    }
+
+    /** Between two sentences the words go at once; the state only when it lasts. An open microphone never waits. */
+    @Test
+    fun aBreathIsNotANewThought() {
+        var state by mutableStateOf(VoiceState.SPEAKING)
+        fun now(next: VoiceState) { compose.runOnUiThread { state = next; Snapshot.sendApplyNotifications() } }
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            ModelRigTheme(dark = true) {
+                VoiceOverlayContent(state, false, heard = "Hvad?", saying = SAID, error = null, onMainTap = {}, onClose = {}, motion = false)
+            }
+        }
+        compose.mainClock.advanceTimeBy(100)
+        compose.onNodeWithText(SAID).assertExists()
+        now(VoiceState.THINKING)
+        compose.mainClock.advanceTimeBy(200)
+        compose.onNodeWithText("Taler").assertExists()
+        compose.onNodeWithText(SAID).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithText("Tænker").assertExists()
+        now(VoiceState.SPEAKING)
+        compose.mainClock.advanceTimeBy(100)
+        now(VoiceState.LISTENING)
+        compose.mainClock.advanceTimeBy(50)
+        compose.onNodeWithText("Lytter").assertExists()
     }
 
     @Test

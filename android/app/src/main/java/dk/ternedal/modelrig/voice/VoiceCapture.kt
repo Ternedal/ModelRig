@@ -41,11 +41,19 @@ class VoiceCapture(private val gate: MicGate = MicGate()) {
             while (running) {
                 val n = rec.read(buf, 0, buf.size)
                 if (n > 0) synchronized(pcm) { if (!sealed) pcm.write(buf, 0, n) }
-                if (n < 0 && running) { lost(this); break }
+                if (n < 0) break
             }
+            val died = running && letGo(this)
+            closeMicrophone()
             // Here and nowhere else: a recorder is not released under a read that has not returned.
-            runCatching { rec.stop() }
             rec.release()
+            if (died) onLost()
+        }
+
+        /** The gate answers for this microphone, and for no other, until it is stopped. */
+        private fun closeMicrophone() {
+            runCatching { rec.stop() }
+            gate.closed(this)
         }
 
         fun begin() = reader.start()
@@ -55,7 +63,7 @@ class VoiceCapture(private val gate: MicGate = MicGate()) {
             if (!keep) seal()
             running = false
             if (keep) reader.join(300)
-            runCatching { rec.stop() } // also what makes a read that hangs return
+            closeMicrophone() // also what makes a read that hangs return
             reader.join(700)
             return seal()
         }
@@ -63,14 +71,8 @@ class VoiceCapture(private val gate: MicGate = MicGate()) {
         private fun seal(): ByteArray = synchronized(pcm) { sealed = true; pcm.toByteArray() }
     }
 
-    private fun lost(take: Take) {
-        synchronized(this) {
-            if (current !== take) return
-            current = null
-        }
-        gate.closed(this)
-        onLost()
-    }
+    /** Whether [take] was the one that runs; it is not any more. */
+    private fun letGo(take: Take): Boolean = synchronized(this) { (current === take).also { if (it) current = null } }
 
     private fun takeOver(): Take? = synchronized(this) { current.also { current = null } }
 
@@ -80,7 +82,7 @@ class VoiceCapture(private val gate: MicGate = MicGate()) {
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(4096)
-        val opened = gate.open(this, close = { cancel() }) {
+        val take = gate.open<Take>(close = { letGo(it); it.end(keep = false) }) {
             val rec = AudioRecord(
                 MediaRecorder.AudioSource.MIC,
                 sampleRate,
@@ -97,9 +99,9 @@ class VoiceCapture(private val gate: MicGate = MicGate()) {
                 rec.release()
                 throw e
             }
-            Take(rec, minBuf).also { synchronized(this) { current = it } }.begin()
+            Take(rec, minBuf).also { synchronized(this) { current = it }; it.begin() }
         }
-        check(opened) { "the app is not on screen" }
+        check(take != null) { "the app is not on screen" }
     }
 
     /**
@@ -108,7 +110,6 @@ class VoiceCapture(private val gate: MicGate = MicGate()) {
      */
     fun stopToWav(): ByteArray? {
         val pcmBytes = takeOver()?.end(keep = true) ?: return null
-        gate.closed(this)
         if (pcmBytes.isEmpty()) return null
         return wrapPcmAsWav(pcmBytes, sampleRate, channels = 1, bitsPerSample = 16)
     }
@@ -116,7 +117,6 @@ class VoiceCapture(private val gate: MicGate = MicGate()) {
     /** Stop capturing and throw the recording away. */
     fun cancel() {
         takeOver()?.end(keep = false)
-        gate.closed(this)
     }
 
     companion object {
@@ -277,54 +277,25 @@ class BargeInDetector(
     var echoCancelerEnabled = false
         private set
 
-    private var record: AudioRecord? = null
-    private var aec: android.media.audiofx.AcousticEchoCanceler? = null
-    private var thread: Thread? = null
-    @Volatile private var running = false
+    @Volatile private var current: Run? = null
 
     /** Whether this device offers acoustic echo cancellation at all. */
     val available: Boolean
         get() = android.media.audiofx.AcousticEchoCanceler.isAvailable()
 
-    fun start() {
-        if (running) return
-        triggered = false
-        gate.open(this, close = ::stop) { begin() }
-    }
-
-    private fun begin() {
-        val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(2048)
-        val rec = try {
-            AudioRecord(
-                // VOICE_COMMUNICATION (not MIC): asks the platform for AEC/NS/AGC.
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                minBuf,
-            )
-        } catch (_: Exception) {
-            return  // no mic permission or device busy -- barge-in simply won't fire
-        }
-        if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); return }
-        // Taken by another app: the sentence is played all the same, it just cannot be interrupted by voice.
-        if (runCatching { rec.startRecording() }.isFailure) { rec.release(); return }
-        record = rec
-        if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
-            aec = runCatching {
-                android.media.audiofx.AcousticEchoCanceler.create(rec.audioSessionId)?.also {
-                    it.enabled = true
-                    echoCancelerEnabled = it.enabled
-                }
-            }.getOrNull()
-        }
-        running = true
-        thread = Thread {
-            val buf = ShortArray(minBuf / 2)
+    /** One sentence's listening. As [VoiceCapture]'s recordings, it shares nothing with the next one. */
+    private inner class Run(
+        private val rec: AudioRecord,
+        private val aec: android.media.audiofx.AcousticEchoCanceler?,
+        size: Int,
+    ) {
+        @Volatile private var running = true
+        private val listener = Thread {
+            val buf = ShortArray(size / 2)
             var loudFrames = 0
             while (running && !triggered) {
                 val n = rec.read(buf, 0, buf.size)
-                if (n < 0) break
+                if (n < 0 || !running) break
                 if (n == 0) continue
                 var sum = 0.0
                 for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
@@ -338,41 +309,80 @@ class BargeInDetector(
                     loudFrames = 0
                 }
             }
-        }.also { it.start() }
+            closeMicrophone()
+            aec?.let { runCatching { it.enabled = false; it.release() } }
+            rec.release()
+        }
+
+        fun begin() = listener.start()
+
+        private fun closeMicrophone() {
+            runCatching { rec.stop() }
+            gate.closed(this)
+        }
+
+        fun end() {
+            running = false
+            closeMicrophone() // closed first, which also ends a read that hangs
+            listener.join(300)
+        }
     }
 
-    @Synchronized
+    fun start() {
+        if (current != null) return
+        triggered = false
+        current = gate.open(close = { it.end() }) { listen() }
+    }
+
+    private fun listen(): Run? {
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(2048)
+        val rec = try {
+            AudioRecord(
+                // VOICE_COMMUNICATION (not MIC): asks the platform for AEC/NS/AGC.
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                minBuf,
+            )
+        } catch (_: Exception) {
+            return null // no mic permission or device busy -- barge-in simply won't fire
+        }
+        if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); return null }
+        // Taken by another app: the sentence is played all the same, it just cannot be interrupted by voice.
+        if (runCatching { rec.startRecording() }.isFailure) { rec.release(); return null }
+        val aec = if (!available) null else runCatching {
+            android.media.audiofx.AcousticEchoCanceler.create(rec.audioSessionId)?.also {
+                it.enabled = true
+                echoCancelerEnabled = it.enabled
+            }
+        }.getOrNull()
+        return Run(rec, aec, minBuf).also { it.begin() }
+    }
+
     fun stop() {
-        running = false
+        current?.end()
+        current = null
         lastRms = 0.0   // peakRms deliberately survives: it IS the measurement
-        record?.let { runCatching { it.stop() } } // closed first, which also ends a read that hangs
-        thread?.join(300)
-        thread = null
-        aec?.let { runCatching { it.enabled = false; it.release() } }
-        aec = null
-        record?.release()
-        record = null
-        gate.closed(this)
     }
 }
 
 /**
  * U5-V8b: no microphone is open while the app cannot be seen, whoever opened it. [hide] closes the
- * ones that are open, and none can be opened until [show].
+ * ones that are open, and none can be opened until [show]. Each opening is its own: closing one
+ * never takes another off the list.
  */
 class MicGate {
     private var visible = true
     private val open = LinkedHashMap<Any, () -> Unit>()
 
-    /** Runs [begin] if the app can be seen, and remembers how to [close]. False: it was not run. */
-    fun open(who: Any, close: () -> Unit, begin: () -> Unit): Boolean = synchronized(this) {
-        if (!visible) return false
-        begin()
-        open[who] = close
-        true
+    /** Opens one with [begin] if the app can be seen, and remembers how to [close] it. Null: none was opened. */
+    fun <T : Any> open(close: (T) -> Unit, begin: () -> T?): T? = synchronized(this) {
+        if (!visible) return null
+        begin()?.also { one -> open[one] = { close(one) } }
     }
 
-    fun closed(who: Any) { synchronized(this) { open.remove(who) } }
+    fun closed(one: Any) { synchronized(this) { open.remove(one) } }
 
     fun show() { synchronized(this) { visible = true } }
 

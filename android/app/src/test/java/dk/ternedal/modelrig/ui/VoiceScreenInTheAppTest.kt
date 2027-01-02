@@ -15,6 +15,7 @@ import androidx.test.core.app.ApplicationProvider
 import dk.ternedal.modelrig.MainActivity
 import dk.ternedal.modelrig.data.FakeKeystore
 import dk.ternedal.modelrig.data.TokenStore
+import dk.ternedal.modelrig.voice.MicGate
 import dk.ternedal.modelrig.voice.VoiceCapture
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -197,6 +198,45 @@ class VoiceScreenInTheAppTest {
         assertEquals(setOf<Byte>(2), heard.toSet())
     }
 
+    /** P2.1a on #2830: a microphone that died is still being closed when the next one is opened. */
+    @Test
+    fun oneThatClosesLateDoesNotTakeTheNextOneOffTheGate() {
+        val mayStop = CountDownLatch(1)
+        Microphone.slowStop = mayStop
+        Microphone.trouble = "the first dies"
+        val gate = MicGate()
+        val capture = VoiceCapture(gate)
+        val gone = CountDownLatch(1)
+        capture.onLost = { gone.countDown() }
+        capture.start()
+        compose.waitUntil("the first is given up", 10_000) { !capture.isOpen }
+        capture.start()
+        assertEquals("the first is not closed yet", 2, Microphone.open.get())
+        mayStop.countDown()
+        assertTrue(gone.await(10, TimeUnit.SECONDS))
+        assertEquals(1 to true, Microphone.open.get() to capture.isOpen)
+        gate.hide()
+        assertEquals("the one that is open is closed", 0 to false, Microphone.open.get() to capture.isOpen)
+    }
+
+    /** And one that is given up but not closed yet is still the gate's to close. */
+    @Test
+    fun oneThatIsGivenUpIsTheGatesUntilItIsClosed() {
+        val mayStop = CountDownLatch(1)
+        Microphone.slowStop = mayStop
+        Microphone.trouble = "the first dies"
+        val gate = MicGate()
+        val capture = VoiceCapture(gate)
+        capture.start()
+        compose.waitUntil("it is given up", 10_000) { !capture.isOpen }
+        val hidden = Thread { gate.hide() }.also { it.start() }
+        hidden.join(300)
+        assertTrue("it waits for the one that is still open", hidden.isAlive)
+        mayStop.countDown()
+        hidden.join(5_000)
+        assertEquals(false to 0, hidden.isAlive to Microphone.open.get())
+    }
+
     private val second = ByteArray(44 + 200_000).also { VoiceCapture.wrapPcmAsWav(ByteArray(200_000), 16000, 1, 16).copyInto(it) }
 
     private fun says(index: Int, text: String, aloud: String?) = org.json.JSONObject()
@@ -238,11 +278,14 @@ class VoiceScreenInTheAppTest {
             Loudspeaker.pieces.set(1)
             until(words)
             Loudspeaker.pieces.addAndGet(each - 1)
+            // P2.3a: the next one is ready, and its sound has not begun. Nothing of this one is left.
+            loudspeakerAsked((n + 1) * each + 1)
+            compose.waitUntil("nobody speaks", 10_000) { compose.onAllNodesWithText("Tænker").fetchSemanticsNodes().isNotEmpty() }
+            gone(words)
         }
         loudspeakerAsked(2 * each + 1)
         Loudspeaker.pieces.set(1)
-        compose.waitUntil("an older rig does not tell", 10_000) { compose.onAllNodesWithText("Så.").fetchSemanticsNodes().isEmpty() }
-        compose.onNodeWithText("Taler").assertExists()
+        until("Taler") // an older rig does not tell what is said
         assertTrue(compose.onAllNodesWithText("`x`.").fetchSemanticsNodes().size <= 1) // the chat under it, not the screen
     }
 
