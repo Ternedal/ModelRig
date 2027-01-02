@@ -1151,6 +1151,20 @@ private fun ChatScreen(
             false
         }
     }
+    // U5-V8b: the microphone is only open while the voice screen can be seen. Leaving the app or the
+    // chat closes it; what was recorded is thrown away, not sent.
+    val voiceLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(voiceLifecycle) {
+        val leaving = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && recording) {
+                voiceCapture.cancel()
+                recording = false
+                voiceError = "Optagelsen stoppede, da du forlod Kaliv. Intet er sendt."
+            }
+        }
+        voiceLifecycle.addObserver(leaving)
+        onDispose { voiceLifecycle.removeObserver(leaving); voiceCapture.cancel() }
+    }
     // Tap-to-stop (v1.13.0). Until now a voice turn could not be interrupted
     // at all: barge-in is off by default and uncalibrated. Three mechanisms,
     // because a turn has phases with different escape routes:
@@ -1182,6 +1196,7 @@ private fun ChatScreen(
     var updDownloading by remember { mutableStateOf(false) }
     var updProgress by remember { mutableStateOf(0) }
     var voiceTranscript by remember { mutableStateOf("") }
+    var voiceSaying by remember { mutableStateOf("") } // the sentence being played
     LaunchedEffect(mode, store.hasRig) {
         while (true) {
             if (mode == "rig" && store.hasRig) {
@@ -1373,11 +1388,13 @@ private fun ChatScreen(
         val playbackStop = cancellation.stopFlag
         voiceBusy = true; voiceError = null; wasInterrupted = false
         speaking = false
+        // What the last turn heard and said is not this one's.
+        voiceTranscript = ""; voiceSaying = ""
         voiceJob = scope.launch {
             // Audio chunks flow from the network reader (producer) to the player
             // (consumer) through this channel. Unlimited: sentences are small and
             // we never want the reader to block on a slow player.
-            val audioChan = Channel<Pair<ByteArray, String?>>(Channel.UNLIMITED)
+            val audioChan = Channel<Triple<ByteArray, String?, String>>(Channel.UNLIMITED)
             // The rig's body follows what the phone plays: report start and end
             // of each sentence against its utterance id (slice B sync).
             val bodyReporter = dk.ternedal.modelrig.net.BodyPlaybackReporter(store.baseUrl.orEmpty(), store.token.orEmpty())
@@ -1403,9 +1420,9 @@ private fun ChatScreen(
                 dk.ternedal.modelrig.voice.BargeInDetector(rmsThreshold = bargeInThreshold.toDouble())
             } else null
             val player = launch(Dispatchers.IO) {
-                for ((bytes, utteranceId) in audioChan) {
+                for ((bytes, utteranceId, words) in audioChan) {
                     if (playbackStop.get()) break
-                    if (voiceCancellation === cancellation) speaking = true
+                    if (voiceCancellation === cancellation) { voiceSaying = words; speaking = true }
                     bodyReporter.report(utteranceId, "started")
                     val cut = dk.ternedal.modelrig.voice.VoiceCapture.playWav(bytes, detector, playbackStop)
                     bodyReporter.report(utteranceId, "ended")
@@ -1515,7 +1532,7 @@ private fun ChatScreen(
                             updateOwnReply { it.copy(text = stripEmojis(replyBuilder.toString())) }
                             if (chunkB64.isNotEmpty() && !playbackStop.get()) {
                                 val bytes = android.util.Base64.decode(chunkB64, android.util.Base64.DEFAULT)
-                                audioChan.trySend(bytes to utteranceId)
+                                audioChan.trySend(Triple(bytes, utteranceId, stripEmojis(text.trim())))
                             }
                         },
                         onPerson = { who -> if (!playbackStop.get()) updateOwnReply { it.copy(personLabel = who) } },
@@ -2898,31 +2915,22 @@ private fun ChatScreen(
                         dialogWindow?.setDimAmount(0f)
                     }
                     dk.ternedal.modelrig.ui.chat.VoiceOverlayContent(
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
-                        pillText = if (voiceUsesCloud && store.cloudKey != null) "Via cloud" else "Lokalt",
-                        pillDot = if (voiceUsesCloud && store.cloudKey != null) KalivTheme.colors.signal else KalivTheme.colors.success,
-                        stateText = when {
-                            recording -> "Lytter \u2026"
-                            voiceBusy && !speaking -> "T\u00e6nker \u2026"
-                            speaking -> "Taler \u2026"
-                            else -> "Klar"
-                        },
-                        transcript = voiceTranscript,
-                        buttonLabel = when {
-                            recording -> "Tryk for at sende"
-                            voiceBusy || speaking -> "Tryk for at afbryde"
-                            else -> "Tryk for at tale"
-                        },
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+                        state = dk.ternedal.modelrig.ui.chat.VoiceState.of(recording, voiceBusy, speaking),
+                        viaCloud = voiceUsesCloud && store.cloudKey != null,
+                        heard = voiceTranscript,
+                        saying = voiceSaying,
+                        error = voiceError,
                         onMainTap = {
                             when {
                                 recording -> {
                                     recording = false
                                     val wav = voiceCapture.stopToWav()
-                                    if (wav != null) runVoiceTurn(wav) else voiceError = "ingen lyd optaget"
+                                    if (wav != null) runVoiceTurn(wav) else voiceError = "Der blev ikke optaget nogen lyd. Prøv igen."
                                 }
                                 voiceBusy || speaking -> stopVoiceTurn()
                                 else -> {
-                                    voiceTranscript = ""
+                                    voiceError = null
                                     if (hasMicPermission) {
                                         startVoiceCaptureGuarded()
                                     } else {

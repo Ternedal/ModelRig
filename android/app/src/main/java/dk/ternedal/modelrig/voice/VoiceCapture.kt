@@ -39,9 +39,17 @@ class VoiceCapture {
             AudioFormat.ENCODING_PCM_16BIT,
             minBuf,
         )
+        // "Lytter" is only said with an open microphone: one that is taken or refused is let go of
+        // again, and the next try starts over.
+        try {
+            rec.startRecording()
+            check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "the microphone did not open" }
+        } catch (e: Exception) {
+            rec.release()
+            throw e
+        }
         recorder = rec
         recording = true
-        rec.startRecording()
         recordThread = Thread {
             val buf = ByteArray(minBuf)
             while (recording) {
