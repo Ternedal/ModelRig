@@ -744,7 +744,7 @@ check(not judged(answer(lacks={"Modellen": "x"}, last="Klar til prøven.")), "a 
 check(not judged(answer(lacks={judge.START: VOICE}).replace("MANGLER", "OK    "), start="no-voice"), "OK with the words of a fault is no fault")
 check(not judged(answer(leave=["Testenheden"])) and not judged(answer(last="x")), "a line too few and another last line are seen")
 
-for more in ("MANGLER noget uden kolon", "MANGLER", "Traceback (most recent call last):", "advarsel"):
+for more in ("MANGLER noget uden kolon", "MANGLER", "  MANGLER Modellen: x", " OK     Modellen: x", "Traceback (most recent call last):", "advarsel"):
     check(not judged(more + "\n" + answer()), f"a line that is none of ready's is seen: {more!r}")
 check(judged("Bygger og starter prøven for at se, om den kan. Det tager et par minutter ...\n" + answer()), "the line before the start is one of them")
 
@@ -757,8 +757,8 @@ for was, now in (("Ingen endnu.", "Ikke set: x"), ("Kode: HMJ8-PXN7", "Ingen kod
 check(judge.trial(GOOD + "prøve> x\n"), "one answer too many is seen")
 check(not judge.speech("Warning: x\nHEARD Hej, jeg hedder Caliv. Hvad kan jeg hjælpe med dig?\n"), "the sentence is known, though the name is heard otherwise")
 check(judge.speech("") and judge.speech("HEARD Tak fordi du så med.\n"), "no word and another sentence are seen")
-check(judge.speech("HEARD Hej, jeg hedder Kaliv, hjælpe.\n" * 2), "the sentence is heard once")
-check(judge.speech("HEARD Hjælpe hedder hej.\n") and judge.speech("HEARD Hejsa, hedder du hjælper?\n"), "the words in another order, or in others, are not the sentence")
+check(judge.speech("HEARD Hej, jeg hedder Kaliv. Hvad kan jeg hjælpe med?\n" * 2), "the sentence is heard once")
+check(judge.speech("HEARD Hjælpe hedder hej.\n") and judge.speech("HEARD Hej, jeg hedder Kaliv. Tak fordi du så med.\n") and judge.speech("HEARD Hej, hvad hedder du? Ingen kan hjælpe.\n") and judge.speech("HEARD Hejsa, hedder du hjælper?\n"), "the words in another order, or in others, are not the sentence")
 
 with tempfile.TemporaryDirectory() as temp:
     temp = Path(temp)
@@ -797,18 +797,18 @@ with tempfile.TemporaryDirectory() as temp:
     listed = ["api", f"{api}/artifacts?name=kaliv-trial-kit-{A}&per_page=100"]
     check(ask_of("gh.py", *order)[:2] == (True, False) and (temp / "ordered.txt").read_text() == A + "\n", "the played GitHub takes the order")
     for asked in ([" ".join(order)], [*order[:7], f"-f sha={A}"], [*order[:3], " ".join(repo), *order[5:]], order[:-2], [*order, "x"], [*order[:-1], f"sha={B}"],
-                  [" ".join(listed)], [listed[1]], [*listed, "--paginate"], ["api", listed[1].replace("&", " &")], ["api", f"{api}/runs/2"], ["api", f"{api}/runs/1/jobs"],
+                  [" ".join(listed)], [listed[1]], [*listed, "--paginate"], ["api", listed[1].replace("&", " &")], ["api", f"{api}/runs/10"], ["api", f"{api}/runs/0"], ["api", f"{api}/runs/1/jobs"],
                   [" ".join(fetch)], [*fetch[:-1], str(temp / "elsewhere")], ["run", "download", "3", *fetch[3:]], []):
         check(ask_of("gh.py", *asked)[:2] == (False, True), f"and refuses and writes down {asked!r}".replace(str(temp), "").replace(A, "<sha>"))
     check((temp / "ordered.txt").read_text() == A + "\n", "a refused order is no order")
     given = json.loads(ask_of("gh.py", *listed)[2])["artifacts"]
     newest = [one["workflow_run"]["id"] for one in sorted(given, key=lambda one: one["created_at"], reverse=True)]
-    check(newest == [9, 8, 7, 6, 5, 4, 3, 1] and [one["workflow_run"]["id"] for one in given] != newest, "it offers seven newer kits before the right one, and not in order")
+    check(newest == [9, 8, 7, 6, 5, 4, 3, 2, 1] and [one["workflow_run"]["id"] for one in given] != newest, "it offers eight newer kits before the right one, and not in order")
     fit = []
     for one in given:
         run_id = one["workflow_run"]["id"]
         told, jobs = (json.loads(ask_of("gh.py", "api", f"{api}/runs/{run_id}{more}")[2]) for more in ("", "/jobs?per_page=100"))
-        faults = [one["expired"], told["path"] != ".github/workflows/trial-kit.yml", told["event"] != "workflow_dispatch", told["head_branch"] != "main",
+        faults = [one["expired"], told["conclusion"] != "success", told["path"] != ".github/workflows/trial-kit.yml", told["event"] != "workflow_dispatch", told["head_branch"] != "main",
                   {"name": "rehearse-the-day", "conclusion": "success"} not in jobs["jobs"]]
         fit += [run_id] if not any(faults) else []
         check(sum(faults) == (run_id != 1), f"run {run_id} has {'one fault' if run_id != 1 else 'none'}")
@@ -835,14 +835,25 @@ with tempfile.TemporaryDirectory() as temp:
             return 0, [], False
 
         check(models("GET", "/api/tags") == (200, ["played:7b", "nomic-embed-text:latest"], False), "the played Ollama gives its list")
-        for method, path in (("GET", "/"), ("GET", "/api/tag"), ("GET", "/api/tags?x=1"), ("GET", "/api/tags/"), ("POST", "/api/tags"), ("POST", "/api/chat"), ("DELETE", "/api/delete"),
+        for method, path in (("GET", "/"), ("GET", "/api/tag"), ("GET", "/api/tags?x=1"), ("GET", "/api/tags/"), ("GET", "//api/tags"), ("GET", "///api/tags"), ("POST", "/api/tags"), ("POST", "/api/chat"), ("DELETE", "/api/delete"),
                              ("PATCH", "/api/tags"), ("OPTIONS", "/api/tags"), ("HEAD", "/api/tags"), ("TRACE", "/api/tags"), ("BREW", "/api/tags")):
             check(models(method, path) == (404 if method == "GET" else 501, [], True), f"the played Ollama refuses and writes down {method} {path}")
         book.unlink(missing_ok=True)
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
-            raw.sendall(b"what is this?\r\n\r\n")
-            raw.recv(100)
-        check(book.exists(), "and what is no question at all")
+        for sent in (b"what is this?\r\n\r\n", b"\r\n", b"GET  /api/tags HTTP/1.1\r\n\r\n", b"GET /api/tags\r\n\r\n", b"GET http://127.0.0.1/api/tags HTTP/1.1\r\n\r\n"):
+            book.unlink(missing_ok=True)
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+                raw.sendall(sent)
+                while raw.recv(1000):
+                    pass
+            check(book.exists(), f"and {sent!r}, which is no question of a good day")
+        # The same by the tool's own way to Ollama: an address that was put together wrongly is seen.
+        for base, known in (("", True), ("/", False)):
+            book.unlink(missing_ok=True)
+            try:
+                kit.look_model("played:7b", f"http://127.0.0.1:{port}{base}")
+            except trial.Refused:
+                pass
+            check(book.exists() is not known, f"the tool asks for the list with {base!r} before it: {'known' if known else 'written down'}")
         (temp / "no-embedder").write_text("")
         check(models("GET", "/api/tags") == (200, ["played:7b"], False), "it can be without the documents' model")
     finally:

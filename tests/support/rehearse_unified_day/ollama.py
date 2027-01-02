@@ -9,7 +9,7 @@ from book import HERE, write_down
 
 class Played(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != "/api/tags":
+        if self.requestline != "GET /api/tags HTTP/1.1":  # as it was sent: the server mends self.path
             self.send_error(404)
             return
         names = ["played:7b"] + ([] if (HERE / "no-embedder").exists() else ["nomic-embed-text:latest"])
@@ -18,6 +18,12 @@ class Played(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def parse_request(self):
+        good = super().parse_request()
+        if not good and not self.requestline.strip():
+            write_down("ollama", "an empty line")
+        return good
 
     def send_error(self, code, message=None, explain=None):
         """Every refusal ends here, also the server's own: a method it has no answer for, a line it cannot read."""

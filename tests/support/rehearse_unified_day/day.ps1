@@ -110,7 +110,7 @@ Judge $Out "Klar til prøven" @("ready")
 Say "5. the app on the tablet"
 $Out = . ([scriptblock]::Create($Blocks[2])) 2>&1 | Out-String
 Write-Host $Out
-Want ($LASTEXITCODE -eq 0 -and $Out.Trim() -ceq "Prøvens app er på enheden.") "installed"
+Want ($LASTEXITCODE -eq 0 -and $Out.Trim() -ceq "Prøvens app er på enheden." -and (Test-Path "$Play\installed")) "installed"
 $Out = . ([scriptblock]::Create($Blocks[2])) 2>&1 | Out-String
 Write-Host $Out
 Want ($LASTEXITCODE -eq 1 -and $Out.Trim() -cmatch '^STOP: [^\n]*i forvejen[^\n]*$') "a second time is refused"
@@ -130,8 +130,9 @@ Want (-not $App.HasExited -and (Test-Path "$Dag\pc\.modelrig\modelrig.db")) "the
 Want (-not (Test-Path "$HOME\.modelrig")) "nothing in the daily home"
 taskkill /PID $App.Id /T /F | Out-Null
 Start-Sleep 3
-$Left = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(java|javaw|python|pwsh)' -and $_.CommandLine -like "*$Dag\*" -and $_.ProcessId -ne $PID })
-Want ($App.HasExited -and -not $Left) "nothing of the app is left running $($Left.CommandLine)"
+$Running = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+$Left = @($Running | Where-Object { $_.Name -match '^(java|javaw|python|pwsh)' -and $_.CommandLine -like "*$Dag\*" -and $_.ProcessId -ne $PID })
+Want ($App.HasExited -and $Running.ProcessId -contains $PID -and -not $Left) "nothing of the app is left running $($Left.CommandLine)"
 
 Say "8. back again"
 cd $Root

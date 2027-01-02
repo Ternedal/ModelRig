@@ -35,7 +35,7 @@ def ready(text: str, documents: bool, speech: bool, lacks: dict[str, str]) -> li
                 wrong.append(f"{name} is missing: {why}")
         elif state != "MANGLER" or not re.fullmatch(FAULTS[lacks[name]], why):
             wrong.append(f"{name} is not missing for the reason {lacks[name]}: {state} {why}")
-    told = [line.strip() for line in text.splitlines() if line.strip()]
+    told = [line.rstrip() for line in text.splitlines() if line.strip()]
     odd = [line for line in told[:-1] if not re.match(r"(?:OK|MANGLER) +[^:]+: ", line) and not line.startswith("Bygger og starter prøven ")]
     if odd:
         wrong.append(f"it also says {odd}")
@@ -64,7 +64,8 @@ def trial(text: str) -> list[str]:
 
 def speech(text: str) -> list[str]:
     heard = re.findall(r"^HEARD (.*?)\r?$", text, re.M)
-    good = len(heard) == 1 and re.search(r"\bhej\b.*\bhedder\b.*\bhjælpe\b", heard[0].casefold())
+    good = len(heard) == 1 and re.fullmatch(
+        r"hej jeg hedder \w+ hvad kan jeg hjælpe(?: dig)? med(?: dig)?", " ".join(re.findall(r"\w+", heard[0].casefold())))
     return [] if good else [f"heard {heard}"]
 
 
