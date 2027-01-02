@@ -429,6 +429,46 @@ class SettingsKeepTheChatTest {
         assertTrue("answered now", compose.onAllNodes(again).fetchSemanticsNodes().isEmpty())
     }
 
+    /**
+     * P2.2 on #2827: answers are saved after what is already there, so only the last question can be
+     * tried again. What is on screen, what is saved and what the next turn sends are then the same.
+     */
+    @Test
+    fun onlyTheLastQuestionCanBeTriedAgain() {
+        mayAnswer.countDown()
+        start()
+        val again = hasContentDescription("Genkør")
+        fun arrows() = compose.onAllNodes(again).fetchSemanticsNodes().size
+        fun answers(n: Int) = compose.waitUntil("$n answers", 10_000) {
+            compose.onAllNodesWithText("Her er det.").fetchSemanticsNodes().size == n && compose.onAllNodes(hasContentDescription("Send")).fetchSemanticsNodes().size == 1
+        }
+        chatFails = true
+        write("A")
+        send()
+        compose.waitUntil("A can be tried again", 10_000) { arrows() == 1 }
+        chatFails = false
+        write("B")
+        send()
+        answers(1)
+        assertEquals("A is not the last one any more", 0, arrows())
+        chatFails = true
+        write("C")
+        send()
+        compose.waitUntil("C can be tried again", 10_000) { arrows() == 1 }
+        chatFails = false
+        compose.onNode(again).performClick()
+        answers(2)
+        val db = ChatDb(context)
+        val saved = db.loadMessagesWithMedia(db.latestConversationId()!!).map { it.content }
+        assertEquals(listOf("A", "B", "Her er det.", "C", "Her er det."), saved)
+        write("D")
+        send()
+        answers(3)
+        val sent = org.json.JSONObject(lastChat).getJSONArray("messages")
+        val said = (0 until sent.length()).map { sent.getJSONObject(it) }.filter { it.getString("role") != "system" }.map { it.getString("content") }
+        assertEquals(saved + "D", said)
+    }
+
     // P2.3
 
     private fun write(text: String) { compose.onNode(hasSetTextAction()).performTextInput(text) }
