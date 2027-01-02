@@ -2,23 +2,40 @@
 """ADR-SYS-006: may a landing go that was given before green be used now?
 
 Anders may give the landing go before a pull request is green:
-``Kør merge <full sha> når grøn``. The lead who owns the landing then has to
-look up six conditions on GitHub immediately before merging, never from
-memory. This tool does the looking up and says one of three things:
+``Kør merge <full sha> når grøn``. He gives it on a review he has seen: the
+go names the review. The lead who owns the landing then has to look up the
+conditions on GitHub immediately before acting, never from memory. This
+tool does the looking up and answers two questions.
+
+``check``: may the go be used to land this commit now?
 
     LAND   every condition holds for exactly this SHA, right now
     WAIT   nothing has made the go invalid, but something is not there yet
     VOID   the go cannot be used any more; a new one is needed
 
-It reads GitHub and prints a report. It never merges, never comments and
-never changes anything; the lead merges, and only on LAND.
+``ready``: may the lead make this draft ready on the go, so that Stage B
+runs (ADR-SYS-006 D13)?
 
-The six conditions (ADR-SYS-006 D3):
+    READY  the draft may be made ready now
+    WAIT   not yet
+    VOID   the go cannot be used any more; a new one is needed
+
+A WAIT from ``check`` is no answer to the second question. Only READY is.
+
+It reads GitHub and prints a report. It never merges, never makes anything
+ready, never comments and never changes anything; the lead acts, and only
+on LAND or READY.
+
+The six conditions of ``check`` (ADR-SYS-006 D3):
 
 1. The pull request is open and its head is the SHA of the go.
-2. The go is on record for that SHA, has not been stopped, and is at most
-   24 hours old.
-3. The newest review verdict on that SHA is ACCEPT.
+2. The go is on record for that SHA, names the one review it was given on,
+   has not been stopped, and is at most 24 hours old; that review is still
+   the verdict on the commit, and the go is not older than it.
+3. The newest review of that SHA from the owner's account that says
+   anything ends with the verdict ACCEPT for it, in the fixed form. A later
+   review without such a line may be a refusal in other words: nothing older
+   counts until someone has read it.
 4. Every check on that SHA is green: the newest run of every workflow ended
    green, all contexts that branch protection requires are green from the app
    it names, every other check-run is green, and Stage B has RUN on this
@@ -34,24 +51,35 @@ The six conditions (ADR-SYS-006 D3):
    coordination issue does not carry the stand-still label, and the lead
    confirms it with ``--no-standstill``.
 
-What is on record, and where. All three are single lines, written by the
-repository owner's account (anybody can comment on a public repository, so
-lines from other accounts are ignored):
+The seven conditions of ``ready`` (ADR-SYS-006 D13): 1, 2, 3 and 6 as above;
+4, the qualification run of the push exists on the commit and no check on it
+is red so far; 5, it merges cleanly and contains main's tip; 7, it is a
+draft. Green checks are not among them: Stage B has not run on a draft.
 
-    LANDING-GO <full sha>                   a comment on the pull request;
+What is on record, and where. All are single lines, written by the
+repository owner's account (anybody can comment on a public repository, so
+lines from other accounts are ignored). That account is shared by the owner,
+the leads and the reviewer: the tool cannot tell who wrote a line.
+
+    LANDING-GO <full sha> review <id>       a comment on the pull request;
                                             its GitHub timestamp is the time
-                                            of the go
+                                            of the go, and <id> is the review
+                                            the owner gave it on
     LANDING-STOP                            a later comment there; ends every
                                             go given before it
     LANDING-VERDICT ACCEPT <full sha>       in a review of the pull request,
-    LANDING-VERDICT NO-ACCEPT <full sha>    submitted on that same commit
+    LANDING-VERDICT NO-ACCEPT <full sha>    submitted on that same commit: the
+                                            review's only verdict line, and
+                                            the last line of it that says
+                                            anything
 
     python scripts/landing_go.py check --pr 2700 --sha <full sha> --no-standstill
+    python scripts/landing_go.py ready --pr 2700 --sha <full sha> --no-standstill
 
-Exit codes: 0 = LAND, 10 = WAIT, 20 = VOID, 1 = GitHub gave no usable
-answer, 2 = unusable arguments. Needs no token; GITHUB_TOKEN or GH_TOKEN is
-used when present, only to raise the rate limit, and is never printed.
-Stdlib only.
+Exit codes: 0 = LAND or READY, 10 = WAIT, 20 = VOID, 1 = GitHub gave no
+usable answer, 2 = unusable arguments. Needs no token; GITHUB_TOKEN or
+GH_TOKEN is used when present, only to raise the rate limit, and is never
+printed. Stdlib only.
 """
 from __future__ import annotations
 
@@ -98,13 +126,13 @@ REUSE_NOTICE_TITLE = "stage-b-chain-verdict-reused"
 FREEZE_GUARD = "freeze-guard"
 PASSING = frozenset({"success", "skipped", "neutral"})
 
-LAND, WAIT, VOID = "LAND", "WAIT", "VOID"
-EXIT = {LAND: 0, WAIT: 10, VOID: 20}
+LAND, READY, WAIT, VOID = "LAND", "READY", "WAIT", "VOID"
+EXIT = {LAND: 0, READY: 0, WAIT: 10, VOID: 20}
 OK = "ok"
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _REUSE_MESSAGE = re.compile(r"^main run ([1-9][0-9]*)$")
-_GO = re.compile(r"^LANDING-GO ([0-9a-f]{40})\s*$", re.MULTILINE)
+_GO = re.compile(r"^LANDING-GO ([0-9a-f]{40}) review ([1-9][0-9]*)\s*$", re.MULTILINE)
 _STOP = re.compile(r"^LANDING-STOP\s*$", re.MULTILINE)
 _VERDICT = re.compile(r"^LANDING-VERDICT (ACCEPT|NO-ACCEPT) ([0-9a-f]{40})\s*$", re.MULTILINE)
 
@@ -180,17 +208,22 @@ def judge_go(comments: Sequence[dict], sha: str, now: datetime) -> tuple[str, st
     """The newest go for this SHA, unless a stop came after it or it is too old."""
     go_at: datetime | None = None
     go_id: object = None
+    go_review: int | None = None
     stopped_at: datetime | None = None
     for comment in sorted((c for c in comments if _owner(c)), key=lambda c: _time(c.get("created_at"))):
         body = comment.get("body") or ""
         created = _time(comment.get("created_at"))
-        if any(found == sha for found in _GO.findall(body)):
-            go_at, go_id, stopped_at = created, comment.get("id"), None
+        named = sorted({int(on_review) for commit, on_review in _GO.findall(body) if commit == sha})
+        if named:
+            # a comment that names two reviews for one commit says nothing usable, and it is the newest word
+            go_at, go_id, go_review, stopped_at = created, comment.get("id"), named[0] if len(named) == 1 else None, None
         if _STOP.search(body) and go_at is not None:
             stopped_at = created  # also when the same comment carries both lines
-    facts = {"go_comment_id": go_id, "go_at": go_at.isoformat() if go_at else None}
+    facts = {"go_comment_id": go_id, "go_at": go_at.isoformat() if go_at else None, "go_review_id": go_review}
     if go_at is None:
         return VOID, "no LANDING-GO for this commit from the owner's account on the pull request", facts
+    if go_review is None:
+        return VOID, f"the newest go for this commit (comment {go_id}) names more than one review", facts
     if stopped_at is not None:
         return VOID, f"the go of {go_at.isoformat()} was stopped at {stopped_at.isoformat()}", facts
     age = now - go_at
@@ -202,26 +235,68 @@ def judge_go(comments: Sequence[dict], sha: str, now: datetime) -> tuple[str, st
     return OK, f"go of {go_at.isoformat()} (comment {go_id}), {age.total_seconds() / 3600:.1f} h old", facts
 
 
+def _listed(names: Sequence[object]) -> str:
+    """The first six of them, for a report line."""
+    return ", ".join(str(name) for name in names[:6])
+
+
+def verdict_line(body: str, sha: str) -> str | None:
+    """What a review says about this commit in the fixed form, or None.
+
+    The review must carry exactly one verdict line, that line must be the last
+    line of the review that says anything, and it must name this commit. A
+    verdict quoted higher up, two verdicts, or a verdict followed by more text
+    is not a verdict in the fixed form: the review has to be read.
+    """
+    lines = [line for line in body.splitlines() if line.strip()]
+    found = [match for match in map(_VERDICT.fullmatch, lines) if match]
+    if len(found) != 1 or not _VERDICT.fullmatch(lines[-1]) or found[0].group(2) != sha:
+        return None
+    return found[0].group(1)
+
+
 def judge_verdict(reviews: Sequence[dict], sha: str) -> tuple[str, str, dict]:
-    """The newest verdict line for this SHA in a review submitted on this SHA."""
-    newest: tuple[datetime, bool, object] | None = None  # at the same instant, NO-ACCEPT is the newer
-    for review in reviews:
-        if not _owner(review) or review.get("commit_id") != sha or review.get("state") in {"DISMISSED", "PENDING"}:
-            continue
-        found = [word for word, commit in _VERDICT.findall(review.get("body") or "") if commit == sha]
-        if not found:
-            continue
-        candidate = (_time(review.get("submitted_at")), "NO-ACCEPT" in found, review.get("id"))
-        if newest is None or candidate[:2] > newest[:2]:
-            newest = candidate
-    if newest is None:
+    """The newest review of this commit from the owner's account, and it must say ACCEPT for it.
+
+    A review that says nothing (a reply in a thread) is not a review of the content. A
+    later review that says something but carries no verdict in the fixed form is: it may
+    be a refusal in other words, so nothing older counts until someone has read it.
+    """
+    said = [
+        r for r in reviews
+        if _owner(r) and r.get("commit_id") == sha and r.get("state") not in {"DISMISSED", "PENDING"} and (r.get("body") or "").strip()
+    ]
+    if not said:
         return WAIT, "no LANDING-VERDICT for this commit in a review of this commit", {"review_id": None}
-    submitted, refused, review_id = newest
-    word = "NO-ACCEPT" if refused else "ACCEPT"
-    facts = {"review_id": review_id, "review_verdict": word, "verdict_at": submitted.isoformat()}
-    if word != "ACCEPT":
-        return WAIT, f"the newest verdict on this commit is NO-ACCEPT (review {review_id})", facts
-    return OK, f"ACCEPT in review {review_id} of {submitted.isoformat()}", facts
+    newest_at = max(_time(r.get("submitted_at")) for r in said)
+    newest = [r for r in said if _time(r.get("submitted_at")) == newest_at]  # at the same instant, every one counts
+    words = [(r.get("id"), verdict_line(r.get("body") or "", sha)) for r in newest]
+    refused = [review_id for review_id, word in words if word == "NO-ACCEPT"]
+    unread = [review_id for review_id, word in words if word is None]
+    if refused:
+        facts = {"review_id": refused[0], "review_verdict": "NO-ACCEPT", "verdict_at": newest_at.isoformat()}
+        return WAIT, f"the newest verdict on this commit is NO-ACCEPT (review {_listed(refused)})", facts
+    if unread:
+        return WAIT, (f"the newest review of this commit (review {_listed(unread)}) does not end with one LANDING-VERDICT line for it; "
+                      "read it"), {"review_id": None}
+    if len(words) != 1:
+        return WAIT, f"{len(words)} reviews of this commit accept it at the same instant; a go names one review", {"review_id": None}
+    review_id = words[0][0]
+    facts = {"review_id": review_id, "review_verdict": "ACCEPT", "verdict_at": newest_at.isoformat()}
+    return OK, f"ACCEPT in review {review_id} of {newest_at.isoformat()}", facts
+
+
+def bind_go(go: tuple[str, str, dict], verdict: tuple[str, str, dict]) -> tuple[str, str, dict]:
+    """A go is given on one review that the owner has seen (D4). It holds only while that review is the verdict."""
+    state, _, facts = go
+    named, counted, judged = facts.get("go_review_id"), verdict[2].get("review_id"), verdict[2].get("verdict_at")
+    if state != OK or counted is None:
+        return go
+    if named != counted:
+        return VOID, f"the go was given on review {named}; the verdict on this commit is now in review {counted}", facts
+    if _time(facts.get("go_at")) < _time(judged):
+        return VOID, f"the go of {facts.get('go_at')} is older than review {counted} of {judged}, which it names", facts
+    return go
 
 
 class Current(NamedTuple):
@@ -456,34 +531,17 @@ def judge_standstill(runs: Sequence[dict], labels: Sequence[object], confirmed: 
 
 
 # ----------------------------------------------------------------- check ---
-def check(
-    pr: int,
-    sha: str,
-    *,
-    no_standstill: bool,
-    fetch: Fetch | None = None,
-    now: datetime | None = None,
-    api_base: str = API_BASE,
-    repository: str = REPOSITORY,
-    coordination_issue: int = COORDINATION_ISSUE,
+def _look_up(
+    pr: int, sha: str, *, no_standstill: bool, fetch: Fetch, now: datetime, api_base: str, repository: str, coordination_issue: int,
 ) -> dict:
-    now = now or datetime.now(timezone.utc)
-    fetch = fetch or http_fetch
+    """Everything both questions are answered from, read once."""
     root = f"{api_base}/repos/{repository}"
     pull = fetch(f"{root}/pulls/{pr}")
     if not isinstance(pull, dict):
         raise GitHubError("unexpected answer for the pull request")
-    conditions: list[dict] = []
-    facts: dict = {}
-
-    def add(name: str, result: tuple) -> None:
-        conditions.append({"condition": name, "state": result[0], "detail": result[1]})
-        if len(result) > 2:
-            facts.update(result[2])
-
-    add("1 head", judge_head(pull, sha))
-    add("2 go", judge_go(_pages(fetch, f"{root}/issues/{pr}/comments"), sha, now))
-    add("3 verdict", judge_verdict(_pages(fetch, f"{root}/pulls/{pr}/reviews"), sha))
+    head = judge_head(pull, sha)
+    go = judge_go(_pages(fetch, f"{root}/issues/{pr}/comments"), sha, now)
+    verdict = judge_verdict(_pages(fetch, f"{root}/pulls/{pr}/reviews"), sha)
     branch = fetch(f"{root}/branches/{BASE_BRANCH}")
     if not isinstance(branch, dict) or not _SHA.match(str((branch.get("commit") or {}).get("sha"))):
         raise GitHubError("unexpected answer for the base branch")
@@ -498,28 +556,117 @@ def check(
     verdict_checks = [run for run in runs if run.get("name") == STAGE_B_VERDICT and suite is not None and _suite(run) == suite]
     if stage_b_shape(runs, suite) == "reused" and len(verdict_checks) == 1 and _positive_int(verdict_checks[0].get("id")):
         reused_run = reused_verdict_run(_pages(fetch, f"{root}/check-runs/{verdict_checks[0]['id']}/annotations"))
-    add("4 checks", judge_checks(current, required, status if isinstance(status, dict) else {}, reused_run))
+    checks = judge_checks(current, required, status if isinstance(status, dict) else {}, reused_run)
     tip = branch["commit"]["sha"]
     compare = fetch(f"{root}/compare/{tip}...{sha}")
-    add("5 mergeable", judge_mergeable(pull, compare.get("behind_by") if isinstance(compare, dict) else None))
     issue = fetch(f"{root}/issues/{coordination_issue}")
     if not isinstance(issue, dict) or not isinstance(issue.get("labels"), list):
         raise GitHubError("unexpected answer for the coordination issue")
-    add("6 standstill", judge_standstill(runs, issue["labels"], no_standstill))
+    return {
+        "pull": pull, "head": head, "go": bind_go(go, verdict), "verdict": verdict, "checks": checks,
+        "behind": compare.get("behind_by") if isinstance(compare, dict) else None,
+        "standstill": judge_standstill(runs, issue["labels"], no_standstill), "tip": tip, "run": judge_run(current),
+    }
 
+
+def _report(pr: int, sha: str, now: datetime, found: dict, named: Sequence[tuple[str, tuple]], all_hold: str) -> dict:
+    """One report for one question: LAND answers "may it land", READY answers "may the draft be made ready"."""
+    conditions: list[dict] = []
+    facts: dict = {}
+    for name, result in named:
+        conditions.append({"condition": name, "state": result[0], "detail": result[1]})
+        if len(result) > 2:
+            facts.update(result[2])
     states = [c["state"] for c in conditions]
-    verdict = VOID if VOID in states else WAIT if WAIT in states else LAND
+    verdict = VOID if VOID in states else WAIT if WAIT in states else all_hold
     return {
         "schema": SCHEMA,
+        "question": "ready" if all_hold == READY else "land",
         "verdict": verdict,
         "pull_request": pr,
         "sha": sha,
-        "base_tip": tip,
+        "base_tip": found["tip"],
         "checked_at": now.isoformat(),
         "conditions": conditions,
         **facts,
         "tool_merged": False,
+        "tool_made_ready": False,
     }
+
+
+def check(
+    pr: int,
+    sha: str,
+    *,
+    no_standstill: bool,
+    fetch: Fetch | None = None,
+    now: datetime | None = None,
+    api_base: str = API_BASE,
+    repository: str = REPOSITORY,
+    coordination_issue: int = COORDINATION_ISSUE,
+) -> dict:
+    """May the go be used to land this commit now? The six conditions of D3."""
+    now = now or datetime.now(timezone.utc)
+    found = _look_up(pr, sha, no_standstill=no_standstill, fetch=fetch or http_fetch, now=now,
+                     api_base=api_base, repository=repository, coordination_issue=coordination_issue)
+    return _report(pr, sha, now, found, [
+        ("1 head", found["head"]),
+        ("2 go", found["go"]),
+        ("3 verdict", found["verdict"]),
+        ("4 checks", found["checks"]),
+        ("5 mergeable", judge_mergeable(found["pull"], found["behind"])),
+        ("6 standstill", found["standstill"]),
+    ], LAND)
+
+
+def judge_draft(pull: dict) -> tuple[str, str]:
+    if pull.get("draft") is True:
+        return OK, "the pull request is a draft"
+    if pull.get("draft") is False:
+        return WAIT, "the pull request is not a draft: there is nothing to make ready"
+    return WAIT, "GitHub did not say whether the pull request is a draft"
+
+
+def judge_run(current: Current) -> tuple[str, str]:
+    """The run of the push is there, and nothing on the commit is red so far (HANDOFF, lesson 8)."""
+    if current.qualification_suite is None:
+        return WAIT, "no qualification run on this commit yet; a draft made ready before that run exists can lose Stage B"
+    red = sorted({str(run.get("name")) for run in current.runs if run.get("status") == "completed" and run.get("conclusion") not in PASSING})
+    if red:
+        return WAIT, "red checks on this commit: " + _listed(red)
+    if current.not_green:
+        return WAIT, "workflow runs that did not end green: " + _listed(current.not_green)
+    return OK, "the qualification run of the push exists on this commit, and no check is red so far"
+
+
+def ready(
+    pr: int,
+    sha: str,
+    *,
+    no_standstill: bool,
+    fetch: Fetch | None = None,
+    now: datetime | None = None,
+    api_base: str = API_BASE,
+    repository: str = REPOSITORY,
+    coordination_issue: int = COORDINATION_ISSUE,
+) -> dict:
+    """May the lead make this draft ready on the go, so that Stage B runs? The conditions of D13.
+
+    Not the checks: Stage B has not run on a draft, which is why it is to be made ready.
+    A WAIT from check() is no answer to this question; only READY from here is.
+    """
+    now = now or datetime.now(timezone.utc)
+    found = _look_up(pr, sha, no_standstill=no_standstill, fetch=fetch or http_fetch, now=now,
+                     api_base=api_base, repository=repository, coordination_issue=coordination_issue)
+    return _report(pr, sha, now, found, [
+        ("1 head", found["head"]),
+        ("2 go", found["go"]),
+        ("3 verdict", found["verdict"]),
+        ("4 run", found["run"]),
+        ("5 mergeable", judge_mergeable(dict(found["pull"], draft=False), found["behind"])),
+        ("6 standstill", found["standstill"]),
+        ("7 draft", judge_draft(found["pull"])),
+    ], READY)
 
 
 def render(report: dict) -> str:
@@ -527,12 +674,15 @@ def render(report: dict) -> str:
              f"checked {report['checked_at']} against {BASE_BRANCH} {report['base_tip']}"]
     for condition in report["conditions"]:
         lines.append(f"  {condition['state']:<4}  {condition['condition']:<12} {condition['detail']}")
+    nothing = "The draft stays a draft, and nothing lands." if report["question"] == "ready" else "Nothing lands."
     if report["verdict"] == LAND:
         lines.append("Every condition holds for this commit now. This tool does not merge.")
+    elif report["verdict"] == READY:
+        lines.append("The draft may be made ready on this go now. This tool does not make it ready, and nothing may land yet.")
     elif report["verdict"] == WAIT:
-        lines.append("Nothing lands. The go stays as it is; look again later.")
+        lines.append(f"{nothing} The go stays as it is; look again later.")
     else:
-        lines.append("Nothing lands. The go cannot be used; a new one is needed.")
+        lines.append(f"{nothing} The go cannot be used; a new one is needed.")
     return "\n".join(lines)
 
 
@@ -545,12 +695,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     one.add_argument("--no-standstill", action="store_true",
                      help="the lead confirms that no freeze or stand-still of main is announced")
     one.add_argument("--json", action="store_true", help="print the report as JSON")
+    two = sub.add_parser("ready", help="may this draft be made ready on the go, so that Stage B runs? (D13)")
+    two.add_argument("--pr", type=int, required=True)
+    two.add_argument("--sha", required=True, help="the full commit of the go")
+    two.add_argument("--no-standstill", action="store_true",
+                     help="the lead confirms that no freeze or stand-still of main is announced")
+    two.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
     if args.pr <= 0 or not _SHA.match(args.sha):
         print("unusable arguments: --pr must be positive and --sha a full lower-case commit id", file=sys.stderr)
         return 2
     try:
-        report = check(args.pr, args.sha, no_standstill=args.no_standstill)
+        report = (ready if args.command == "ready" else check)(args.pr, args.sha, no_standstill=args.no_standstill)
     except GitHubError as exc:
         print(f"no verdict: {exc}", file=sys.stderr)
         return 1

@@ -332,12 +332,9 @@ matchede nogen fil).
   fuld commit-autoritet **på grene og PR'er — ikke landing.** Landing på
   `main` sker kun på Anders' eksplicitte ord: **"`Kør merge <fuld sha>`"**
   på PR'ens aktuelle head. Ordet må også gives, før kørslen er grøn:
-  "`Kør merge <fuld sha> når grøn`". Lead'en lander da, når betingelserne i
-  ADR-SYS-006 D3 holder på præcis den sha, og ellers ikke. Flytter headet
-  sig, er klartegnet bortfaldet. Dommen tæller i den ordning kun, når
-  ChatGPT's review af netop den commit bærer linjen
-  `LANDING-VERDICT ACCEPT <fuld sha>`; review-blokken beder om den. Er PR'en
-  en kladde, gør lead'en den klar, når dommen foreligger (ADR-SYS-006 D13).
+  "`Kør merge <fuld sha> når grøn`". Hvornår det må gives, hvad det dækker,
+  og hvornår lead'en lander på det, står i ADR-SYS-006 afsnit 2 og kun dér;
+  `scripts/landing_go.py` slår betingelserne op.
   Sessionen slår altid headet op via API, før den
   skriver en sha — aldrig fra hukommelsen (19/11: en sha skrevet fra
   hukommelsen var forkert). Når/hvis repoet får en merge-kø (ADR-SYS-003,
