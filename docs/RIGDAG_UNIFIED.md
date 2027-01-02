@@ -3,12 +3,16 @@
 Én rækkefølge for dagen. Den peger på de prøver, der findes, og gentager dem ikke. Kriterierne er de fire i
 [#2264, 30/12](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8235593237).
 
-> **Ikke kørt på riggen.** Alt her er **[repo]**: kittet er bygget og læst i CI, og kontrollen har bygget, startet og
-> stoppet prøven på en Windows-maskine i CI, uden model og telefon. En grøn kontrol siger, at prøven kan begynde. Den er
-> ikke et bevis, og ingen gate læser den.
+> **Ikke kørt på riggen.** Alt her er **[repo]**. Hvert kit bliver øvet, når det bygges: sidens blokke køres med det på en
+> Windows-maskine i CI, fra checkout til oprydning. Model, enhed og bestillingen af kittet er efterlignet dér. En grøn
+> øvelse siger kun, at den forprøve er bestået. Riggen skal stadig selv sige "Klar til prøven.", og ejerens valg gælder
+> som før. Øvelsen er ikke et bevis, og ingen gate læser den.
 
-**Dagen kan først lægges fast, når** der står én fuld SHA på #2275, som er reviewet og grøn og har begge prøver med:
-`docs/RIGDAG_HUKOMMELSE.md` og `docs/RIGDAG_SAMME_KALIV.md`.
+**Der er ingen dag, før alle U1–U5 er samlet** (Anders, 1/1-2027,
+[#2264](https://github.com/Ternedal/ModelRig/issues/2264#issuecomment-8286670012)). Derefter vælges én fuld SHA på
+#2275. Den skal være reviewet, have grøn CI og grøn Stage B og have hver prøve med i tabellen i afsnit 2. Der skal også
+være en samlet oversigt over, hvad der for hver U er vist i software, og hvad dagen skal vise. Opgaver på tværs (U3) og
+tale på pc'en (U4) er endnu hverken i tabellen eller i øvelsen.
 
 Kittet er **ikke en release**: der er intet tag og ingen updater, og releasens egne beviser skal tages på releasens
 egne filer.
@@ -40,7 +44,9 @@ $Dag = "C:\Rig\unified-$($Sha.Substring(0,10))"
 }
 ```
 
-Når kørslen er grøn på GitHub, hentes kittet, og riggen ses efter. Samme vindue:
+Det tager omkring et kvarter: kittet bygges og øves. Blokken her tager kun et kit, der er øvet med godt resultat. Er
+PyPI eller Hugging Face nede, bliver øvelsen rød, uden at kittet fejler noget; kør så det fejlede job igen. Når kørslen er
+grøn på GitHub, hentes kittet, og riggen ses efter. Samme vindue:
 
 ```powershell
 & {
@@ -51,9 +57,13 @@ Når kørslen er grøn på GitHub, hentes kittet, og riggen ses efter. Samme vin
   foreach ($A in @($Svar.artifacts | Where-Object { -not $_.expired } | Sort-Object created_at -Descending)) {
     $Run = gh api "repos/Ternedal/ModelRig/actions/runs/$($A.workflow_run.id)" | ConvertFrom-Json
     if ($Run.path -eq ".github/workflows/trial-kit.yml" -and $Run.conclusion -eq "success" -and
-        $Run.event -eq "workflow_dispatch" -and $Run.head_branch -eq "main") { $Id = $Run.id; break }
+        $Run.event -eq "workflow_dispatch" -and $Run.head_branch -eq "main") {
+      $Job = gh api "repos/Ternedal/ModelRig/actions/runs/$($Run.id)/jobs?per_page=100" | ConvertFrom-Json
+      $Oevet = @($Job.jobs | Where-Object { $_.name -eq "rehearse-the-day" -and $_.conclusion -eq "success" })
+      if ($Oevet.Count -eq 1) { $Id = $Run.id; break }
+    }
   }
-  if (-not $Id) { throw "der er ikke et faerdigt, groent kit for $Sha endnu" }
+  if (-not $Id) { throw "der er ikke et faerdigt og oevet kit for $Sha endnu" }
   gh run download $Id -R Ternedal/ModelRig -n $Navn -D "$Dag\kit"
   if ($LASTEXITCODE -ne 0) { throw "kittet blev ikke hentet" }
   cd "$Dag\kode"
@@ -69,6 +79,9 @@ Spørger Windows Firewall, så tillad private netværk. Porte må gerne mangle d
 være stoppet, når prøven begynder. Modellens navn skal skrives, som det står i `ollama list`, også det efter kolon:
 prøven starter ikke med andet. Pakkerne til tale fylder meget; springes talen over, så udelad den anden liste og
 `--speech`.
+
+Mangler stemmen, så hent den fra den mappe, beskeden nævner, med prøvens Python:
+`& "$Dag\python\Scripts\python.exe" -m piper_tts.download_voices da_DK-talesyntese-medium`.
 
 ## 2. På dagen
 
