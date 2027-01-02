@@ -33,11 +33,7 @@ internal class Microphone {
     @Implementation fun stop() { if (number == 1) slowStop?.await(20, TimeUnit.SECONDS); check(trouble != "will not stop"); off() }
     @Implementation fun release() = off()
     @Implementation fun read(buffer: ByteArray, offset: Int, size: Int): Int {
-        val late = lateRead
-        if (late != null && number == 1) {
-            reading.countDown()
-            late.await(20, TimeUnit.SECONDS)
-        } else {
+        if (!cameLate()) {
             Thread.sleep(5)
             if (trouble == "dies" || trouble == "the first dies" && number == 1) return AudioRecord.ERROR_DEAD_OBJECT
             if (!on) return 0
@@ -46,10 +42,16 @@ internal class Microphone {
         return size
     }
     @Implementation fun read(buffer: ShortArray, offset: Int, size: Int): Int {
-        Thread.sleep(5)
+        if (!cameLate()) Thread.sleep(5)
         if (!on) return 0
         buffer.fill(if (number == loud) 20_000 else 0, offset, offset + size)
         return size
+    }
+    private fun cameLate(): Boolean {
+        val late = lateRead?.takeIf { number == 1 } ?: return false
+        reading.countDown()
+        late.await(20, TimeUnit.SECONDS)
+        return true
     }
     @Synchronized private fun off() { if (on) { on = false; open.decrementAndGet() } }
 

@@ -256,6 +256,24 @@ class VoiceScreenInTheAppTest {
         late.countDown()
     }
 
+    /** P2.1c on #2830: the same for the one that listens for an interruption. */
+    @Test
+    fun anInterruptingOneThatWillNotBeStoppedStaysOnTheGate() {
+        val late = CountDownLatch(1)
+        Microphone.lateRead = late
+        val gate = MicGate()
+        val detector = BargeInDetector(gate = gate)
+        detector.start()
+        assertTrue(Microphone.reading.await(10, TimeUnit.SECONDS))
+        Microphone.trouble = "will not stop"
+        detector.stop() // its thread hangs in the read, so nobody has released it
+        assertEquals(1, Microphone.open.get())
+        Microphone.trouble = null
+        gate.hide()
+        assertEquals("the gate tries again", 0, Microphone.open.get())
+        late.countDown()
+    }
+
     /** P2.1b on #2830: what one sentence's listening heard, and only says during the next. */
     @Test
     fun aLateFrameDoesNotInterruptTheNextSentence() {
