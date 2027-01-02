@@ -392,6 +392,7 @@ class AgentRunStore:
             "id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, ts REAL NOT NULL, "
             "kind TEXT NOT NULL, payload TEXT NOT NULL)"
         )
+        self._conn.execute("CREATE INDEX IF NOT EXISTS agent_events_by_run ON agent_events (run_id, kind)")
         # Continuum task revision (Kaliv #2). The revision covers everything a
         # task response is built from: the run row AND its event journal (the
         # journal carries the task-surface binding, the capability receipt and
@@ -503,6 +504,19 @@ class AgentRunStore:
                 (only_for, max(1, min(limit, 200))),
             ).fetchall()
         return [AgentRun.from_json(row[0]) for row in rows]
+
+    def tasks(self, limit: int, *, only_for: str | None, before: str | None = None) -> list[tuple[str, str, int, float, float]]:
+        """The tasks that the task surface can open, the last begun first: id, state, revision, when it began and when it
+        last changed. With [only_for], that device's. With [before], those begun before that one, whatever has changed
+        since. What is in a run is not read: what it was asked is not for a list."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT r.id, r.state, v.revision, (SELECT MIN(e.ts) FROM agent_events e WHERE e.run_id = r.id), r.updated_at "
+                "FROM agent_runs r JOIN agent_run_owners o ON o.run_id = r.id JOIN agent_run_revisions v ON v.run_id = r.id "
+                "WHERE (o.device_id = ?1 OR (?1 IS NULL AND o.device_id IS NOT NULL)) AND (?2 IS NULL OR r.rowid < (SELECT rowid FROM agent_runs WHERE id = ?2)) "
+                "AND EXISTS (SELECT 1 FROM agent_events e WHERE e.run_id = r.id AND e.kind = 'task_surface_bound') ORDER BY r.rowid DESC LIMIT ?3",
+                (only_for, before, limit),
+            ).fetchall()
 
     def save_with_event(self, run: AgentRun, kind: str, payload: Any) -> None:
         """Write the state and the event that explains it in ONE transaction.

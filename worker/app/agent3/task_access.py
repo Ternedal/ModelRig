@@ -108,6 +108,14 @@ class TaskAccess:
         who = caller_of(request)
         return self._store.recent(limit, only_for=None if who.all_tasks else who.device)
 
+    def tasks(self, request: Request, limit: int, before: str | None) -> list[tuple[str, str, int, float, float]]:
+        """For the task surface's list: the device's own, and with the grant all. [before] is the last of the page before
+        this; one that may not be seen is not there, here too."""
+        device, all_tasks = self.device(request), caller_of(request).all_tasks
+        if before is not None and not (self._store.has(before) and self.may(before, request, task_surface=True)):
+            raise HTTPException(status_code=404, detail="task run not found")
+        return self._store.tasks(limit, only_for=None if all_tasks else device, before=before)
+
     def start_from_before(self, run_id: str | None, request: Request) -> None:
         """A plan from before this does not say whose it is, and that is not guessed from who has its id. One that was not
         started is not started now. One that became a task can be had again as any task whose owner is not known: with the

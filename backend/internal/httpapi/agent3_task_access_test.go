@@ -17,9 +17,10 @@ import (
 )
 
 type taskRig struct {
-	h     http.Handler
-	store *store.Store
-	seen  []http.Header
+	h       http.Handler
+	store   *store.Store
+	seen    []http.Header
+	queries []string
 }
 
 func newTaskRig(t *testing.T, workerURL string) *taskRig {
@@ -28,6 +29,7 @@ func newTaskRig(t *testing.T, workerURL string) *taskRig {
 	rig := &taskRig{}
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.seen = append(rig.seen, r.Header.Clone())
+		rig.queries = append(rig.queries, r.URL.RawQuery)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{}`))
 	}))
@@ -71,9 +73,13 @@ func (rig *taskRig) ask(method, path, device string) int {
 // itself: one that is added later is asked too.
 func agent3RunRoutes(t *testing.T) [][2]string {
 	t.Helper()
-	source, err := os.ReadFile("server.go")
-	if err != nil {
-		t.Fatal(err)
+	var source []byte
+	for _, name := range []string{"server.go", "tasks_grant_admin.go"} {
+		part, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source = append(source, part...)
 	}
 	var routes [][2]string
 	for _, m := range regexp.MustCompile(`"(GET|POST|PUT|PATCH|DELETE) (/api/v1/experimental/agent3/[^"]*)"`).FindAllStringSubmatch(string(source), -1) {
@@ -81,7 +87,7 @@ func agent3RunRoutes(t *testing.T) [][2]string {
 			routes = append(routes, [2]string{m[1], strings.ReplaceAll(m[2], "{id}", "run-1")})
 		}
 	}
-	if len(routes) < 15 {
+	if len(routes) < 16 {
 		t.Fatalf("only %d routes found: %v", len(routes), routes)
 	}
 	return routes

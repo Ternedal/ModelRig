@@ -5,7 +5,7 @@
 
 **Version på main:** `2.0.23`
 **Kørende appliance:** ingen fundet på 127.0.0.1:8080 — dommen bygger på dette miljøs rapportstier (CI-fallback)
-**Genereret:** 2027-01-01 07:05 UTC
+**Genereret:** 2027-01-02 18:13 UTC
 
 ---
 
@@ -82,7 +82,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 
 ## Switches (læst fra koden, ikke fra hukommelsen)
 
-**0 af 49 feature-switches er tændt som default.** (41 af posterne nedenfor er indstillinger — tal og stier, ikke beslutninger.)
+**0 af 50 feature-switches er tændt som default.** (41 af posterne nedenfor er indstillinger — tal og stier, ikke beslutninger.)
 
 | Switch | Default | Tilstand |
 |---|---|---|
@@ -146,6 +146,7 @@ Sæt `KALIV_AGENT3_VALIDATION_REPORT` hvis rapporten ligger et andet sted.
 | `KALIV_SCHEDULER_API` | `0` | slukket |
 | `KALIV_SCHEDULER_APPROVAL_SECRET` | `(tom)` | indstilling |
 | `KALIV_SCHEDULER_POLL_S` | `(tom)` | indstilling |
+| `KALIV_TASKS_GRANT_ADMIN` | `0` | slukket |
 | `KALIV_TIMER_TOOL_ENABLED` | `0` | slukket |
 | `KALIV_TOOLS_DIR` | `(unset)` | indstilling |
 | `KALIV_TOOLS_ENABLED` | `0` | slukket |

@@ -108,7 +108,19 @@ def run_contract() -> None:
                         "from_git_blob_sha": "b7e67392bd9c1da43f6bf078a7d02d2bf9093b7e",
                         "to_git_blob_sha": "6fe8fd2474db35104dec4942bdc95ccd9bd4a8c6",
                     }
-                    assert memory["tracked_source_transition"]["to_git_blob_sha"] == server_sha
+                    if memory["tracked_source_transition"]["to_git_blob_sha"] != server_sha:
+                        # U3-M1b/M1c (Anders 2027-01-02, #2541 comment 8313348262): one call that
+                        # registers the tasks grant and the list of tasks. Exact link, as above.
+                        tasks_path = ROOT / "docs/devcontrol/dc-l16/task-routes-transition.json"
+                        assert tasks_path.is_file(), "unregistered change to the sealed server.go"
+                        tasks = _load(tasks_path)
+                        assert tasks["schema"] == "kaliv-task-routes-transition/v1"
+                        assert tasks["tracked_source_transition"] == {
+                            "path": "backend/internal/httpapi/server.go",
+                            "from_git_blob_sha": "6fe8fd2474db35104dec4942bdc95ccd9bd4a8c6",
+                            "to_git_blob_sha": "2f9c328162b66bfd0e57f0cce9274bef1f520699",
+                        }
+                        assert tasks["tracked_source_transition"]["to_git_blob_sha"] == server_sha
             else:
                 assert conv["to_git_blob_sha"] == server_sha
         else:

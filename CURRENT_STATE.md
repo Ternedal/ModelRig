@@ -104,6 +104,7 @@ This is read from the code. It does not know what any rig is set to.
 | `KALIV_SCHEDULER` | `` |
 | `KALIV_SCHEDULER_API` | `0` |
 | `KALIV_SCHEDULER_POLL_S` | `` |
+| `KALIV_TASKS_GRANT_ADMIN` | `0` |
 | `KALIV_TIMER_TOOL_ENABLED` | `0` |
 | `KALIV_TOOLS_DIR` | `(unset)` |
 | `KALIV_TOOLS_ENABLED` | `0` |

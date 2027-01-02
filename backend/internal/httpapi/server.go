@@ -128,6 +128,7 @@ func (s *server) routes() {
 
 	// Unified U2 personal memory: default off, see personal_memory_admin.go.
 	s.registerPersonalMemoryRoutes()
+	s.registerTaskRoutes() // U3: the tasks grant and the list of tasks (tasks_grant_admin.go)
 
 	if githubConnectorPilotEnabled() {
 		s.mux.Handle("GET /api/v1/github-connector/grants", s.authMW(http.HandlerFunc(s.handleGitHubConnectorGrants)))

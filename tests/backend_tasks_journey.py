@@ -4,8 +4,7 @@
 The backend's binary and the whole worker run as they do on the rig, with Agent 3 on, restarted between steps, on the
 same files. Ollama is a stand-in that proposes one read and can be held, so a task can be met while it runs. The two
 reports that open the task surface are made here, for the code that runs here: they are the test's own, say nothing of
-any rig, and lie in the test's folder. The grant is written into the backend's file while it is stopped, because the
-operator's way to give it is U3-M1b. This is not the physical run.
+any rig, and lie in the test's folder. The grant is given and taken back by the operator's way. This is not the physical run.
 
 Run: python3 tests/backend_tasks_journey.py   (needs the backend at $MODELRIG_BIN)
 """
@@ -110,7 +109,7 @@ def reports(folder):
 class Rig(Trial):
     def __init__(self, folder, ollama):
         super().__init__(folder, BIN, source=ROOT, model=MODEL, admin_key="journey-admin-key-0123456789", ollama=ollama, port=free_port(), memory=False)
-        self.env.update(KALIV_AGENT3_ENABLED="1", KALIV_AGENT3_TASK_UI="1", KALIV_TOOLS_ENABLED="1",
+        self.env.update(KALIV_AGENT3_ENABLED="1", KALIV_AGENT3_TASK_UI="1", KALIV_TOOLS_ENABLED="1", KALIV_TASKS_GRANT_ADMIN="1",
                         KALIV_AGENT3_VALIDATION_REPORT=str(folder / "validation.json"), KALIV_AGENT3_PILOT_REPORT=str(folder / "pilot.json"))
 
     def pair(self, name):
@@ -151,14 +150,11 @@ def journey(rig, folder):
     phone, phone_id = rig.pair("phone")
     pc, pc_id = rig.pair("pc")
 
-    def give(what):
-        """The grant as the store keeps it, while nobody has the file open; then the rig is started again."""
-        rig.stop()
-        file = folder / "devices.json"
-        kept = json.loads(file.read_text())
-        next(d for d in kept["devices"] if d["id"] == pc_id)["grants"] = what
-        file.write_text(json.dumps(kept))
-        rig.start()
+    def give(*what):
+        """By the operator's way, on the rig, while it runs. The PC has these then, and no others."""
+        for name in ("tasks", "conversations", "personal-memory"):
+            status = rig.grant(pc_id, give=name in what, what=name)
+            assert status == 200, (name, status)
 
     def refused(run, token, headers=None):
         """Every door to a task, and whether each says what it says of one that is not there."""
@@ -173,8 +169,12 @@ def journey(rig, folder):
         return wrong
 
     def listed(token):
+        """The developer routes' list and the tasks' own. They are to have the same here: nobody makes other runs."""
         status, answer = rig.got("GET", RUNS, token)
-        return status, [r["id"] for r in answer["runs"]] if status == 200 else answer
+        also, tasks = rig.got("GET", f"{TASK}/runs?limit=50", token)
+        assert (status, also) == (200, 200), (answer, tasks)
+        assert ASKED not in json.dumps(tasks) and sorted(r["id"] for r in answer["runs"]) == sorted(t["task_id"] for t in tasks["tasks"]), (answer, tasks)
+        return status, [t["task_id"] for t in tasks["tasks"]]
 
     print("== its own device")
     run = rig.begin(phone)
@@ -196,13 +196,19 @@ def journey(rig, folder):
     check(rig.got("POST", f"{TASK}/plans/{plan}/start", phone)[0] == 202, "and did not use it up by trying")
 
     print("== with the grant, after a restart")
-    give(["conversations", "personal-memory"])
+    check(rig.ask("PUT", f"/api/v1/admin/devices/{pc_id}/grants/tasks", None, pc)[0] == 401, "a device cannot give it to itself")
+    rig.stop()
+    rig.start()
+    give("conversations", "personal-memory")
     check(not refused(run, pc), "the other grants do not open tasks", refused(run, pc))
-    give(["tasks"])
+    give("tasks")
     check(rig.got("GET", f"{TASK}/runs/{run}", pc) == (200, mine), "it sees the same task, revision and history as before the restart",
           rig.got("GET", f"{TASK}/runs/{run}", pc))
     check(phone_id not in json.dumps(rig.got("GET", f"{TASK}/runs/{run}", pc)), "and is not told whose it is")
     check(run in listed(pc)[1], "the list has it")
+    first = rig.got("GET", f"{TASK}/runs?limit=1", pc)[1]
+    rest = rig.got("GET", f"{TASK}/runs?limit=1&before={first['next_before']}", pc)[1]
+    check([t["task_id"] for t in first["tasks"] + rest["tasks"]] == listed(pc)[1] and rest["next_before"] is None, "and it comes in pages", (first, rest))
     for what in ("retry", "resume"):
         check(rig.got("POST", f"{RUNS}/{run}/{what}", pc, {})[0] == 404, f"it may not {what} the phone's task")
 
@@ -236,7 +242,7 @@ def journey(rig, folder):
     check(rig.got("GET", f"{TASK}/runs/{cut}", pc) == (200, after), "and the other device sees that same end")
 
     print("== the grant is taken back")
-    give([])
+    give()
     for which in (run, going, cut):
         check(not refused(which, pc), "the task is not there for it any more", refused(which, pc))
     check(listed(pc) == (200, []), "nor in the list", listed(pc))
@@ -257,7 +263,8 @@ def journey(rig, folder):
     with closing(sqlite3.connect(folder / "data" / "kaliv-agent3.db")) as db:
         db.execute("DROP TABLE agent_run_owners")
         db.commit()
-    give(["tasks"])
+    rig.start()
+    give("tasks")
     for who, token in (("the phone that began it", phone), ("another phone", again)):
         check(not refused(run, token), f"{who} does not have it at any door", refused(run, token))
         check(listed(token) == (200, []), "nor in the list", listed(token))
