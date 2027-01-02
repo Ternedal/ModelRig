@@ -647,7 +647,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     conversationRef = convRef, userMessageId = userMessageId, rigKey = rigKey,
                                     binding = { db.bindingOf(cid) },
                                     bind = { rigKey != null && db.bindRig(cid, rigKey) },
-                                    answering = { answerTurn.during(it) }, onPerson = streamed::answeredBy,
+                                    onPerson = streamed::answeredBy,
+                                    answering = { answerTurn.during(it) },
                                 ) { delta ->
                                         streamed.arrive(ChatResult.Source.LOCAL, delta)
                                         scope.launch { streamed.whileOpen(::publish) }
@@ -660,7 +661,8 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     turnConfig, convRef, userMessageId, text, history,
                                     binding = { db.bindingOf(cid) },
                                     bind = { key -> db.bindRig(cid, key) },
-                                    answering = { answerTurn.during(it) }, onPerson = streamed::answeredBy,
+                                    onPerson = streamed::answeredBy,
+                                    answering = { answerTurn.during(it) },
                                 ) { src, delta ->
                                     answeredSource = src
                                     streamed.arrive(src, delta)
