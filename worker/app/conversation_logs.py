@@ -298,6 +298,11 @@ class InUse(RuntimeError):
     """The backend has the folder open."""
 
 
+def locks(path: str) -> list[str]:
+    """The files that [hold] opens."""
+    return [os.path.join(path, _OWNER)] if os.name == "nt" else []
+
+
 def hold(path: str) -> IO[bytes] | "_Folder":
     """What the backend holds while it has the folder open (owner.go): on Windows a file in it that nobody else can
     open, elsewhere a lock on the folder itself. Held here meanwhile, so that it cannot begin."""
