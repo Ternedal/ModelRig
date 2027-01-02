@@ -45,7 +45,7 @@ SENT = (
 # Every other place a handler may use the planned names: they are only read there, once each. A
 # later assignment, a parameter or a loop variable of the same name is not on the list.
 READS = (
-    "(if (useCloud) store.cloudSystem else store.rigSystem)",
+    "dk.ternedal.modelrig.logic.TurnMessages.of(store, useCloud, convo)",
     "when { useTools -> {",
     "useRag -> dk.ternedal.modelrig.logic.RecordedRigTurn.rag(",
     "} useCloud -> {",

@@ -83,7 +83,10 @@ class KalivPersonaTest {
         val src = listOf(File(rel), File("app/$rel")).first { it.isFile }.readText()
         assertEquals("send and retry, each chosen and stepping in", 4, Regex("""CloudClient\(key\)\.chatStream\(cModel, cloudHistory,""").findAll(src).count())
         assertEquals("and no other way", 4, Regex("""CloudClient\([^)]*\)\s*\.chatStream""").findAll(src).count())
-        assertEquals(2, Regex("""val cloudHistory = trimHistory\(store\.cloudSystem\.trim\(\), convo\)""").findAll(src).count())
+        // What they hold is tried against a rig that is gone in TurnMessagesTest.
+        assertEquals(2, Regex("""val cloudHistory = turnMessages\.cloud\n""").findAll(src).count())
+        assertEquals(2, Regex("""val history = turnMessages\.chosen\n""").findAll(src).count())
+        assertEquals(2, Regex("""TurnMessages\.of\(store, useCloud, convo\)""").findAll(src).count())
     }
 
     /** The desktop has the same rule in its own copy; the lines it tells a cloud model are the same. */
