@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from .. import paths as _paths
 from ..build_identity import code_fingerprint
@@ -32,6 +32,7 @@ from .replan_preview_api import (
     build_default_replan_preview_service,
     build_replan_preview_router,
 )
+from .task_access import TaskAccess
 from .task_readiness import (
     build_task_readiness_router,
     evaluate_configured_task_readiness,
@@ -276,13 +277,17 @@ def mount_agent3(
             adapter,
             replan_service,
         )
+        task_access = TaskAccess(orchestrator.store)
+        a_run_is_its_owners = [Depends(task_access.guard)]
         app.include_router(
             build_replan_preview_router(
                 replan_preview_service,
                 review_store=orchestrator.review_store,
-            )
+                access=task_access,
+            ),
+            dependencies=a_run_is_its_owners,
         )
-        app.include_router(build_outcome_answer_router(orchestrator.store))
+        app.include_router(build_outcome_answer_router(orchestrator.store), dependencies=a_run_is_its_owners)
         app.include_router(
             build_capability_graph_router(
                 adapter,
@@ -293,7 +298,8 @@ def mount_agent3(
             build_capability_receipt_router(
                 orchestrator.store,
                 graph_provider,
-            )
+            ),
+            dependencies=a_run_is_its_owners,
         )
         app.include_router(build_task_readiness_router(readiness_provider))
         app.include_router(
@@ -304,6 +310,7 @@ def mount_agent3(
                 readiness_provider,
                 task_execution_pool,
                 capability_graph_provider=task_graph_provider,
+                access=task_access,
             )
         )
         install_termination_contract(app)

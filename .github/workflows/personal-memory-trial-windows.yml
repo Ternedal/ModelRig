@@ -10,6 +10,10 @@ on:
       - "scripts/personal_memory_trial*.py"
       - "tests/workflow_personal_memory_trial.py"
       - "tests/backend_personal_memory_journey.py"
+      - "tests/backend_tasks_journey.py"
+      - "worker/app/agent3/**"
+      - "backend/internal/httpapi/agent3*"
+      - "backend/internal/proxy/**"
       - "tests/worker_memory4_manage.py"
       - "tests/worker_memory4_one_writer.py"
       - "tests/worker_memory4_clean_store.py"
@@ -26,7 +30,6 @@ on:
       - "worker/app/main_impl.py"
       - "worker/app/paths.py"
       - "worker/app/memory/**"
-      - "worker/app/agent3/memory*.py"
       - "worker/app/ollama_egress_probe_windows.py"
       - "worker/requirements.txt"
       - "backend/internal/httpapi/memory4*"
@@ -129,4 +132,15 @@ jobs:
         run: |
           $env:KALIV_JOURNEY_SHA = git rev-parse HEAD
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\backend_personal_memory_journey.py
+          exit $LASTEXITCODE
+
+      - name: A task on two devices, through the real processes
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          MODELRIG_BIN: ${{ runner.temp }}\modelrig-tasks.exe
+        run: |
+          go build -C backend -o $env:MODELRIG_BIN ./cmd/modelrig-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B tests\backend_tasks_journey.py
           exit $LASTEXITCODE

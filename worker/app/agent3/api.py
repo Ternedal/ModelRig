@@ -4,7 +4,7 @@ import json
 import os
 from typing import Any, Callable
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import capability_probe
@@ -46,6 +46,7 @@ from .review_orchestrator import (
     ReviewingAgent3Orchestrator,
 )
 from .routing import StrictTurnRouter
+from .task_access import TaskAccess
 from .validation_gate import evaluate_configured_report
 
 
@@ -167,7 +168,8 @@ def build_router(
     *,
     allow_client_plans: bool = False,
 ) -> APIRouter:
-    router = APIRouter(prefix="/experimental/agent3", tags=["experimental-agent3"])
+    access = TaskAccess(orchestrator.store)
+    router = APIRouter(prefix="/experimental/agent3", tags=["experimental-agent3"], dependencies=[Depends(access.guard)])
     orchestrator.router = StrictTurnRouter()
     validation_provider = validation_provider or (
         lambda: evaluate_configured_report(
@@ -311,6 +313,9 @@ def build_router(
         original = orchestrator.store.load(run_id)
         if original is None:
             raise HTTPException(status_code=404, detail="original run not found")
+        if access.is_task(run_id):
+            # The copy would be a run of the developer routes, that everybody may see, with what the task was asked in it.
+            raise HTTPException(status_code=409, detail="a task is not retried here; plan it again")
         caps = capability_provider(req, adapter)
         request = TurnRequest(
             message=original.request.message,
@@ -337,8 +342,14 @@ def build_router(
         return response(run)
 
     @router.get("/runs")
-    def list_runs(limit: int = 50) -> dict[str, Any]:
-        return {"runs": [_run_payload(run) for run in orchestrator.store.recent(limit)]}
+    def list_runs(request: Request, limit: int = 50) -> dict[str, Any]:
+        return {"runs": [_run_payload(run) for run in access.recent(request, limit)]}
+
+    @router.post("/runs/{run_id}/may-change")
+    def may_change(run_id: str) -> dict[str, bool]:
+        """Changes nothing. For the backend, which has things of its own to look at before it sends a confirmation on: the
+        guard answers first here as at every door, for who may not change it and for what is not there."""
+        return {"may_change": True}
 
     @router.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:

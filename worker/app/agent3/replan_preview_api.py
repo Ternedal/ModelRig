@@ -4,7 +4,7 @@ import json
 import os
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .core import RunState
@@ -15,6 +15,7 @@ from .replan_preview import ReplanPreviewError, ReplanPreviewService
 from .replan_runtime import PersistentReadReplanner
 from .review_binding import rebind_waiting_review
 from .review_orchestrator import ReadReviewStore
+from .task_access import TaskAccess
 
 
 class ReplanPreviewReq(BaseModel):
@@ -37,6 +38,7 @@ def build_replan_preview_router(
     service: ReplanPreviewService,
     *,
     review_store: ReadReviewStore | None = None,
+    access: TaskAccess | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/experimental/agent3", tags=["experimental-agent3-replanner"])
 
@@ -73,8 +75,14 @@ def build_replan_preview_router(
         }
 
     @router.post("/replan-previews/{preview_id}/apply")
-    def apply(preview_id: str) -> dict[str, Any]:
+    def apply(preview_id: str, request: Request) -> dict[str, Any]:
         try:
+            if access is not None:
+                # There is no run in the path for the guard to see. Before the preview is used up, and in the words of one
+                # that is not there.
+                changes = service.run_of(preview_id)
+                if changes is not None and not access.may(changes, request):
+                    raise ReplanPreviewError("plan not found")
             run, receipt, stored = service.apply(preview_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="run not found") from exc

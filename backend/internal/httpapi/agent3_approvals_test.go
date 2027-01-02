@@ -31,12 +31,20 @@ type approvalWorkerState struct {
 	hits         []string
 	confirm      agent3WorkerConfirmRequest
 	confirmCalls int
+	hidden       bool // as for a run that is not there, or not this device's to change
+	callers      []string
 }
 
 func (s *approvalWorkerState) handler(w http.ResponseWriter, r *http.Request) {
 	s.hits = append(s.hits, r.Method+" "+r.URL.Path)
+	s.callers = append(s.callers, r.Header.Get("X-Kaliv-Device")+"/"+r.Header.Get("X-Kaliv-Tasks"))
 	w.Header().Set("Content-Type", "application/json")
 	switch {
+	case s.hidden:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"detail":"run not found"}`))
+	case r.Method == http.MethodPost && r.URL.Path == "/experimental/agent3/runs/"+s.runID+"/may-change":
+		_, _ = w.Write([]byte(`{"may_change":true}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/experimental/agent3/runs/"+s.runID:
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"run": map[string]any{
@@ -161,12 +169,42 @@ func TestAgent3ApproveIsReboundToDeviceAndCurrentWorkerState(t *testing.T) {
 		t.Fatalf("approval lifetime invalid: %+v", claims)
 	}
 	wantHits := []string{
+		"POST /experimental/agent3/runs/run-1/may-change",
 		"GET /experimental/agent3/runs/run-1",
 		"GET /experimental/agent3/runs/run-1/replans",
 		"POST /experimental/agent3/runs/run-1/confirm",
 	}
 	if strings.Join(state.hits, "|") != strings.Join(wantHits, "|") {
 		t.Fatalf("worker hits = %v, want %v", state.hits, wantHits)
+	}
+	if got := strings.Join(state.callers, " "); got != "dev1/own dev1/own dev1/own dev1/own" {
+		t.Fatalf("the worker was not told who asks each time: %s", got)
+	}
+}
+
+// Whatever is sent, and however approvals are set up: a run that is not there, or
+// that is not this device's to change, is the worker's own 404 and nothing else.
+func TestAgent3ConfirmSaysNotFoundBeforeAnythingElse(t *testing.T) {
+	t.Setenv("KALIV_AGENT3_ENABLED", "1")
+	digest := strings.Repeat("a", 64)
+	bodies := []string{
+		`{"step_id":"step-1","decision":"approve","digest":"` + digest + `"}`, `{"step_id":"step-1","decision":"deny","digest":"` + digest + `"}`,
+		`{}`, ``, `no json`, `{"step_id":"step-1","decision":"approve","digest":"d","approval_token":"x"}`, strings.Repeat("x", maxAgent3ApprovalBody+1),
+	}
+	for _, setup := range [][2]string{{"", ""}, {"1", agent3ApprovalTestSecret}, {"", agent3ApprovalTestSecret}, {"1", ""}} {
+		t.Setenv(agent3ApprovalRequiredEnv, setup[0])
+		t.Setenv(agent3ApprovalSecretEnv, setup[1])
+		for _, body := range bodies {
+			state := defaultApprovalState(t)
+			state.hidden = true
+			rec := approvalRequest(t, approvalBackend(t, state), state, body)
+			if rec.Code != http.StatusNotFound || rec.Body.String() != `{"detail":"run not found"}` || rec.Header().Get("Content-Type") != "application/json" {
+				t.Errorf("required=%q, body %.60q: got %d %s", setup[0], body, rec.Code, rec.Body.String())
+			}
+			if len(state.hits) != 1 {
+				t.Errorf("required=%q, body %.60q: the worker was asked more: %v", setup[0], body, state.hits)
+			}
+		}
 	}
 }
 
@@ -184,7 +222,7 @@ func TestAgent3DenyDoesNotMintOrFetchApproval(t *testing.T) {
 	if state.confirm.ApprovalToken != "" {
 		t.Fatal("deny carried an approval token")
 	}
-	if len(state.hits) != 1 || state.hits[0] != "POST /experimental/agent3/runs/run-1/confirm" {
+	if strings.Join(state.hits, "|") != "POST /experimental/agent3/runs/run-1/may-change|POST /experimental/agent3/runs/run-1/confirm" {
 		t.Fatalf("deny made approval reads: %v", state.hits)
 	}
 }
@@ -200,7 +238,7 @@ func TestAgent3RequiredApprovalFailsWhenSecretMissing(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("missing secret: got %d, want 503: %s", rec.Code, rec.Body.String())
 	}
-	if len(state.hits) != 0 {
+	if strings.Join(state.hits, "|") != "POST /experimental/agent3/runs/run-1/may-change" {
 		t.Fatalf("missing secret reached worker: %v", state.hits)
 	}
 }
@@ -240,7 +278,7 @@ func TestAgent3ConfirmRejectsClientSuppliedApprovalTokenAndUnknownFields(t *test
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("client token: got %d, want 400: %s", rec.Code, rec.Body.String())
 	}
-	if len(state.hits) != 0 {
+	if strings.Join(state.hits, "|") != "POST /experimental/agent3/runs/run-1/may-change" {
 		t.Fatalf("client token reached worker: %v", state.hits)
 	}
 }

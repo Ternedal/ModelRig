@@ -268,6 +268,7 @@ Run by glob, so a file that matches is a file that runs
 
 - `tests/backend_personal_memory_journey.py`
 - `tests/backend_smoke.py`
+- `tests/backend_tasks_journey.py`
 - `tests/backend_v1.py`
 - `tests/e2e.py`
 - `tests/test_kaliv_vr_fixture_pack.py`
@@ -348,6 +349,7 @@ Run by glob, so a file that matches is a file that runs
 - `tests/worker_agent3_risk_parity.py`
 - `tests/worker_agent3_routing_preview.py`
 - `tests/worker_agent3_smoke_cli.py`
+- `tests/worker_agent3_task_access.py`
 - `tests/worker_agent3_task_continuity.py`
 - `tests/worker_agent3_task_readiness.py`
 - `tests/worker_agent3_task_readiness_entrypoint.py`
