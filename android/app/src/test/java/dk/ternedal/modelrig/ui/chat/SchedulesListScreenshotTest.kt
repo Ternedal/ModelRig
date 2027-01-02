@@ -35,7 +35,7 @@ class SchedulesListScreenshotTest {
     private fun SchedulerScreenMock() {
         Column(Modifier.fillMaxWidth().background(KalivTheme.colors.background)) {
             Spacer(Modifier.height(10.dp))
-            ConversationsTopBar(title = "Scheduler", onBack = {})
+            ConversationsTopBar(title = "Planer", onBack = {})
             KnowledgeIntroNote(
                 Modifier.padding(bottom = 13.dp),
                 text = "K\u00f8rer kun p\u00e5 din rig. Oprettelse og fornyelse kr\u00e6ver din godkendelse \u2014 hver gang.",

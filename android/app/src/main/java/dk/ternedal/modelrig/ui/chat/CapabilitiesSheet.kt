@@ -101,7 +101,7 @@ fun CapabilitiesSheetContent(
         CapRow(
             icon = R.drawable.ic_kaliv_book,
             iconTint = KalivTheme.colors.accent,
-            title = "Viden (RAG)",
+            title = "Dokumenter (RAG)",
             subtitle = ragSubtitle,
             extra = {
                 Row(

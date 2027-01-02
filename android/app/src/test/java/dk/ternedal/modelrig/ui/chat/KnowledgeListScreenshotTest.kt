@@ -34,7 +34,7 @@ class KnowledgeListScreenshotTest {
     private fun Screen8() {
         Column(Modifier.fillMaxWidth().background(KalivTheme.colors.background)) {
             Spacer(Modifier.height(10.dp))
-            ConversationsTopBar(title = "Viden", onBack = {}, onNew = {})
+            ConversationsTopBar(title = "Dokumenter", onBack = {}, onNew = {})
             KnowledgeIntroNote(Modifier.padding(bottom = 15.dp))
             KnowledgeList(
                 docs = listOf(

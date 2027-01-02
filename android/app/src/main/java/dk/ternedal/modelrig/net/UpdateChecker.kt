@@ -24,7 +24,12 @@ object UpdateChecker {
         .build()
 
     /** Nyeste udgivne version ("2.0.0") eller null hvis tjekket fejler. */
-    fun latestVersion(): String? {
+    fun latestVersion(): String? = ask()
+
+    /** Den ene forespoergsel; en test taeller den og svarer selv. */
+    internal var ask: () -> String? = ::askGitHub
+
+    internal fun askGitHub(): String? {
         val res = runCatching {
             client.newCall(Request.Builder().url(LATEST_URL).head().build()).execute()
         }.getOrNull() ?: return null
