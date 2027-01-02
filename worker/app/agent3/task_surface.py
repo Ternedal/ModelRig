@@ -213,7 +213,7 @@ def _settle_what_has_no_owner(orchestrator: Agent3Orchestrator, plan_store: Plan
     begun = plan_store.starts_without_a_device()
     settle(orchestrator.store, {run_id for _plan_id, run_id in begun if run_id is not None})
     for plan_id, run_id in begun:
-        if run_id is None or orchestrator.store.load(run_id) is None:
+        if run_id is None or not orchestrator.store.has(run_id):
             plan_store.mark_start_refused(plan_id)
 
 

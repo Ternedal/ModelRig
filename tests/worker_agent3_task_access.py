@@ -375,18 +375,49 @@ class EveryDoor(unittest.TestCase):
         self.assertEqual(self.client.get(f"{RUNS}/{bound}", headers=PC_ALL).status_code, 200)
         self.assertEqual([self.client.get(f"{RUNS}/{own}", headers=who).status_code for who in (NOBODY, PC)], [200, 200])
 
-    def test_what_could_be_a_task_is_one_when_nothing_is_left_that_tells(self):
-        """Its plan is cleared away and its history never said it. And none of what a task cannot be is taken for one."""
-        could_be = [self.run_of(None), self.run_of(None, risk=RiskClass.READ), self.run_of(None, made={"steps": 1})]
-        broken = self.run_of(None)
-        self.store._conn.execute("UPDATE agent_runs SET payload = json_set(payload, '$.route.kind', 'nothing known') WHERE id = ?", (broken,))
-        cannot = [self.run_of(None, made=DEVELOPERS), self.run_of(None, made={"route": "x", "steps": 0, "campaign_id": "c"}), self.run_of(None, risk=RiskClass.WRITE), self.run_of(None, rag=True),
-                  self.run_of(None, mode="cloud"), self.run_of(None, tools=False), self.run_of(None, allow_rag_cloud=True), self.run_of(None, auto_cloud_fallback=True), self.run_of(None, route=RouteKind.LOCAL_RAG)]
-        self.upgrade(*could_be, broken, *cannot)
-        self.assertEqual([self.store.owner(run) for run in could_be + [broken]], [""] * 4)
-        self.assertEqual([self.store.owner(run) for run in cannot], [None] * len(cannot))
-        for run in could_be:
-            self.assertEqual([self.client.get(f"{RUNS}/{run}", headers=who).status_code for who in (NOBODY, PC, PC_ALL)], [404, 404, 200])
+    def test_an_older_run_is_open_only_if_who_made_it_has_said_so(self):
+        """Its plan is cleared away and its history never said that it was a task."""
+        campaign = {"route": "rig_tools_local", "steps": 1, "campaign_id": "c", "dispatch_id": "d"}
+        proof = [self.run_of(None, made=made) for made in (DEVELOPERS, {**DEVELOPERS, "review_reads": True, "steps": 3, "route": "local_rag"}, campaign)]
+        said = [{"route": "rig_tools_local", "steps": 0}, {"steps": 1}, {"review_reads": False}, {**DEVELOPERS, "review_reads": "no"}, {**DEVELOPERS, "review_reads": 0}, {**DEVELOPERS, "review_reads": None},
+                {**DEVELOPERS, "steps": "0"}, {**DEVELOPERS, "steps": True}, {**DEVELOPERS, "steps": -1}, {**DEVELOPERS, "route": "another"}, {**DEVELOPERS, "route": None}, {**DEVELOPERS, "route": ["rig_tools_local"]},
+                {**DEVELOPERS, "more": 1}, {"route": "rig_tools_local", "steps": 0, "another": "word"}, {**campaign, "dispatch_id": ""}, {**campaign, "campaign_id": 1}, {**campaign, "review_reads": False},
+                {name: value for name, value in campaign.items() if name != "dispatch_id"}, [DEVELOPERS], "review_reads", "[" * 7000, '{"route": "rig_tools_loc', "null", "7"]
+        doubt = [self.run_of(None, made=made) for made in said]
+        doubt += [self.run_of(None, risk=RiskClass.WRITE), self.run_of(None, rag="no"), self.run_of(None, mode="cloud"), self.run_of(None, tools=False)]  # what is in the run is no proof
+        twice, never = self.run_of(None, made=DEVELOPERS), self.run_of(None, made=DEVELOPERS)
+        self.store.event(twice, "run_created", DEVELOPERS)
+        self.store._conn.execute("UPDATE agent_events SET kind = 'run_blocked' WHERE run_id = ?", (never,))
+        doubt += [twice, never]
+        self.upgrade(*proof, *doubt)
+        self.assertEqual([self.store.owner(run) for run in proof], [None] * 3)
+        self.assertEqual([(made, self.store.owner(run)) for made, run in zip(said + [None] * 6, doubt)], [(made, "") for made in said + [None] * 6])
+        for who, sees in ((NOBODY, {*proof, self.other}), (PC, {*proof, self.other})):
+            self.assertEqual({run["id"] for run in self.client.get(RUNS, headers=who, params={"limit": 200}).json()["runs"]}, sees)
+        for run in doubt:
+            self.assertEqual([self.client.get(f"{RUNS}/{run}", headers=who).status_code for who in (NOBODY, PC)], [404, 404])
+
+    def test_one_that_cannot_be_read_is_not_there_for_others(self):
+        """Older, and somebody's: at every door the answer of one that is not there, and the rest of the rig goes on."""
+        spoilt = ("no json", "[]", "{}", "null", "json_set(payload, '$.route.kind', 'another')", "json_set(payload, '$.request.retry_of_run_id', json('[1]'))", "json_remove(payload, '$.request')")
+        older = [self.run_of(None, made=DEVELOPERS) for _ in spoilt]
+        begun = self.run_of(None)
+        plans = self.app.state.agent3_task_plan_store
+        plan = plans.save('{"no": "device"}')[0]
+        plans.claim_task_start(plan, begun, "{}")
+        for run, how in zip((*older, self.task, begun), (*spoilt, "no json", "no json")):
+            self.store._conn.execute(f"UPDATE agent_runs SET payload = {how if how.startswith('json_') else repr(how)} WHERE id = ?", (run,))
+        self.upgrade(*older, begun)
+        self.assertEqual([self.store.owner(run) for run in (*older, begun, self.task)], [""] * (len(older) + 1) + ["phone"])
+        client = TestClient(self.app, raise_server_exceptions=False)
+        for method, path in self.doors():
+            for run in (*older, self.task):
+                for who in (NOBODY, PC):
+                    hidden, missing = (client.request(method, path.replace("{run_id}", which), headers=who, json={}) for which in (run, "nothing"))
+                    self.assertEqual((hidden.status_code, hidden.json()), (404, missing.json()), (method, path, run))
+        self.assertEqual({run["id"] for run in client.get(RUNS, headers=PC).json()["runs"]}, {self.other})
+        refused = client.post(f"{TASK}/plans/{plan}/start", headers=PC)
+        self.assertEqual((refused.status_code, refused.json()["detail"]), (409, {"reason": "task_owner_unknown"}))
 
     def test_a_copy_that_an_older_version_made_is_what_it_was_made_from(self):
         task, own = self.run_of(None), self.run_of(None, made=DEVELOPERS)

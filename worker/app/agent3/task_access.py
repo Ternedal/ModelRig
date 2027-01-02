@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
-from .core import AgentRun, AgentRunStore, RiskClass, RouteKind
+from .core import AgentRun, AgentRunStore, RouteKind
 
 DEVICE_HEADER = "X-Kaliv-Device"
 TASKS_HEADER = "X-Kaliv-Tasks"
@@ -35,9 +35,9 @@ def caller_of(request: Request) -> Caller:
 
 def settle(store: AgentRunStore, begun: set[str]) -> None:
     """When the worker starts: say of each run that a version before this made whether it is a task. [begun] are those that
-    a plan for a task had begun. Nothing that could be a task is taken for a run that everybody may see: the history and the
-    plan that would tell can be gone. So a run is the developer routes' own only if it is one that a task cannot be, and a
-    run that was made from another is what that one is."""
+    a plan for a task had begun. The history and the plan that would tell of a task can be gone, so what is not known to be
+    something else is a task without a known owner: a run is the developer routes' own only if who made it has said so, in
+    words that are known. One that was made from another is what that one is, whatever else is said of it."""
     left = {run_id: rest for run_id, *rest in store.unsettled()}
 
     def is_task(run_id: str) -> bool:
@@ -49,25 +49,35 @@ def settle(store: AgentRunStore, begun: set[str]) -> None:
             payload, bound, made = left[run_id]
             if bound or run_id in begun:
                 return True
-            try:
-                run = AgentRun.from_json(payload)
-                if run.request.retry_of_run_id is None:
-                    return _could_be_a_task(run, made)
-            except (KeyError, TypeError, ValueError, AttributeError):
+            parent = AgentRun.from_json(payload).request.retry_of_run_id
+            if parent is None:
+                return not _made_as_something_else(made)
+            if not isinstance(parent, str):
                 return True
-            run_id = run.request.retry_of_run_id
+            run_id = parent
         return True
 
-    store.settle({run_id: is_task(run_id) for run_id in left})
+    def or_it_cannot_be_read(run_id: str) -> bool:
+        try:
+            return is_task(run_id)
+        except Exception:  # whatever is wrong with it, it is no proof
+            return True
+
+    store.settle({run_id: or_it_cannot_be_read(run_id) for run_id in left})
 
 
-def _could_be_a_task(run: AgentRun, made: str | None) -> bool:
-    """By what no version has let a task be, or become, and by what is written only when other runs are made."""
-    asked = run.request
-    return not (
-        asked.mode != "rig" or not asked.tools or asked.rag or asked.allow_rag_cloud or asked.auto_cloud_fallback or run.proactive or run.allow_private_cloud
-        or run.route.kind != RouteKind.RIG_TOOLS_LOCAL or any(step.risk != RiskClass.READ for step in run.steps)
-        or (made is not None and set(json.loads(made)) - {"route", "steps"}))
+def _made_as_something_else(made: list[str]) -> bool:
+    """What the two others that make runs have written of it, to the letter: the developer routes (review_orchestrator) and
+    the campaigns (campaign_adapter). A task says only the route and the steps."""
+    if len(made) != 1:
+        return False
+    said = json.loads(made[0])
+    if not isinstance(said, dict) or type(said.get("steps")) is not int or said["steps"] < 0 or said.get("route") not in list(RouteKind):
+        return False
+    more = {name: value for name, value in said.items() if name not in ("route", "steps")}
+    if more.keys() == {"review_reads"}:
+        return isinstance(more["review_reads"], bool)
+    return more.keys() == {"campaign_id", "dispatch_id"} and all(isinstance(value, str) and value for value in more.values())
 
 
 class TaskAccess:
@@ -102,16 +112,17 @@ class TaskAccess:
         """A plan from before this does not say whose it is, and that is not guessed from who has its id. One that was not
         started is not started now. One that became a task can be had again as any task whose owner is not known: with the
         grant. Else the answer is another than "refused", which the apps take for the end of it."""
-        if run_id is None or self._store.load(run_id) is None:
+        if run_id is None or not self._store.has(run_id):
             raise HTTPException(status_code=409, detail={"reason": "task_start_refused"})
         if not caller_of(request).all_tasks:
             raise HTTPException(status_code=409, detail={"reason": "task_owner_unknown"})
 
     def _hidden(self, request: Request, *, task_surface: bool = False) -> bool:
         """Also of one that is not there: the route itself could say that in other words, or find fault with what it was
-        sent first, and so tell which ids are somebody's task."""
+        sent first, and so tell which ids are somebody's task. What is in the run is not looked at: that could go wrong,
+        and tell it too."""
         run_id = request.path_params.get("run_id")
-        return run_id is not None and (self._store.load(run_id) is None or not self.may(run_id, request, task_surface=task_surface))
+        return run_id is not None and (not self._store.has(run_id) or not self.may(run_id, request, task_surface=task_surface))
 
     def guard(self, request: Request) -> None:
         """For every route with a run in its path, whatever router it is in: a task may not be reached by another door."""

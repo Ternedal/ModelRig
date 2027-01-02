@@ -37,15 +37,17 @@ Under #2264, requirements in Ternedal/Kaliv#2, register entry J4 in #2541. Broug
 - **A plan is started by the device that made it.** Another one cannot start it, does not use it up by trying, and has the
   same answer as for a plan that is not there, however the rig is just then.
 - **A task from before this has no owner that is known.** It can be seen, at any door, only with the grant, also by the
-  device that started it. Nobody's is guessed, also not from who has its id or its plan's. - **Every run says what it is.** From this version each run is written with a device, or as not a task. One that says
+  device that started it. Nobody's is guessed, also not from who has its id or its plan's.
+- **Every run says what it is.** From this version each run is written with a device, or as not a task. One that says
   nothing was made by an older version, also if the rig goes back to it for a while. Such a run is settled when the worker
   starts, and never as open to everybody on a doubt:
   - its history says it is a task, or a plan for a task had begun it: a task without a known owner;
   - it was made from another run (retry): what that one is. If that one is gone: a task without a known owner;
-  - it is one that a task cannot be (it writes, uses the cloud or documents, or its history says that the developer routes
-    or a campaign made it): the developer routes' own, and as before;
-  - anything else: a task without a known owner. A run of the developer's that cannot be told from a task is then seen only
-    with the grant.
+  - its history says once, and word for word as they write it, that the developer routes or a campaign made it: not a
+    task, and as before;
+  - anything else, also what cannot be read: a task without a known owner. A run of the developer's that does not say so
+    itself (one that was blocked at once, for instance) is then seen only with the grant.
+- **A run that cannot be read** is 404 like any other to who may not see it. Who has the grant gets an error for it.
 - **When the rig is upgraded to this:**
 
   | What the older version left | What becomes of it |
