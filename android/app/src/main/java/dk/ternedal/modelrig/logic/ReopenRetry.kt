@@ -28,9 +28,13 @@ object ReopenRetry {
     fun offers(roles: List<String>, busy: Boolean, rigDeleted: Boolean, lastUserId: String?): Boolean =
         !busy && !rigDeleted && roles.lastOrNull() == "user" && retryId(lastUserId) != null
 
-    /** Rev. 2 (P2.2): whether the bubble at [i] runs a retry: an error right after a user message with a saved id. */
-    fun canRetry(error: Boolean, previousRole: String?, previousId: String?): Boolean =
-        error && previousRole == "user" && retryId(previousId) != null
+    /**
+     * Rev. 2 (P2.2): whether a bubble runs a retry: an error right after a user message with a
+     * saved id, and the [last] one, as on the pc (P2.2 on #2827). An answer is saved after what is
+     * already there, so one to an earlier question would end up under a later one.
+     */
+    fun canRetry(last: Boolean, error: Boolean, previousRole: String?, previousId: String?): Boolean =
+        last && error && previousRole == "user" && retryId(previousId) != null
 
     /**
      * P2.2 on #2671: takes the retry id off the message a turn marked as never to be sent again,

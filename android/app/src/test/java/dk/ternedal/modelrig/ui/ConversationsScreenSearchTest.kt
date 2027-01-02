@@ -22,7 +22,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -132,6 +132,47 @@ class ConversationsScreenSearchTest {
         search("")
         waitFor("Husk billet")
         compose.onNodeWithText("Kode").assertIsDisplayed()
+    }
+
+    /** P2.2 on #2824: beside the chat the list lives through many turns. */
+    @Test
+    fun theLineFollowsTheMessagesAndNotTheClock() {
+        val fails = AtomicBoolean(false)
+        compose.setContent {
+            ModelRigTheme(dark = true) {
+                ConversationsScreen(db, TokenStore(context), null, {}, {}, {}, {}, pane = true, lastMessage = { id ->
+                    if (fails.get() && id == ferie) error("the file is locked") else db.lastMessage(id)
+                })
+            }
+        }
+        waitFor("Husk billet")
+        val at = db.listConversations().first { it.id == ferie }.updatedAt
+        // In one: nobody can read the conversation with another time in between.
+        db.writableDatabase.beginTransaction()
+        try {
+            db.addMessage(ferie, "assistant", "Husk også pas")
+            db.writableDatabase.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf<Any>(at, ferie))
+            db.writableDatabase.setTransactionSuccessful()
+        } finally { db.writableDatabase.endTransaction() }
+        db.addMessage(kode, "user", "Og nu?") // the list is read again
+        waitFor("Husk også pas")
+        waitFor("Og nu?")
+
+        fails.set(true)
+        db.addMessage(ferie, "assistant", "Husk solcreme")
+        db.addMessage(kode, "user", "Så?")
+        waitFor("Så?")
+        compose.onNodeWithText("Husk også pas").assertIsDisplayed() // not an empty line
+        fails.set(false)
+        db.addMessage(kode, "user", "Færdig")
+        waitFor("Husk solcreme")
+    }
+
+    @Test
+    fun theLineIsTheLastOfTheMessages() {
+        for (id in listOf(ferie, kode, db.newConversation("rig", "m", "Tom"))) {
+            assertEquals(db.loadMessages(id).lastOrNull()?.second, db.lastMessage(id))
+        }
     }
 
     @Test

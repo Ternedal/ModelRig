@@ -70,7 +70,7 @@ data class ConvRowUi(
 
 @Composable
 fun ConversationsTopBar(
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onNew: (() -> Unit)? = null,
     menuContent: (@Composable () -> Unit)? = null,
     onMenu: (() -> Unit)? = null,
@@ -81,15 +81,19 @@ fun ConversationsTopBar(
         Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                painterResource(R.drawable.ic_kaliv_chevron_left),
-                contentDescription = "Tilbage",
-                tint = KalivTheme.colors.textMuted,
-                modifier = Modifier.size(25.dp),
-            )
+        if (onBack != null) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    painterResource(R.drawable.ic_kaliv_chevron_left),
+                    contentDescription = "Tilbage",
+                    tint = KalivTheme.colors.textMuted,
+                    modifier = Modifier.size(25.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+        } else {
+            Spacer(Modifier.width(12.dp)) // beside the chat the title stands at the left
         }
-        Spacer(Modifier.weight(1f))
         Text(title, style = KalivType.Title, color = KalivTheme.colors.textHigh)
         Spacer(Modifier.weight(1f))
         if (onMenu != null) {
