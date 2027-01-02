@@ -3252,7 +3252,8 @@ private fun ChatScreen(
                             }
                             dk.ternedal.modelrig.logic.CloudAnswer.shown(m.cloud, m.error, m.text)?.let { add(it) }
                             // Hvem der svarede (#752) -- kun naar riggen sagde det.
-                            if (m.personLabel != null) add("\u25c8 ${m.personLabel}")
+                            // Never on the cloud's words, and never on none.
+                            if (m.personLabel != null && m.text.isNotBlank() && m.cloud == null && !m.voiceViaCloud) add("\u25c8 ${m.personLabel}")
                         }
                         AssistantMessage(
                             m = ChatMessageUi(

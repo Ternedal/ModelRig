@@ -109,7 +109,7 @@ object StreamContract {
                 reply = o.optString("reply"),
                 model = o.optString("model").ifBlank { null },
                 viaCloud = o.optBoolean("via_cloud", false),
-                person = AnsweredBy.of(o.optJSONObject("person")),
+                person = AnsweredBy.of(o.optJSONObject("person")).takeUnless { o.optBoolean("via_cloud", false) },
             )
             "error" -> return StreamEvent.Failure(
                 o.optString("detail").ifBlank { "ukendt fejl" }, o.optInt("status"),

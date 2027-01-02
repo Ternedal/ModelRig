@@ -16,6 +16,12 @@ internal object AnsweredBy {
     fun of(person: JSONObject?): String? =
         person?.let { label(text(it, "display_name"), text(it, "person_revision")) }
 
+    /**
+     * As above, for an answer that says where it came from. The cloud knows no persons, and a rig
+     * from before U4-P4a names the chosen one on the cloud's answers too.
+     */
+    fun ofTools(person: JSONObject?, origin: String?): String? = if (origin == "local") of(person) else null
+
     /** Plain chat: `<person_id>/<person_revision>`, and the name percent-encoded beside it. */
     fun of(id: String?, encodedName: String?): String? {
         // "unavailable" and "not-local" are not somebody: the app's own text answered.
@@ -28,7 +34,7 @@ internal object AnsweredBy {
 
     fun label(name: String?, revision: String?): String? {
         val shown = listOf(name, revision).map { part ->
-            part.orEmpty().map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
+            part.orEmpty().map { if (it.isISOControl() || it == '\u2028' || it == '\u2029') ' ' else it }.joinToString("").trim()
         }
         return when {
             shown[0].isNotEmpty() -> shown.filter { it.isNotEmpty() }.joinToString(" · ")
@@ -37,6 +43,6 @@ internal object AnsweredBy {
         }
     }
 
-    // optString gives "null" for a JSON null.
-    private fun text(o: JSONObject, key: String): String? = if (o.isNull(key)) null else o.optString(key)
+    // Only text is a name: optString would make one of a null or a number.
+    private fun text(o: JSONObject, key: String): String? = o.opt(key) as? String
 }
