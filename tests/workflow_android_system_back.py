@@ -99,7 +99,7 @@ good = with_new("ExtraScreen(onBack = { screen = Screen.Chat })", "Screen.Chat")
 check(problems(*good) == [], f"a new screen that agrees is accepted {problems(*good)}")
 for label, broken in {
     "no handler": (app.replace("BackHandler(enabled = back != null)", "BackHandler(enabled = false)"), back),
-    "an arrow that goes elsewhere": (app.replace("ModelsScreen(store, onBack = { screen = Screen.Chat })", "ModelsScreen(store, onBack = { screen = Screen.Setup })"), back),
+    "an arrow that goes elsewhere": (app.replace("RigStatusScreen(store, onBack = { screen = Screen.Chat })", "RigStatusScreen(store, onBack = { screen = Screen.Setup })"), back),
     "Back that goes elsewhere": (app, back.replace("Screen.QrScan, Screen.ControlCenter -> Screen.Setup", "Screen.QrScan, Screen.ControlCenter -> Screen.Chat")),
     "a voice picker that forgets the rig": (app.replace('if (screen == Screen.VoiceCloudPicker) store.chatMode = "rig" ', ""), back),
     "Setup that asks only once": (app.replace("onAccessChanged = { accessChanged++ }", "onAccessChanged = { }"), back),

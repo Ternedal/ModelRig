@@ -58,7 +58,7 @@ class PairingUiScreenshotTest {
                         icon = R.drawable.ic_kaliv_rig,
                         iconTint = KalivTheme.colors.accent,
                         title = "Din rig",
-                        subtitle = "Lokale modeller + Viden (RAG)",
+                        subtitle = "Lokale modeller + dokumenter (RAG)",
                         modifier = Modifier.padding(bottom = 14.dp),
                     )
                     PairingField("Server-URL", "http://192.168.1.10:8080", {})
