@@ -1145,6 +1145,26 @@ class Home(unittest.TestCase):
                             self.assertEqual(migrate_data.run(True, False, True), 1)  # and nobody can settle it away
                         self.assertEqual(len(newest.read_again().list_persons()), 1)
 
+    def test_a_link_in_a_ring_in_the_old_folder_is_something(self):
+        self.choose(self.old, "A")
+        self.start()
+        for name in (self.old, self.repo / (DEFAULT_STORE + person_registry.MOVING)):
+            self.link(name, name)
+            with self.subTest(name.name):
+                self.assertRaises(person_registry.NotMoved, self.start)
+            name.unlink()
+        self.start()
+
+    def test_a_backup_does_not_wait_for_ever_for_a_move(self):
+        """And then there can be more than what it has."""
+        self.choose(registry_path(), "A")
+        for there in (True, False):
+            with one_writer.hold(Path(f"{self.home}{person_registry.MOVED_FROM}"), wait=0):
+                archive = backup.create(str(self.root / "backups"))
+            manifest = backup._read_manifest(archive)
+            self.assertEqual((DEFAULT_STORE in manifest["files"], manifest["left_out"]), (there, [DEFAULT_STORE]))
+            self.home.unlink(missing_ok=True)
+
     def test_either_choice_ends_it(self):
         for right in ("data root", "older version"):
             with self.subTest(right):
