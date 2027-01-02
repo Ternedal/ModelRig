@@ -17,7 +17,7 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.agent3 import capability_probe  # noqa: E402
-from app.agent3.core import Agent3Orchestrator, AgentRun, AgentRunStore, RoutePlan, RouteKind, RunState, TurnRequest  # noqa: E402
+from app.agent3.core import Agent3Orchestrator, AgentRun, AgentRunStore, AgentStep, RiskClass, RoutePlan, RouteKind, RunState, TurnRequest  # noqa: E402
 from app.agent3.integration import V2ToolAdapter  # noqa: E402
 from app.agent3.plan_store import PlanStore  # noqa: E402
 from app.agent3.planner import TypedPlanner  # noqa: E402
@@ -32,6 +32,7 @@ NOBODY = {}
 PHONE = {DEVICE_HEADER: "phone", TASKS_HEADER: "own"}
 PC = {DEVICE_HEADER: "pc", TASKS_HEADER: "own"}
 PC_ALL = {DEVICE_HEADER: "pc", TASKS_HEADER: ALL_TASKS}
+DEVELOPERS = {"route": "rig_tools_local", "steps": 0, "review_reads": False}  # how the developer routes say that a run is made
 
 
 class Gate:
@@ -77,11 +78,11 @@ class Rig:
         app = FastAPI()
         app.include_router(build_task_surface_router(
             adapter, Agent3Orchestrator(self.store, adapter.execute), self.plans, readiness, self.pool, planner=TypedPlanner(adapter, chat_fn=plans), access=None if older else TaskAccess(self.store)))
-        if older:
-            self.store._conn.execute("DROP TABLE agent_run_owners")
-        self.client = TestClient(app)
+        self.older, self.client = older, TestClient(app)
 
     def close(self):
+        if self.older:
+            self.store._conn.execute("DROP TABLE agent_run_owners")
         self.client.close()
         self.pool.shutdown()
         self.plans.close()
@@ -291,13 +292,14 @@ class EveryDoor(unittest.TestCase):
         self.mounted()
         self.task, self.other = self.run_of("phone"), self.run_of(None)
 
-    def run_of(self, owner):
-        request = TurnRequest(message="status", mode="rig", tools=True)
-        run = AgentRun(request=request, route=RoutePlan(RouteKind.RIG_TOOLS_LOCAL, "test", False, True, True, False), steps=[])
+    def run_of(self, owner, *, made=None, retry_of=None, risk=None, route=RouteKind.RIG_TOOLS_LOCAL, **asked):
+        request = TurnRequest(**{"message": "status", "mode": "rig", "tools": True, **asked}, retry_of_run_id=retry_of, original_route=RouteKind.RIG_TOOLS_LOCAL if retry_of else None)
+        steps = [AgentStep(tool="note_append", args={}, risk=risk)] if risk else []
+        run = AgentRun(request=request, route=RoutePlan(route, "test", False, True, True, False), steps=steps)
         run.state = RunState.COMPLETED
         if owner:
             self.store.set_owner(run.id, owner)
-        self.store.save_with_event(run, "run_created", {})
+        self.store.save_with_event(run, "run_created", made or {"route": "rig_tools_local", "steps": 0})
         return run.id
 
     def doors(self):
@@ -332,21 +334,28 @@ class EveryDoor(unittest.TestCase):
             "/runs": "the list has only what may be seen", "/replan-previews/{preview_id}/apply": "asks who may change its run", "/task/plan": "makes one's own",
             "/task/plans/{plan_id}/start": "a plan is its device's", "/plan": "the developer's own", "/plans/{plan_id}/start": "the developer's own, in a store of their own",
             "/status": "no run", "/capabilities": "no run", "/task-readiness": "no run"}
-        routes = {path.removeprefix(prefix) for path in self.app.openapi()["paths"] if path.startswith(prefix) and "{run_id}" not in path}
-        self.assertEqual({path for path in routes if not path.startswith("/memory")}, set(known))
+        routes = {(method.upper(), path.removeprefix(prefix)) for path, methods in self.app.openapi()["paths"].items() for method in methods
+                  if path.startswith(prefix) and "{run_id}" not in path and not path.startswith(prefix + "/memory")}
+        self.assertEqual(routes, {("GET" if path in ("/runs", "/status", "/capabilities", "/task-readiness") else "POST", path) for path in known})
 
     def left_by_an_older_version(self):
         """Three ended runs without an owner: a task, a task cut off before its history said so, and the developer's own.
         Then the rig is upgraded, and again."""
-        bound, cut_off, own = (self.run_of(None) for _ in range(3))
+        bound, cut_off, own = self.run_of(None), self.run_of(None), self.run_of(None, made=DEVELOPERS)
         self.store.event(bound, "task_surface_bound", {"surface": "agent3_readonly"})
         plans = self.app.state.agent3_task_plan_store
         plan = plans.save('{"no": "device"}')[0]
         plans.claim_task_start(plan, cut_off, "{}")
+        self.upgrade(bound, cut_off, own)
+        return bound, cut_off, own
+
+    def upgrade(self, *older):
+        """[older] were made by a version that wrote nothing of whose they were. The worker is started twice."""
+        self.store._conn.executemany("DELETE FROM agent_run_owners WHERE run_id = ?", [(run,) for run in older])
+        self.store._conn.commit()
         for _ in range(2):
             close_agent3(self.app)
             self.mounted()
-        return bound, cut_off, own
 
     def test_an_older_versions_task_is_not_one_of_the_developers_runs(self):
         bound, cut_off, own = self.left_by_an_older_version()
@@ -365,6 +374,51 @@ class EveryDoor(unittest.TestCase):
         self.assertEqual(len(self.client.get(RUNS, headers=PC, params={"limit": 2}).json()["runs"]), 2)
         self.assertEqual(self.client.get(f"{RUNS}/{bound}", headers=PC_ALL).status_code, 200)
         self.assertEqual([self.client.get(f"{RUNS}/{own}", headers=who).status_code for who in (NOBODY, PC)], [200, 200])
+
+    def test_what_could_be_a_task_is_one_when_nothing_is_left_that_tells(self):
+        """Its plan is cleared away and its history never said it. And none of what a task cannot be is taken for one."""
+        could_be = [self.run_of(None), self.run_of(None, risk=RiskClass.READ), self.run_of(None, made={"steps": 1})]
+        broken = self.run_of(None)
+        self.store._conn.execute("UPDATE agent_runs SET payload = json_set(payload, '$.route.kind', 'nothing known') WHERE id = ?", (broken,))
+        cannot = [self.run_of(None, made=DEVELOPERS), self.run_of(None, made={"route": "x", "steps": 0, "campaign_id": "c"}), self.run_of(None, risk=RiskClass.WRITE), self.run_of(None, rag=True),
+                  self.run_of(None, mode="cloud"), self.run_of(None, tools=False), self.run_of(None, allow_rag_cloud=True), self.run_of(None, auto_cloud_fallback=True), self.run_of(None, route=RouteKind.LOCAL_RAG)]
+        self.upgrade(*could_be, broken, *cannot)
+        self.assertEqual([self.store.owner(run) for run in could_be + [broken]], [""] * 4)
+        self.assertEqual([self.store.owner(run) for run in cannot], [None] * len(cannot))
+        for run in could_be:
+            self.assertEqual([self.client.get(f"{RUNS}/{run}", headers=who).status_code for who in (NOBODY, PC, PC_ALL)], [404, 404, 200])
+
+    def test_a_copy_that_an_older_version_made_is_what_it_was_made_from(self):
+        task, own = self.run_of(None), self.run_of(None, made=DEVELOPERS)
+        self.store.event(task, "task_surface_bound", {"surface": "agent3_readonly"})
+        copies = {}
+        for name, first in (("task", task), ("own", own), ("owned", self.task), ("gone", "nothing")):  # an owned one too: the rig went back to the older version for a while
+            copies[name] = [first]
+            for _ in range(3):
+                copies[name].append(self.run_of(None, made=DEVELOPERS, retry_of=copies[name][-1]))
+        ring = [self.run_of(None, made=DEVELOPERS, retry_of="later")]
+        ring.append(self.run_of(None, made=DEVELOPERS, retry_of=ring[0]))
+        self.store._conn.execute("UPDATE agent_runs SET payload = json_set(payload, '$.request.retry_of_run_id', ?) WHERE id = ?", (ring[1], ring[0]))
+        self.upgrade(task, own, *ring, *(run for made in copies.values() for run in made[1:]))
+        owners = {name: [self.store.owner(run) for run in made[1:]] for name, made in copies.items()}
+        self.assertEqual(owners, {"task": [""] * 3, "own": [None] * 3, "owned": [""] * 3, "gone": [""] * 3})
+        self.assertEqual([self.store.owner(run) for run in ring], ["", ""])
+        seen = {run["id"] for run in self.client.get(RUNS, headers=PC, params={"limit": 200}).json()["runs"]}
+        self.assertEqual(seen, {self.other, *copies["own"]})
+        self.assertEqual(self.client.post(f"{RUNS}/{copies['own'][-1]}/retry", headers=PC, json={}).status_code, 200)
+
+    def test_every_run_that_is_made_now_says_what_it_is(self):
+        again = self.client.post(f"{RUNS}/{self.other}/retry", headers=PC, json={}).json()["run"]["id"]
+        self.assertEqual([self.store.owner(run) for run in (self.task, self.other, again)], ["phone", None, None])
+        self.assertEqual(self.store.unsettled(), [])
+        older = self.run_of(None)
+        self.store._conn.execute("DELETE FROM agent_run_owners WHERE run_id = ?", (older,))
+        self.store._conn.commit()
+        self.store.save(self.store.load(older))  # to write it again says nothing of where it is from
+        self.store.save_with_event(self.store.load(older), "more", {})
+        self.assertEqual([run for run, *_ in self.store.unsettled()], [older])
+        self.assertEqual([self.client.get(f"{RUNS}/{older}", headers=who).status_code for who in (NOBODY, PC)], [404, 404])
+        self.assertNotIn(older, [run["id"] for run in self.client.get(RUNS, headers=PC).json()["runs"]])
 
     def test_a_replan_is_applied_only_by_who_may_change_the_task(self):
         """And nobody else uses the preview up."""

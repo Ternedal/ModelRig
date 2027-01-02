@@ -10,7 +10,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 
 
 class StrEnum(str, Enum):
@@ -373,6 +373,11 @@ class RunSnapshot:
     events: list[dict[str, Any]]
 
 
+# Before a run is written for the first time: a task has its owner by then, so one without is not a task. One that is there
+# already, and that nothing is written of, is left as it is.
+NOT_A_TASK = "INSERT OR IGNORE INTO agent_run_owners SELECT ?1, NULL WHERE NOT EXISTS (SELECT 1 FROM agent_runs WHERE id = ?1)"
+
+
 class AgentRunStore:
     def __init__(self, path: str):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -430,16 +435,16 @@ class AgentRunStore:
             "BEGIN SELECT RAISE(ABORT, 'agent_events.run_id is immutable'); END"
         )
         # Whose task it is (U3): the paired device that planned it. Beside the run and not in it, so that no answer, event or
-        # copy of a run carries it. An empty name: a task, and nobody knows whose. No row: not a task, but the developer
-        # routes' own run.
-        self._conn.execute("CREATE TABLE IF NOT EXISTS agent_run_owners (run_id TEXT PRIMARY KEY, device_id TEXT NOT NULL)")
+        # copy of a run carries it. NULL: not a task, but the developer routes' own run. An empty name: nobody knows whose.
+        # Every run that this version makes has a row. One without was made by a version before this (task_access.settle).
+        self._conn.execute("CREATE TABLE IF NOT EXISTS agent_run_owners (run_id TEXT PRIMARY KEY, device_id TEXT)")
         self._conn.commit()
 
     def owner(self, run_id: str) -> str | None:
-        """Whose task it is, empty if that is not known, and None if it is not a task."""
+        """Whose task it is, None if it is not a task, and empty if that is not known: it may be somebody's."""
         with self._lock:
             row = self._conn.execute("SELECT device_id FROM agent_run_owners WHERE run_id=?", (run_id,)).fetchone()
-        return row[0] if row else None
+        return row[0] if row else ""
 
     def set_owner(self, run_id: str, device_id: str) -> None:
         """Once. A task does not change hands."""
@@ -451,23 +456,32 @@ class AgentRunStore:
             if self.owner(run_id) != device_id:
                 raise ValueError("the task belongs to another device")
 
-    def mark_tasks_without_an_owner(self, begun: Iterable[str]) -> None:
-        """A version that did not write whose a task was has left tasks that look like the developer routes' own runs. Each
-        says in its history that it is a task, but for one that was cut off before that: [begun] are those the plans know of."""
+    def unsettled(self) -> list[tuple[str, str, bool, str | None]]:
+        """The runs that nothing is written of, so made by a version before this: id, run, whether its history says that
+        it is a task, and what its history says of how it was made."""
         with self._lock:
-            self._conn.execute("INSERT OR IGNORE INTO agent_run_owners SELECT DISTINCT run_id, '' FROM agent_events WHERE kind = 'task_surface_bound'")
-            self._conn.executemany("INSERT OR IGNORE INTO agent_run_owners SELECT id, '' FROM agent_runs WHERE id = ?", [(run_id,) for run_id in begun])
-            self._conn.commit()
+            left = self._conn.execute("SELECT id, payload FROM agent_runs WHERE id NOT IN (SELECT run_id FROM agent_run_owners)").fetchall()
+            if not left:
+                return []
+            said: dict[str, dict[str, str]] = {"task_surface_bound": {}, "run_created": {}}
+            for run_id, kind, payload in self._conn.execute("SELECT run_id, kind, payload FROM agent_events WHERE kind IN ('task_surface_bound', 'run_created') ORDER BY id"):
+                said[kind].setdefault(run_id, payload)
+        return [(run_id, payload, run_id in said["task_surface_bound"], said["run_created"].get(run_id)) for run_id, payload in left]
+
+    def settle(self, tasks: Mapping[str, bool]) -> None:
+        """Write of each whether it is a task, without an owner that is known, or not one. All of them or none."""
+        with self._lock, self._conn:
+            self._conn.executemany("INSERT INTO agent_run_owners VALUES (?,?)", [(run_id, "" if task else None) for run_id, task in tasks.items()])
 
     def save(self, run: AgentRun) -> None:
         run.updated_at = time.time()
-        with self._lock:
+        with self._lock, self._conn:  # both or neither
+            self._conn.execute(NOT_A_TASK, (run.id,))
             self._conn.execute(
                 "INSERT INTO agent_runs VALUES (?,?,?,?) "
                 "ON CONFLICT(id) DO UPDATE SET state=excluded.state,payload=excluded.payload,updated_at=excluded.updated_at",
                 (run.id, run.state.value, run.to_json(), run.updated_at),
             )
-            self._conn.commit()
 
     def load(self, run_id: str) -> AgentRun | None:
         with self._lock:
@@ -480,7 +494,7 @@ class AgentRunStore:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT payload FROM agent_runs LEFT JOIN agent_run_owners ON run_id = id "
-                "WHERE ?1 IS NULL OR device_id IS NULL OR (device_id = ?1 AND device_id <> '') ORDER BY updated_at DESC LIMIT ?2",
+                "WHERE ?1 IS NULL OR (run_id IS NOT NULL AND device_id IS NULL) OR (device_id = ?1 AND device_id <> '') ORDER BY updated_at DESC LIMIT ?2",
                 (only_for, max(1, min(limit, 200))),
             ).fetchall()
         return [AgentRun.from_json(row[0]) for row in rows]
@@ -505,6 +519,7 @@ class AgentRunStore:
             payload, ensure_ascii=False, sort_keys=True)
         with self._lock:
             try:
+                self._conn.execute(NOT_A_TASK, (run.id,))
                 self._conn.execute(
                     "INSERT INTO agent_runs VALUES (?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET state=excluded.state,"

@@ -18,6 +18,7 @@ import time
 from typing import Callable, Iterator
 
 from .core import (
+    NOT_A_TASK,
     Agent3Orchestrator,
     AgentRun,
     AgentRunStore,
@@ -441,6 +442,7 @@ class Agent3CampaignHandoffAdapter:
 
             now = time.time()
             run.updated_at = now
+            connection.execute(NOT_A_TASK, (run.id,))
             connection.execute(
                 "INSERT INTO agent_runs VALUES (?,?,?,?)",
                 (run.id, run.state.value, run.to_json(), run.updated_at),

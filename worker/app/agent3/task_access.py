@@ -10,11 +10,12 @@ the same as what is not there.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
-from .core import AgentRun, AgentRunStore
+from .core import AgentRun, AgentRunStore, RiskClass, RouteKind
 
 DEVICE_HEADER = "X-Kaliv-Device"
 TASKS_HEADER = "X-Kaliv-Tasks"
@@ -30,6 +31,43 @@ class Caller:
 def caller_of(request: Request) -> Caller:
     device = (request.headers.get(DEVICE_HEADER) or "").strip()
     return Caller(device, bool(device) and request.headers.get(TASKS_HEADER) == ALL_TASKS)
+
+
+def settle(store: AgentRunStore, begun: set[str]) -> None:
+    """When the worker starts: say of each run that a version before this made whether it is a task. [begun] are those that
+    a plan for a task had begun. Nothing that could be a task is taken for a run that everybody may see: the history and the
+    plan that would tell can be gone. So a run is the developer routes' own only if it is one that a task cannot be, and a
+    run that was made from another is what that one is."""
+    left = {run_id: rest for run_id, *rest in store.unsettled()}
+
+    def is_task(run_id: str) -> bool:
+        been: set[str] = set()
+        while run_id not in been:
+            been.add(run_id)
+            if run_id not in left:
+                return store.owner(run_id) is not None  # also of one that is not there
+            payload, bound, made = left[run_id]
+            if bound or run_id in begun:
+                return True
+            try:
+                run = AgentRun.from_json(payload)
+                if run.request.retry_of_run_id is None:
+                    return _could_be_a_task(run, made)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                return True
+            run_id = run.request.retry_of_run_id
+        return True
+
+    store.settle({run_id: is_task(run_id) for run_id in left})
+
+
+def _could_be_a_task(run: AgentRun, made: str | None) -> bool:
+    """By what no version has let a task be, or become, and by what is written only when other runs are made."""
+    asked = run.request
+    return not (
+        asked.mode != "rig" or not asked.tools or asked.rag or asked.allow_rag_cloud or asked.auto_cloud_fallback or run.proactive or run.allow_private_cloud
+        or run.route.kind != RouteKind.RIG_TOOLS_LOCAL or any(step.risk != RiskClass.READ for step in run.steps)
+        or (made is not None and set(json.loads(made)) - {"route", "steps"}))
 
 
 class TaskAccess:

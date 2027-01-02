@@ -29,7 +29,7 @@ from .integration import Agent3PlanError, V2ToolAdapter
 from .plan_store import PlanStore, PlanStoreError
 from .planner import PlannerError, TypedPlanner
 from .routing import StrictTurnRouter
-from .task_access import TaskAccess
+from .task_access import TaskAccess, settle
 from .task_continuity import continuity_fields
 
 TASK_SURFACE = "agent3_readonly"
@@ -211,7 +211,7 @@ def _settle_what_has_no_owner(orchestrator: Agent3Orchestrator, plan_store: Plan
     ended, never will: nobody knows whose it would be. It is refused, and not left pending for ever. One that did become
     a task is left as it is, and is known as a task from now on, at every door."""
     begun = plan_store.starts_without_a_device()
-    orchestrator.store.mark_tasks_without_an_owner([run_id for _plan_id, run_id in begun if run_id is not None])
+    settle(orchestrator.store, {run_id for _plan_id, run_id in begun if run_id is not None})
     for plan_id, run_id in begun:
         if run_id is None or orchestrator.store.load(run_id) is None:
             plan_store.mark_start_refused(plan_id)
