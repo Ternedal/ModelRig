@@ -251,7 +251,7 @@ function Write-MigrationSidecar {
         "KALIV_AGENT3_MEMORY_GRANT_DB", "KALIV_AGENT3_PLAN_DB",
         "KALIV_AGENT3_TASK_PLAN_DB", "KALIV_AGENT3_APPROVAL_DB",
         "KALIV_HOME_RIG_GRANTS_DB", "KALIV_HOME_RIG_AUDIT_DB",
-        "KALIV_DATA_SHARING_DB", "KALIV_TOOLS_ENABLED"
+        "KALIV_DATA_SHARING_DB", "KALIV_PERSONS_STORE", "KALIV_TOOLS_ENABLED"
     )
     $safe = [ordered]@{}
     $sensitiveKeys = New-Object System.Collections.Generic.List[string]

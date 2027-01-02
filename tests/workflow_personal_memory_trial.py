@@ -1123,6 +1123,26 @@ class AtTheRig(unittest.TestCase):
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         self.assertEqual(trial.Trial(folder, "backend", model="m", admin_key="k").env["KALIV_TOOLS_DIR"], str(folder / "notes"))
 
+    def test_the_machines_own_persons_are_none_of_the_trials(self):
+        """One from an older version in a folder that is known stops a worker, but not the trial's; and it is left as it is."""
+        folder = trial.new_folder()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        it = trial.Trial(folder, "backend", model="m", admin_key="k")
+        home = folder / "a home"
+        (home / "Desktop").mkdir(parents=True)
+        real = home / "Desktop" / "persons-registry.json"
+        real.write_text("{}", encoding="utf-8")
+        it.commands()
+        python, env = it._python
+        env = {**env, "HOME": str(home), "USERPROFILE": str(home)}
+        ask = [*python, "-c", "from app import person_registry as p; print(p.registry_path()); print(p.take_home(), p.old_ones(), p.unmoved())"]
+
+        def told(env):
+            return subprocess.run(ask, cwd=folder, env=env, capture_output=True, text=True, timeout=60, check=True).stdout.splitlines()
+        self.assertEqual(told(env), [str(folder / "data" / "persons-registry.json"), "False [] []"])
+        self.assertIn(str(real), told({name: value for name, value in env.items() if name != "KALIV_PERSONS_STORE"})[1].replace("\\\\", "\\"))
+        self.assertEqual(real.read_text(encoding="utf-8"), "{}")
+
 
 class OnlyOurs(unittest.TestCase):
     """The rig's own backup tool, as the trial runs it: a process of its own, with real files, and others beside them."""
