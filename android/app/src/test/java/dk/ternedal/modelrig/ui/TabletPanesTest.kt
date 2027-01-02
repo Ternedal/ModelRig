@@ -3,6 +3,7 @@ package dk.ternedal.modelrig.ui
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
@@ -21,6 +22,7 @@ import dk.ternedal.modelrig.MainActivity
 import dk.ternedal.modelrig.data.ChatDb
 import dk.ternedal.modelrig.data.FakeKeystore
 import dk.ternedal.modelrig.data.TokenStore
+import dk.ternedal.modelrig.logic.LocalSave
 import dk.ternedal.modelrig.ui.chat.Panes
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -36,6 +38,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import java.util.concurrent.CountDownLatch
@@ -49,6 +52,7 @@ class TabletPanesTest {
     val compose = createEmptyComposeRule()
 
     private val context: Context = ApplicationProvider.getApplicationContext()
+    private val store get() = TokenStore(context)
     private val rig = MockWebServer()
     private val mayAnswer = CountDownLatch(1)
     private lateinit var app: ActivityController<MainActivity>
@@ -68,7 +72,7 @@ class TabletPanesTest {
         rig.start()
         FakeKeystore.install()
         context.deleteDatabase("modelrig.db")
-        TokenStore(context).apply {
+        store.apply {
             onboardingSeen = true
             lastUpdateCheckAt = System.currentTimeMillis()
             chatMode = "rig"
@@ -106,10 +110,12 @@ class TabletPanesTest {
 
     /** In the list itself, once it is read: the open one's title is in the chat's bar too. */
     private fun choose(title: String) {
-        val row = hasText(title) and hasAnyAncestor(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Samtaler"))
-        until("$title is in the list") { compose.onAllNodes(row).fetchSemanticsNodes().size == 1 }
-        compose.onNode(row).performClick()
+        until("$title is in the list") { compose.onAllNodes(row(title)).fetchSemanticsNodes().size == 1 }
+        compose.onNode(row(title)).performClick()
     }
+
+    private fun row(title: String) =
+        hasText(title) and hasAnyAncestor(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Samtaler"))
 
     private fun open() {
         app = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).setup()
@@ -172,6 +178,7 @@ class TabletPanesTest {
         val db = ChatDb(context)
         db.addMessage(db.latestConversationId()!!, "user", "Skrevet på telefonen")
         db.addMessage(db.latestConversationId()!!, "assistant", "Svaret på den") // the line in the list
+        until("the list has moved it to today") { count("Svaret på den") == 1 } // it moves under the finger otherwise
         choose("Ferie")
         chatIs("Skrevet på telefonen")
         assertEquals(1, count("Mit udkast"))
@@ -224,6 +231,71 @@ class TabletPanesTest {
         compose.onNodeWithContentDescription("Ny samtale").performClick()
         compose.waitForIdle()
         assertEquals("it was new already", 1, count("Et nyt spørgsmål"))
+    }
+
+    /** P2.1: the conversation is a rig one, and the cloud is the stored choice. */
+    @Test
+    fun deletedByAnotherDeviceWhileOneWrites() {
+        store.saveCloudConfiguration("key", "m") // chooses the cloud
+        assertEquals("cloud", store.chatMode)
+        open()
+        compose.onNodeWithText("RAG").performClick()
+        until("RAG is on") { count("RAG · Til") == 1 }
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("Kun til riggen")
+        val db = ChatDb(context)
+        val id = db.latestConversationId()!!
+        assertTrue(db.bindRig(id, "r") && db.markRigDeleted(id, "r"))
+        // Folded and opened again, the list finds out.
+        compose.onAllNodesWithText("Samtaler")[0].performClick() // the rail's
+        until("it is folded") { !list }
+        compose.onNodeWithText("Samtaler").performClick()
+        until("an empty chat") { count("Hvad kan jeg hjælpe med?") == 1 }
+        assertEquals("the words are kept", 1, count("Kun til riggen"))
+        assertEquals("with their documents", 1, count("RAG · Til"))
+        compose.onNodeWithText("Mere").performClick()
+        until("the menu") { count("Handlingslog") == 1 }
+        assertEquals("and they are still for the rig", 1, count("Chat: din rig"))
+    }
+
+    /** P2.3: the chat that is left answers late, and its words come back to it and to nobody else. */
+    @Test
+    fun whatTheLeftChatStillWritesIsNotTheNextOnes() {
+        val mayGoOn = CountDownLatch(1)
+        open()
+        // The turn waits here before it is taken; then its conversation is found deleted.
+        LocalSave.cards.add { mayGoOn.await(20, TimeUnit.SECONDS); LocalSave.Outcome.STORED }
+        try {
+            compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("Kun til ferien")
+            compose.onNodeWithContentDescription("Send").performClick()
+            val db = ChatDb(context)
+            val id = db.latestConversationId()!!
+            assertTrue(db.bindRig(id, "r") && db.markRigDeleted(id, "r"))
+            compose.mainClock.autoAdvance = false // no frame between the choice and the refusal
+            compose.onNode(row("Brygning")).performClick()
+            mayGoOn.countDown()
+            repeat(20) { Thread.sleep(20); shadowOf(Looper.getMainLooper()).idle(); compose.mainClock.scheduler.runCurrent() }
+        } finally {
+            mayGoOn.countDown()
+            compose.mainClock.autoAdvance = true
+        }
+        chatIs("Hvor varmt?")
+        assertEquals(0, count("Kun til ferien"))
+    }
+
+    /** P2.3: pressed in the same frame as Send. */
+    @Test
+    fun theOpenOneIsNotReadAgainUnderAnAnswerThatHasJustBegun() {
+        open()
+        until("the list is read") { compose.onAllNodes(row("Ferie")).fetchSemanticsNodes().size == 1 }
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("Hvornår?")
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.onNode(row("Ferie")).performClick()
+        compose.mainClock.autoAdvance = true
+        mayAnswer.countDown()
+        until("the answer comes to the chat that asked") {
+            compose.onAllNodes(hasText("Klokken otte.", substring = true)).fetchSemanticsNodes().size == 2 // and its line in the list
+        }
     }
 
     @Test

@@ -81,7 +81,9 @@ internal class ChatPlace {
     var hasRig by mutableStateOf(false)
     var rigChosen by mutableStateOf(false)
     var cloudStepsIn by mutableStateOf(false)
-    var busy by mutableStateOf(false)
+
+    /** Asked when it matters: a copy would be as old as the last frame. */
+    var atWork: () -> Boolean = { true }
 
     /** How the chat stands now, kept for the same conversation when it is opened anew. */
     var leave: () -> Unit = {}
