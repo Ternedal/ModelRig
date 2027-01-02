@@ -3,6 +3,7 @@ name: agent3-memory-protected-store-windows
 on:
   pull_request:
     paths:
+      - "worker/requirements.txt"
       - "backend/internal/httpapi/agent3.go"
       - "backend/internal/httpapi/agent3_memory_grants.go"
       - "backend/internal/httpapi/agent3_memory_grants_test.go"
@@ -37,6 +38,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "worker/requirements.txt"
       - "backend/internal/httpapi/agent3.go"
       - "backend/internal/httpapi/agent3_memory_grants.go"
       - "backend/internal/httpapi/agent3_memory_grants_test.go"

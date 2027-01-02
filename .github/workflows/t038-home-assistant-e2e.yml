@@ -18,6 +18,7 @@ on:
       - "tests/worker_home_rig_e2e_fixture.py"
       - "tests/worker_t038_operator_read.py"
       - "scripts/t038_operator_read.py"
+      - "worker/requirements.txt"
       - ".github/workflows/t038-home-assistant-e2e.yml"
   workflow_dispatch:
 

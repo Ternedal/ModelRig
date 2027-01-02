@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "worker/app/home_rig_operator.py"
+      - "worker/requirements.txt"
       - ".github/workflows/t038-operator-router.yml"
   workflow_dispatch:
 
