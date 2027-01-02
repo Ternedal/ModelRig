@@ -64,7 +64,7 @@ class SaveRefusalWordingTest {
     @Test
     fun `wherever a failure is shown, a refused save is worded from its code`() {
         assertEquals(RigRefusalText.EGRESS_LOCK_SAVE, safeErrorText(refusedSave, "Indlæsning fejlede."))
-        assertEquals(RigRefusalText.EGRESS_LOCK_SAVE, refusalTextOr(refusedSave, "Kunne ikke gemme i Viden."))
+        assertEquals(RigRefusalText.EGRESS_LOCK_SAVE, refusalTextOr(refusedSave, "Kunne ikke gemme i Dokumenter."))
         assertFalse("still not a message the app shows verbatim", hasAppAuthoredMessage(refusedSave))
     }
 
@@ -78,7 +78,7 @@ class SaveRefusalWordingTest {
             IllegalStateException("kunne ikke laese filen"),
         )
         for (err in others) {
-            assertEquals(err.toString(), "Kunne ikke gemme i Viden.", refusalTextOr(err, "Kunne ikke gemme i Viden."))
+            assertEquals(err.toString(), "Kunne ikke gemme i Dokumenter.", refusalTextOr(err, "Kunne ikke gemme i Dokumenter."))
         }
     }
 
@@ -119,7 +119,7 @@ class SaveRefusalWordingTest {
 
     @Test
     fun `the share sheet says a refusal as a refusal and everything else as before`() {
-        assertTrue(appUi.contains("""ingestError = refusalTextOr(it, "Kunne ikke gemme i Viden.")"""))
-        assertFalse("the fixed sentence for every failure is gone", appUi.contains("""ingestError = "Kunne ikke gemme i Viden.""""))
+        assertTrue(appUi.contains("""ingestError = refusalTextOr(it, "Kunne ikke gemme i Dokumenter.")"""))
+        assertFalse("the fixed sentence for every failure is gone", appUi.contains("""ingestError = "Kunne ikke gemme i Dokumenter.""""))
     }
 }

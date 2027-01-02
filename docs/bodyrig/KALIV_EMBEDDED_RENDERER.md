@@ -125,7 +125,7 @@ mangler stadig. UaaL-eksportindstillingerne er ikke lavet.
 
 **Valget om MVP-værten — taget 4/9, reversibelt:** separat **Kaliv Body**-app
 først (Unity-projektet bygget til Android, pakkenavn `dk.ternedal.kalivbody`),
-startet fra Kalivs ⋮ → **Krop** med riggen og Kalivs eget token som
+startet fra Kalivs Indstillinger → **Krop** med riggen og Kalivs eget token som
 intent-extras (`KalivBodyBridge`), så den aldrig parres selv. Unity as a
 Library inde i Kaliv forbliver V2-vejen, hvis Anders vil have én app; alt
 under værten (assets, frames, RigLink, AR-placering) er det samme. Begrundelse:

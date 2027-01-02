@@ -29,7 +29,7 @@ fun PendingPicture(saveEnabled: Boolean, onSave: () -> Unit, onRemove: () -> Uni
         Text("🖼 Billede vedhæftet", color = KalivTheme.colors.signal, fontSize = 12.sp)
         FlowRow {
             TextButton(enabled = saveEnabled, onClick = onSave) {
-                Text("＋ Gem i Viden", color = KalivTheme.colors.signal, fontSize = 12.sp)
+                Text("＋ Til Dokumenter", color = KalivTheme.colors.signal, fontSize = 12.sp)
             }
             TextButton(onClick = onRemove) {
                 Text("✕ Fjern", color = KalivTheme.colors.textMuted, fontSize = 12.sp)

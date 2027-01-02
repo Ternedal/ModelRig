@@ -3,7 +3,7 @@ package dk.ternedal.modelrig.ui
 import android.content.Context
 import android.content.Intent
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -98,7 +98,9 @@ class ContinueLastConversationTest {
         conversation("Ferie", 2, "Hvor går turen hen?")
         start()
         compose.waitUntil("the app opens the last one", 10_000) { shown("Hvor går turen hen?") == 1 }
-        compose.onNodeWithContentDescription("Tilbage").performClick()
+        compose.onNodeWithContentDescription("Åbn menu").performClick()
+        compose.waitUntil("the menu", 10_000) { shown("Samtaler") == 1 }
+        compose.onNodeWithText("Samtaler").performClick()
         compose.waitUntil("the list", 10_000) { shown("Gammel") == 1 }
         compose.onNodeWithContentDescription("Ny samtale").performClick()
         compose.waitUntil("the start screen offers it", 10_000) { shown("Fortsæt") == 1 }

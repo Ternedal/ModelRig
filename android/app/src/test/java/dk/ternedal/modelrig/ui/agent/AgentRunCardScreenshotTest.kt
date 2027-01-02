@@ -65,7 +65,7 @@ class AgentRunCardScreenshotTest {
             Spacer(Modifier.height(7.dp))
             AgentRunCard(
                 steps = listOf(
-                    AgentStepUi("L\u00e6ste 3 dokumenter i Viden", AgentStepState.Done),
+                    AgentStepUi("L\u00e6ste 3 dokumenter i Dokumenter", AgentStepState.Done),
                     AgentStepUi("Fandt 2 ledige weekender i kalenderen", AgentStepState.Done),
                     AgentStepUi("Skriver udkast til brygplan \u2026", AgentStepState.Active),
                     AgentStepUi("Gennemgang med dig", AgentStepState.Pending),

@@ -254,11 +254,11 @@ fun AssistantMessage(
     }
 }
 
-/** Samtale-topbaren: tilbage-pil, mini-ankh-brik + titel (Inter 600), overflow. */
+/** Samtale-topbaren: menu, mini-ankh-brik + titel (Inter 600), overflow. */
 @Composable
 fun ChatConversationTopBar(
     title: String,
-    onBack: () -> Unit,
+    onMenu: () -> Unit,
     onOverflow: () -> Unit,
     modifier: Modifier = Modifier,
     overflowContent: (@Composable () -> Unit)? = null,
@@ -267,14 +267,7 @@ fun ChatConversationTopBar(
         modifier = modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                painterResource(R.drawable.ic_kaliv_chevron_left),
-                contentDescription = "Tilbage",
-                tint = KalivTheme.colors.textMuted,
-                modifier = Modifier.size(26.dp),
-            )
-        }
+        MenuButton(onMenu)
         Spacer(Modifier.weight(1f))
         Box(
             modifier = Modifier
@@ -301,7 +294,7 @@ fun ChatConversationTopBar(
             IconButton(onClick = onOverflow) {
                 Icon(
                     painterResource(R.drawable.ic_kaliv_more_vert),
-                    contentDescription = "Mere",
+                    contentDescription = "Mere om samtalen",
                     tint = KalivTheme.colors.textMuted,
                     modifier = Modifier.size(24.dp),
                 )

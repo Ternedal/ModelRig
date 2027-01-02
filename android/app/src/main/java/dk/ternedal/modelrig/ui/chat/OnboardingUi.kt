@@ -30,7 +30,7 @@ import dk.ternedal.modelrig.ui.theme.KalivType
  *
  * Den forklarer ÉN ting, som ellers først går op for folk bagefter: Kaliv er
  * klienten, og modellerne kører på din egen maskine. Uden en rig kan man
- * stadig chatte via cloud, men Viden og stemme bor på riggen — det siges her
+ * stadig chatte via cloud, men dokumenter og stemme bor på riggen — det siges her
  * frem for at blive opdaget som en manglende knap senere.
  *
  * Den kan altid springes over. En velkomst der spærrer for appen er en
@@ -69,7 +69,7 @@ fun OnboardingCard(
         OnboardingStep(
             n = "3",
             title = "Så er du i gang",
-            body = "Uden rig kan du stadig chatte via cloud — men Viden og stemme bor på riggen.",
+            body = "Uden rig kan du stadig chatte via cloud — men dokumenter og stemme bor på riggen.",
             last = true,
         )
         Spacer(Modifier.height(20.dp))
