@@ -161,6 +161,7 @@ class CampaignAdapterTests(unittest.TestCase):
         self.assertEqual(executor.calls, 1)
         self.assertEqual(resolver.calls, 1)
         self.assertEqual(self.count_rows(store, "agent_runs"), 1)
+        self.assertEqual(store.unsettled(), [])  # it says itself that it is not somebody's task (U3)
         self.assertEqual(self.count_rows(store, "agent_campaign_effects"), 1)
         with store._lock:
             run_id, disposition = store._conn.execute(
