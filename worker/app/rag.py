@@ -19,19 +19,19 @@ class CorpusModelMismatch(RuntimeError):
 ONLY_THE_CONTEXT = "Answer using ONLY the provided context. If the answer is not in the context, say you don't know."
 
 
-def answer_messages(question: str, matches: list[dict], system: str | None = None) -> list[dict]:
-    """What the model is asked, streamed or not (U4-P2a).
+def answer_turn(question: str, matches: list[dict], system: str | None = None) -> tuple[list[dict], dict | None]:
+    """What the model is asked, streamed or not (U4-P2a), and the person it answers as, or None.
 
     The person chosen on the rig answers, or else the app's own instructions, as in /tools/chat:
     without either, what answered a question to the documents was the bare model, and in no
     particular tone. The rule about the context stands after them."""
     own = system.strip() if isinstance(system, str) else ""
-    who, _person = person_runtime.resolve_system_prompt(own or None)
+    who, person = person_runtime.resolve_system_prompt(own or None)
     context = "\n\n".join(f"[{m['source'] or m['id']}] {m['text']}" for m in matches)
     return [
         {"role": "system", "content": "\n\n".join(part for part in (who, ONLY_THE_CONTEXT) if part)},
         {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"},
-    ]
+    ], person
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -226,7 +226,10 @@ async def query(
     result: dict = {"matches": matches}
     if synthesize:
         if matches:
-            result["answer"] = await oc.chat(answer_messages(q, matches, system), model=model)
+            messages, person = answer_turn(q, matches, system)
+            result["answer"] = await oc.chat(messages, model=model)
+            if person is not None:
+                result["person"] = person  # as on /tools/chat; absent: nobody is chosen
         else:
             # No chunk cleared min_score -> there is no grounded context to
             # answer from. Return an explicit, deterministic "don't know"

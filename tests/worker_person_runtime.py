@@ -78,6 +78,18 @@ class PersonRuntimeTests(unittest.TestCase):
         self.assertEqual(person["person_revision"], "person-r0001")
         self.assertEqual(person["personality_revision"], "personality-r0001")
 
+    def test_a_person_without_a_text_is_not_named(self) -> None:
+        self._activate_kaliv()
+        kept = json.loads(self.store.read_text(encoding="utf-8"))
+        everyone = kept["persons"]
+        for person in everyone.values() if isinstance(everyone, dict) else everyone:
+            for mind in person["personality_revisions"]:
+                mind.update(system_instructions=" ", default_language="", style_notes="\n")
+        self.store.write_text(json.dumps(kept), encoding="utf-8")
+        os.utime(self.store, (2_000_000_000, 2_000_000_000))
+        self.assertEqual(person_runtime.resolve_system_prompt("client persona"), ("client persona", None))
+        self.assertEqual(person_runtime.resolve_system_prompt(None), (None, None))
+
     def test_registry_changes_are_picked_up_without_restart(self) -> None:
         pid = self._activate_kaliv()
         person_runtime.resolve_system_prompt(None)
