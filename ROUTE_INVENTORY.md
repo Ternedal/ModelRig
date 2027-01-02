@@ -7,8 +7,8 @@ En importgraf beviser at et *modul* kan nås; den siger intet om hvorvidt
 en *rute* serveres. En router kan bygges og aldrig inkluderes.
 
 - **Host-overflade (Agent 3 slukket): 70 ruter**
-- **Agent 3 tilføjer, når `KALIV_AGENT3_ENABLED=1`: 29 ruter**
-- I alt tændt: 99
+- **Agent 3 tilføjer, når `KALIV_AGENT3_ENABLED=1`: 30 ruter**
+- I alt tændt: 100
 
 ## Dormans-invariant
 
@@ -111,6 +111,7 @@ host-ruter, fx Consciousness Core-status, kan eksistere uden Agent 3.
 - `/experimental/agent3/runs/{run_id}/capability-receipt`
 - `/experimental/agent3/runs/{run_id}/confirm`
 - `/experimental/agent3/runs/{run_id}/events`
+- `/experimental/agent3/runs/{run_id}/may-change`
 - `/experimental/agent3/runs/{run_id}/replan-preview`
 - `/experimental/agent3/runs/{run_id}/replans`
 - `/experimental/agent3/runs/{run_id}/resume`
