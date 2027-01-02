@@ -1,0 +1,68 @@
+# The phone's and the desktop's own code against the real backend and worker, led through the journeys of U1
+# and U2 (tests/support/apps_meet_the_rig.py). Everywhere else each side is tested against a stand-in for the other.
+name: apps-meet-the-rig
+
+on:
+  push:
+    branches: [feat/the-apps-meet-the-rig]
+  pull_request:
+    paths:
+      - "android/app/src/main/**"
+      - "android/app/build.gradle.kts"
+      - "android/app/src/test/java/dk/ternedal/modelrig/logic/TheAppMeetsTheRigTest.kt"
+      - "desktop/composeApp/src/main/**"
+      - "desktop/composeApp/build.gradle.kts"
+      - "desktop/composeApp/src/test/kotlin/dk/ternedal/modelrig/desktop/TheAppMeetsTheRigTest.kt"
+      - "backend/**"
+      - "worker/**"
+      - "scripts/personal_memory_trial*.py"
+      - "tests/backend_personal_memory_journey.py"
+      - "tests/support/apps_meet_the_rig.py"
+      - ".github/workflows/apps-meet-the-rig.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-meet-the-rig-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  meet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}  # the head itself, not its merge
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.23"
+          cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install worker deps
+        run: python -m pip install -q -r worker/requirements.txt
+      - name: Build the backend and both apps' tests
+        run: |
+          (cd backend && go build -o "$RUNNER_TEMP/modelrig-server" ./cmd/modelrig-server)
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > android/local.properties
+          (cd android && ./gradlew :app:compileDebugUnitTestKotlin --no-daemon --console=plain)
+          (cd desktop && ./gradlew :composeApp:testClasses --no-daemon --console=plain)
+      - name: The phone begins and the PC goes on, and the other way round
+        run: |
+          export MODELRIG_BIN="$RUNNER_TEMP/modelrig-server"
+          phone="phone=android/gradlew -p android :app:testDebugUnitTest --rerun --tests *TheAppMeetsTheRigTest --no-daemon --console=plain -q"
+          pc="pc=desktop/gradlew -p desktop :composeApp:test --rerun --tests *TheAppMeetsTheRigTest --no-daemon --console=plain -q"
+          python tests/support/apps_meet_the_rig.py "$phone" "$pc"
+          python tests/support/apps_meet_the_rig.py "$pc" "$phone"

@@ -69,15 +69,17 @@ class App:
 
 
 def journey(one, two, folder, ollama):
-    tokens = {}
     with rigs.Rig(folder, ollama) as rig:
         for app, name in ((one, "den første"), (two, "den anden")):
-            tokens[app], app.ident = rig.pair(name)
-            app.do("pair", url=f"http://127.0.0.1:{rig.port}", token=tokens[app], name=name)
-
-        for app in {one.kind: one, two.kind: two}.values():
-            if app.kind == "pc":  # its button makes a code of its own, which a rig with an admin key refuses
-                print("the button on the pc says:", app.do("press pair", url=f"http://127.0.0.1:{rig.port}"))
+            url = f"http://127.0.0.1:{rig.port}"
+            if app.kind == "phone":  # with the code that the trial shows, as on the day
+                paired = app.do("pair", url=url, code=rig.pairing_code(), name=name)
+                app.ident = paired.get("device")
+                check(app.ident, "the phone is paired with the code", paired)
+            else:  # it has no field for a code, and a rig with an admin key refuses its button (#2275, 8308631895)
+                token, app.ident = rig.pair(name)
+                app.do("take token", token=token)
+                app.do("meet", url=url)
 
         print("without access")
         refused = one.do("ask", text="Skriv ordet Ingen")
@@ -108,7 +110,7 @@ def journey(one, two, folder, ollama):
     print("the rig and both apps are restarted")
     with rigs.Rig(folder, ollama) as rig:
         for app in (one, two):
-            app.do("pair", url=f"http://127.0.0.1:{rig.port}", token=tokens[app], name="")
+            app.do("meet", url=f"http://127.0.0.1:{rig.port}")
         kept = one.do("restart").get(ref)
         check(len(kept or []) == 4, "the app still has the conversation", kept)
         two.do("ask", ref=ref, text="Skriv ordet Havn")

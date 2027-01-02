@@ -6,7 +6,6 @@ import dk.ternedal.modelrig.desktop.net.ConversationClient
 import dk.ternedal.modelrig.desktop.net.MemoryAnswer
 import dk.ternedal.modelrig.desktop.net.PersonalMemoryClient
 import dk.ternedal.modelrig.desktop.net.RememberedItem
-import dk.ternedal.modelrig.desktop.net.ToolsClient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -57,8 +56,8 @@ class TheAppMeetsTheRigTest {
     private fun act(asked: JsonObject): JsonElement {
         fun word(key: String) = asked.getValue(key).jsonPrimitive.content
         return when (val what = word("do")) {
-            "pair" -> { url = word("url"); token = word("token"); said("paired") }
-            "press pair" -> { ToolsClient(word("url"), null).pair("Kaliv Desktop"); said("paired") }
+            "take token" -> { token = word("token"); said("taken") }
+            "meet" -> { url = word("url"); said("met") }
             "restart" -> { db.close(); db = DesktopChatDb(file.toString()); shown() }
             "ask" -> ask(asked["ref"]?.jsonPrimitive?.content, word("text"))
             "sync" -> { sync(); shown() }
