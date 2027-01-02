@@ -88,13 +88,16 @@ _AWAY = ".before-restore"
 _WORK_MARK = "kaliv-backup-in-the-making"
 _WORK_ARCHIVE = "archive.tar.gz"
 _WORK_NOTE = "note"
-_LOCKS = {"data.json": ".lock", MEMORY_KEY: ".writer.lock"}  # what Kaliv holds beside them while it runs
+PERSONS_KEY = "persons-registry.json"
+_LOCKS = {"data.json": ".lock", MEMORY_KEY: ".writer.lock", PERSONS_KEY: ".writer.lock"}  # what Kaliv holds beside them while it runs
 _BESIDE = ("-wal", "-shm", "-journal")  # what SQLite keeps beside a database
 
 # Resolve paths exactly like the worker. Relative defaults are anchored under
 # the stable Kaliv data root; explicit env overrides continue to win.
 from . import conversation_logs  # noqa: E402
 from . import paths as _paths  # noqa: E402
+from . import person_registry  # noqa: E402
+from .person_registry import registry_path, unmoved  # noqa: E402
 
 
 @dataclass
@@ -188,6 +191,7 @@ def items() -> list[Item]:
     ]
     out = [Item(key, _resolved(default, env), "file", required=False) for key, default, env in files]
     out.insert(1, Item("data.json", _backend_data(), "file", required=False))
+    out.append(Item(PERSONS_KEY, registry_path(), "file", required=False))
     out.append(Item("notes", _notes_dir(), "dir", required=False))
     out.append(Item(CONVERSATIONS_KEY, conversation_logs.folder(_backend_data()), "dir", required=False))
     return out
@@ -249,8 +253,11 @@ def _is_there(item: Item) -> bool:
         if dead:
             raise FileNotFoundError(f"{item.path} is set for {item.key}, and {dead} is a link to nothing") from None
         above = next((str(folder) for folder in Path(os.path.realpath(item.path)).parents if os.path.lexists(folder)), "")
-        if above and not os.path.isdir(above):
+        if not above:
+            raise FileNotFoundError(f"{item.path} is set for {item.key}, and its drive is not there") from None
+        if not os.path.isdir(above):
             raise NotADirectoryError(f"{item.path} is set for {item.key}, and {above} is a file") from None
+        _paths.itself(item.path, folder=item.kind == "dir")
         return False
 
 
@@ -503,6 +510,34 @@ def _take_name(out_dir: str, stamp: str) -> str:
     raise FileExistsError(f"no free name for a backup made at {stamp}")
 
 
+def _copy_of_the_persons(path: str, work: str) -> tuple[str, str]:
+    """A copy, and what is wrong with it. Taken with the lock, so that nobody is kept from writing because it is read."""
+    from .memory.one_writer import hold
+
+    home = Path(_paths.itself(path))
+    with hold(home, wait=5):
+        content = home.read_bytes()
+    copy = os.path.join(work, PERSONS_KEY)
+    Path(copy).write_bytes(content)
+    return copy, person_registry.damage(content)
+
+
+def _take_the_persons(it: Item, work: str) -> tuple[str | None, str, bool]:
+    """The copy if there is one, what is wrong with it, and whether there can be more persons than in it. All of it while
+    nobody moves any: else they could be in the old folder when it is looked for here, and here when it is looked for there."""
+    def look(busy: bool) -> tuple[str | None, str, bool]:
+        if not _is_there(it):
+            return None, "", busy or bool(unmoved() or person_registry.not_done())
+        copy, damaged = _copy_of_the_persons(it.path, work)
+        # Asked after it is read: an older version can have saved meanwhile, and waits for nobody.
+        return copy, damaged, busy or bool(person_registry.not_done())
+    try:
+        with person_registry.no_move_meanwhile(wait=5):
+            return look(False)
+    except person_registry.NotMoved:
+        return look(True)  # somebody is at it, and does not get done
+
+
 def _create(out_dir: str, work: str) -> str:
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
 
@@ -519,13 +554,19 @@ def _create(out_dir: str, work: str) -> str:
     with tarfile.open(tmp, "w:gz", dereference=True) as tar:
         for it in items():
             if it.kind == "file":
-                there = _is_there(it)
+                source, damaged = it.path, ""
+                if it.key == PERSONS_KEY:  # one copy: what is looked at, and what is said of it, is what is put in
+                    copy, damaged, more = _take_the_persons(it, work)
+                    there, source = copy is not None, copy or it.path
+                    if more:
+                        left_out.append(it.key)  # what is there is in the backup, and may not be all there is
+                else:
+                    there = _is_there(it)
                 if _only_in_a_log(it):
                     left_out.append(it.key)  # not the empty one either: put back, it would take the place of the log
                     continue
                 if not there:
                     continue
-                source, damaged = it.path, ""
                 if it.database and os.path.getsize(it.path):  # what it is to be, not what it looks like: that can be what is damaged
                     source = os.path.join(work, it.key)
                     try:
@@ -900,7 +941,7 @@ class Checked:
     manifest: dict
     checked: int
     problems: list[str]   # the archive is not what was written
-    damaged: list[str]    # databases that were damaged when they were written, or are none
+    damaged: list[str]    # databases, or the registry of persons, that were damaged when they were written, or are none
     misplaced: list[str]  # what has no place on this machine, whatever is there
     memories: dict[str, str]  # the files in it that are stores of memories, and whose those are
     databases: set[str]  # the notes that are databases
@@ -927,12 +968,17 @@ def _can_be_left_out(what: str) -> bool:
     key, folder, _rest = what.partition("/")
     if folder:
         return any(it.key == key and it.kind == "dir" for it in items()) and bool(_parts(f"data/{what}", windows=False))
-    return any(it.key == key and it.database for it in items())
+    return any(it.key == key and (it.database or it.key == PERSONS_KEY) for it in items())
 
 
 def _why_left_out(what: str) -> str:
     if "/" in what:
         return "it is a link to another folder, which is not gone into, or another name of a file that belongs to the conversations"
+    if what == PERSONS_KEY:
+        now = [place for place in (*unmoved(), person_registry.not_done()) if place]
+        return ("when it was made, there were or could be more persons than in the data root: a move of them was begun and not done to the end, or there was a registry, "
+                "or a place that could not be looked at, where an older version was started from, and none in the data root" + (f" (now: {', '.join(now)})" if now else "")
+                + ". Stop any older version, start this one once or run app.migrate_data --apply, and make a new backup")
     return "the database is missing or empty, and there is a log of it with something in it. That can be all there is left: copy both before you do anything else"
 
 
@@ -998,7 +1044,7 @@ def _check(archive: BinaryIO, *, thorough: bool = False) -> Checked:
                 seen.misplaced.append(f"{key} is a {meta['kind']} in the archive, and is to be a {kinds[key]}")
             if meta["kind"] == "file":
                 content = same(f"data/{key}", meta["sha256"], key)
-                if content is not None and (meta.get("damaged") or (thorough and key.endswith(".db") and _damage(content))):
+                if content is not None and (meta.get("damaged") or (thorough and key.endswith(".db") and _damage(content)) or (key == PERSONS_KEY and person_registry.damage(content))):
                     seen.damaged.append(key)
                 continue
             places: set[str] = set()
@@ -1088,7 +1134,7 @@ def _inside(root: str, member: str) -> str:
     if not parts:
         raise ValueError(f"the archive has a file that does not belong in {root}: {member}")
     dest = os.path.join(root, *parts)
-    real, folder = os.path.realpath(root), os.path.realpath(os.path.dirname(dest))
+    real, folder = _paths.itself(root, folder=True), _paths.itself(os.path.dirname(dest), folder=True)
     if folder != real and not folder.startswith(os.path.join(real, "")):
         raise ValueError(f"a link leads out of {root}: {dest}")
     return os.path.join(folder, parts[-1])
@@ -1126,8 +1172,9 @@ def _stopped(targets: dict[str, Item], *, conversations: bool):
 
 def _by_its_one_name(item: Item) -> Item:
     """What is locked, looked at and replaced must be the same file: a link is followed to what it leads to,
-    also when that is not there yet."""
-    return replace(item, path=os.path.realpath(item.path))
+    also when that is not there yet. One that cannot be opened by the name it is set to is refused: it would be put back
+    where nobody finds it."""
+    return replace(item, path=_paths.itself(item.path, folder=item.kind == "dir"))
 
 
 def _names_beside(item: Item) -> tuple[str, ...]:
@@ -1137,20 +1184,22 @@ def _names_beside(item: Item) -> tuple[str, ...]:
     return ("", *_BESIDE, *(beside + _AWAY for beside in _BESIDE))
 
 
-def _way_to(path: str) -> set[str]:
+def _way_to(path: str) -> dict[str, bool]:
     """Every name on the way to a file that is a link, and the file it ends with: if one of them became
-    something else, the path would no longer lead there. A name is given by the real folder it is in."""
-    on_the_way: set[str] = set()
-    todo = [_unfolded(path)]
+    something else, the path would no longer lead there. A name is given by the real folder it is in. With each
+    whether it stands for the file itself, or for a folder on the way: by where it is in the path, since what it leads
+    to need not be made yet."""
+    on_the_way: dict[str, bool] = {}
+    todo = [(_unfolded(path), True)]
     while todo:
-        name = todo.pop()
+        name, the_file = todo.pop()
         part = Path(name)
         for step in (*reversed(part.parents), part):
             here = os.path.join(os.path.realpath(step.parent), step.name)
             if step.name not in ("", "..") and os.path.lexists(step) and _leads_elsewhere(str(step)) and here not in on_the_way:
-                on_the_way.add(here)
-                todo.append(os.path.join(os.path.dirname(here), os.readlink(step)))
-    return {*on_the_way, os.path.realpath(path)}
+                on_the_way[here] = the_file and step == part
+                todo.append((os.path.join(os.path.dirname(here), os.readlink(step)), on_the_way[here]))
+    return {**on_the_way, os.path.realpath(path): True}
 
 
 def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
@@ -1162,9 +1211,10 @@ def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
         places.setdefault(os.path.normcase(path), set()).add(what)
 
     for item in items():
-        for way in _way_to(item.path):
+        for way, the_file in _way_to(item.path).items():
             if item.kind == "file":
-                for beside in (*_names_beside(item), *_LOCKS.values()):
+                # A folder on the way is only itself: nothing of ours is written beside it. ".tmp" is what each of those that are no database is written as, before it takes its name.
+                for beside in (*_names_beside(item), *_LOCKS.values(), *(() if item.database else (".tmp", person_registry.MOVED_FROM, person_registry.MOVED_FROM + ".writer.lock") if item.key == PERSONS_KEY else (".tmp",))) if the_file else ("",):
                     reserve(way + beside, item.key)
             elif way != targets[item.key].path:
                 reserve(way, item.key)
@@ -1172,8 +1222,8 @@ def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
         for way in _way_to(path):  # it can be a link itself, and what it leads to is what the backend reads
             reserve(way, f"{CONVERSATIONS_KEY}/{os.path.basename(path)}")
     for own in (_folders_file(), _alone_file()):
-        for way in _way_to(own):
-            for beside in ("", ".tmp", *_LOCKS.values()):
+        for way, the_file in _way_to(own).items():
+            for beside in ("", ".tmp", *_LOCKS.values()) if the_file else ("",):
                 reserve(way + beside, "Kaliv's own list or lock")
     return places
 
@@ -1187,7 +1237,7 @@ def restore(archive: str, force: bool = False, skip_damaged: bool = False) -> di
     place before the first thing that is there is touched. One at a time, not
     while a backup is made, and not while Kaliv runs.
 
-    A database that is damaged in the archive is not put in the place of one that
+    A database, or the registry of persons, that is damaged in the archive is not put in the place of one that
     may work: it is refused, or with --skip-damaged left out, and what is there stays.
     """
     with _alone(wait=10):
@@ -1217,6 +1267,8 @@ class _Plan(NamedTuple):
 def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged: bool) -> _Plan:
     """All that is decided before the first thing is written. It writes nothing, and it is the one place a restore is refused from
     for what is in the archive or what is here."""
+    from .memory.one_writer import may_be_a_lock
+
     seen = _check(archive, thorough=True)
     if seen.problems or seen.misplaced:
         raise ValueError(f"archive failed verification, refusing to restore: {[*seen.problems, *seen.misplaced]}")
@@ -1228,6 +1280,8 @@ def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged
             "to restore the rest and leave what is there of these"
         )
 
+    for name in [targets[key].path + lock for key, lock in _LOCKS.items()] + [_alone_file() + ".writer.lock"] + conversation_logs.locks(targets[CONVERSATIONS_KEY].path):
+        may_be_a_lock(name)  # seen here too: a restore takes them before it comes to this
     manifest = seen.manifest
     put: list[tuple[str, str, str]] = []
     clashes: list[str] = []
@@ -1241,6 +1295,9 @@ def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged
         others = places.setdefault(os.path.normcase(path), {what}) - {what}
         if others:
             raise ValueError(f"{what} would be put over what belongs to {', '.join(sorted(others))} ({path})")
+        for folder in map(str, Path(path).parents):  # it would be made, and then the file, or the lock, could not be
+            if theirs := places.get(os.path.normcase(folder)):
+                raise ValueError(f"{what} would need a folder where there is to be a file that belongs to {', '.join(sorted(theirs))} ({folder})")
 
     with _tar(archive) as tar:
         names = frozenset(tar.getnames())
@@ -1346,7 +1403,7 @@ def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged
         raise FileExistsError("these already exist (use --force to overwrite): " + ", ".join(clashes))
 
     _room_for([dest for _from, dest, _digest in put] + ([list_of_deleted[0]] if list_of_deleted else []),
-              [targets[key].path for key in manifest["files"] if targets[key].kind == "dir"])
+              [targets[key].path for key in manifest["files"] if targets[key].kind == "dir"] + [os.path.dirname(targets[key].path) for key in _LOCKS])
 
     from .memory.ownership import AGENT3, NEW
 
@@ -1360,8 +1417,10 @@ def _plan(archive: BinaryIO, targets: dict[str, Item], force: bool, skip_damaged
 
 
 def _room_for(files: list[str], folders: list[str]) -> None:
-    """A folder where a file is to be, or a file where a folder is, or is to be made, is in the way."""
-    in_the_way = [path for path in files if os.path.isdir(path) and not os.path.islink(path)]
+    """A folder where a file is to be, or a file where a folder is, is in the way, also if it is to be made: for a file, or
+    for a lock, whether what it is the lock of is in the archive or not."""
+    made = {os.path.normcase(step) for folder in [*folders, *(os.path.dirname(os.path.abspath(path)) for path in files)] for step in (os.path.abspath(folder), *map(str, Path(os.path.abspath(folder)).parents))}
+    in_the_way = [path for path in files if (os.path.isdir(path) and not os.path.islink(path)) or os.path.normcase(os.path.abspath(path)) in made]
     if in_the_way:
         raise IsADirectoryError("a folder lies where a file is to be: " + ", ".join(in_the_way))
     blocked: dict[str, None] = {}
@@ -1495,7 +1554,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         damaged = res["damaged"]
         print(f"created {path} ({res['checked']} files, {'NOT all of them whole' if damaged else 'verified, but NOT everything' if res['left_out'] else 'verified'})")
         for key in damaged:
-            what = "the list of those that are deleted cannot be read" if key == CONVERSATIONS_KEY else "the database itself is damaged"
+            what = "the list of those that are deleted cannot be read" if key == CONVERSATIONS_KEY else "the registry cannot be read as one" if key == PERSONS_KEY else "the database itself is damaged"
             print(f"DAMAGED {key}: {what}, and is in the backup as it is", file=sys.stderr)
         for folder in res["left_out"]:
             print(f"NOT IN THE BACKUP {folder}: {_why_left_out(folder)}", file=sys.stderr)

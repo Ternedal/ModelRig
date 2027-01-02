@@ -9,21 +9,53 @@ personality on its own. The only activation route takes a Person Revision.
 
 from __future__ import annotations
 
-import os
+import logging
+from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Any
+from functools import wraps
+from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .person_registry import PersonRegistry, RegistryError
+from .person_registry import PERSONS_STORE_ENV, PersonRegistry, RegistryError, NotMoved, TwoRegistries, old_ones, registry_path, take_home, not_done, two_names, unmoved, unseen
 
-PERSONS_STORE_ENV = "KALIV_PERSONS_STORE"
-DEFAULT_STORE = "persons-registry.json"
+__all__ = ["PERSONS_STORE_ENV", "build_person_router", "compose_person_store_lifespan", "registry_path"]
+log = logging.getLogger(__name__)
 
 
-def registry_path() -> str:
-    return os.environ.get(PERSONS_STORE_ENV) or DEFAULT_STORE
+def compose_person_store_lifespan(inner_lifespan: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """Outermost, so that the persons are in their place before anything else of the worker reads them. If they cannot be put
+    there the worker does not start: it would say that there is nobody, and let new ones be made beside those there are."""
+    owner = getattr(inner_lifespan, "__wrapped__", inner_lifespan)
+
+    @wraps(inner_lifespan)
+    @asynccontextmanager
+    async def composed(app: Any):
+        try:
+            if take_home():
+                log.warning("the persons were in the folder the worker was started from, and are now in the data root")
+        except TwoRegistries as why:
+            log.error("%s. The one in the data root is used", why)
+        # One in another folder is not taken by itself: it may be another rig's, or there may be several. But nobody may be
+        # told that there are no persons, or make new ones, while they lie there.
+        if missed := unmoved():
+            raise NotMoved("there are persons from an older version, or there can be, in " + ", ".join(missed) + ", and none are seen in the data root. Give access to "
+                           "what cannot be looked at, and put the right one there with python -m app.migrate_data --apply, or set KALIV_PERSONS_STORE to the one that is to be used")
+        if left := not_done():
+            raise NotMoved(f"the persons were being moved to the data root, and it was not done to the end: {left}. Stop any older version, "
+                           "and run python -m app.migrate_data --apply. If it says CONFLICT, decide which is right, and move the other away")
+        if why := two_names(registry_path()):
+            log.error("the persons can be read, and not changed: %s", why)
+        for old in old_ones():
+            log.error("%s is from an older version, and is not used. One that is started there would use it", old)
+        for place in unseen():
+            log.warning("there can be persons from an older version in %s. The ones in the data root are used", place)
+        async with inner_lifespan(app) as state:
+            yield state
+
+    composed.__wrapped__ = owner  # type: ignore[attr-defined]
+    return composed
 
 
 def _person_json(person: Any) -> dict[str, Any]:
@@ -32,14 +64,19 @@ def _person_json(person: Any) -> dict[str, Any]:
 
 def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
     router = APIRouter(prefix="/persons", tags=["persons"])
-    state: dict[str, PersonRegistry | None] = {"registry": registry}
 
-    def reg() -> PersonRegistry:
-        if state["registry"] is None:
-            # Opened lazily: route construction stays side-effect free, like
-            # the schedule router, so importing the app never touches disk.
-            state["registry"] = PersonRegistry(registry_path())
-        return state["registry"]
+    def reg(*, whole: bool = False) -> PersonRegistry:
+        # Read for each call: route construction stays side-effect free, and
+        # what is answered is what is in the file, also after a restore.
+        return read(lambda: (registry or PersonRegistry(registry_path())).read_again(whole=whole))
+
+    def read(fn):
+        """What cannot be read is not nobody, and is no fault of who asks."""
+        try:
+            return fn()
+        except Exception as why:
+            log.error("the person registry could not be read: %s: %s", type(why).__name__, why)
+            raise HTTPException(status_code=503, detail="the person registry could not be read") from None
 
     async def body_of(request: Request) -> dict[str, Any]:
         try:
@@ -58,11 +95,8 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
 
     @router.get("")
     def list_persons() -> dict[str, Any]:
-        r = reg()
-        return {
-            "selected_person_id": r.selected_person_id,
-            "persons": [_person_json(p) for p in r.list_persons()],
-        }
+        selected, persons = reg().chosen_and_all()
+        return {"selected_person_id": selected, "persons": [_person_json(p) for p in persons]}
 
     @router.post("", status_code=201)
     async def create_person(request: Request) -> dict[str, Any]:
@@ -71,8 +105,9 @@ def build_person_router(registry: PersonRegistry | None = None) -> APIRouter:
 
     @router.get("/active")
     def active() -> dict[str, Any]:
-        bindings = reg().active_bindings()
-        return {"selected_person_id": reg().selected_person_id, "active": bindings}
+        r = reg(whole=True)
+        selected, bindings = read(r.chosen_and_active)
+        return {"selected_person_id": selected, "active": bindings}
 
     @router.get("/active/prompt")
     def active_prompt() -> dict[str, Any]:

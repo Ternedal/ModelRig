@@ -14,24 +14,15 @@ reads it through active_bindings(), never from a component list directly.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from .person_api import registry_path
-from .person_registry import PersonRegistry
-
-_cache: dict[str, Any] = {"path": None, "mtime": None, "registry": None}
+from .person_registry import PersonRegistry, _there
 
 
-def _registry() -> PersonRegistry | None:
-    path = registry_path()
-    if not os.path.exists(path):
-        _cache.update(path=None, mtime=None, registry=None)
-        return None
-    mtime = os.path.getmtime(path)
-    if _cache["registry"] is None or _cache["path"] != path or _cache["mtime"] != mtime:
-        _cache.update(path=path, mtime=mtime, registry=PersonRegistry(path))
-    return _cache["registry"]
+def _registry() -> PersonRegistry:
+    """Read each time: a file that a restore has put there can have the same time as the one before it."""
+    return PersonRegistry(registry_path())
 
 
 def compose_personality_prompt(personality: dict[str, Any]) -> str:
@@ -51,15 +42,11 @@ def active_person() -> dict[str, Any] | None:
     """Selected person's resolved bindings, or None when no person is
     selected or the selected one has no active revision."""
     try:
-        registry = _registry()
-        if registry is None:
-            return None
-        return registry.active_bindings()
+        return _registry().active_bindings()
     except Exception:
         # A corrupt or unreadable store must never take the chat down; it
         # just does not bind a persona this turn. Loading is inside the try
         # on purpose -- a bad JSON file fails at construction, not at read.
-        _cache.update(path=None, mtime=None, registry=None)
         return None
 
 
@@ -94,6 +81,8 @@ def read_chosen_person() -> tuple[str, dict[str, Any]] | None:
     try:
         registry = PersonRegistry.open_whole(registry_path())
     except FileNotFoundError:
+        if _there(registry_path()):
+            raise  # it came meanwhile
         return None
     bindings = registry.active_bindings()
     return None if bindings is None else _as_told(bindings)
