@@ -68,13 +68,17 @@ class TaskAccess:
         if not self.may(run_id, request, task_surface=True):
             raise HTTPException(status_code=409, detail={"reason": "task_owner_unknown"})
 
+    def _hidden(self, request: Request, *, task_surface: bool = False) -> bool:
+        """Also of one that is not there: the route itself could say that in other words, or find fault with what it was
+        sent first, and so tell which ids are somebody's task."""
+        run_id = request.path_params.get("run_id")
+        return run_id is not None and (self._store.load(run_id) is None or not self.may(run_id, request, task_surface=task_surface))
+
     def guard(self, request: Request) -> None:
         """For every route with a run in its path, whatever router it is in: a task may not be reached by another door."""
-        run_id = request.path_params.get("run_id")
-        if run_id is not None and not self.may(run_id, request):
+        if self._hidden(request):
             raise HTTPException(status_code=404, detail="run not found")
 
     def guard_task(self, request: Request) -> None:
-        run_id = request.path_params.get("run_id")
-        if run_id is not None and not self.may(run_id, request, task_surface=True):
+        if self._hidden(request, task_surface=True):
             raise HTTPException(status_code=404, detail="task run not found")

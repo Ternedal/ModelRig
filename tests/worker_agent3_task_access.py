@@ -293,6 +293,14 @@ class EveryDoor(unittest.TestCase):
                     self.assertEqual(answer.json(), {"detail": "task run not found" if "/task/" in path else "run not found"})
                     self.assertEqual(self.store.revision(self.task), before)
 
+    def test_every_door_says_the_same_of_one_that_is_not_there(self):
+        for method, path in self.doors():
+            for body in ({}, {"not": "asked for"}, []):  # also one that the route would refuse
+                for who in (NOBODY, PC):
+                    with self.subTest(f"{method} {path} {body} {who}"):
+                        hidden, missing = (self.client.request(method, path.replace("{run_id}", run), headers=who, json=body) for run in (self.task, "nothing"))
+                        self.assertEqual((hidden.status_code, hidden.json()), (missing.status_code, missing.json()))
+
     def test_the_surface_is_mounted_with_it(self):
         answer = self.client.post(f"{TASK}/plan", headers=NOBODY, json={"message": "status"})
         self.assertEqual((answer.status_code, answer.json()["detail"]), (403, {"reason": "task_device_required"}))

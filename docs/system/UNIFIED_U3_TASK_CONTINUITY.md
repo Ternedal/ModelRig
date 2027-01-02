@@ -28,7 +28,7 @@ Under #2264, requirements in Ternedal/Kaliv#2, register entry J4 in #2541. Broug
   goes on when somebody who may see the task asks for it, as before.)
 - **Who asks.** The backend says it after the token is checked, in two headers of its own that are never copied from a
   client, and reads the grant for each request. The task surface is only asked of a worker on the same machine.
-- **Without it the answer is 404**, the same as for a task that is not there.
+- **Without it the answer is 404**, the same as for a task that is not there, at every door and whatever was sent.
 - **Every door.** The developer routes for runs have the same rule for a task with an owner, in the list as well. Runs of
   their own have no owner, and are as they were.
 - **A plan is started by the device that made it.** Another one cannot start it, and does not use it up by trying.
@@ -51,7 +51,7 @@ What is already sent when a grant is taken back cannot be called back; the next 
 | M1b | The operator gives and takes back `tasks` on the rig, as with conversations: own switch, loopback, admin key, audited | The owner's yes (decision A) |
 | M1c | `GET …/agent3/task/runs`: the tasks the device may see. Id, revision, state and time, and **not** what was asked. In pages | The owner's yes (decision B) |
 | M2 | Both apps: the list, open a task from another device with its history, stop it, and say why if access is missing | M1c. The look with Experience |
-| M3 | The journey through the real processes: two devices, restart, connection lost, grant taken back, an old rig database | M1b, M1c |
+| M3 | The journey through the real processes, `tests/backend_tasks_journey.py`. There now: two devices, the rig killed in the middle of a task, the grant given and taken back, a phone that is paired again. Left: the grant by the operator's way, the list, the apps, an old rig database | M1b, M1c, M2 |
 | M4 | The steps for the rig day, and `tasks` in the trial kit | M2, M3, Foundation |
 
 **Decisions**
