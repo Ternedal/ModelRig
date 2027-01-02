@@ -543,7 +543,7 @@ def _create(out_dir: str, work: str) -> str:
                     left_out.append(it.key)  # not the empty one either: put back, it would take the place of the log
                     continue
                 if not there:
-                    if it.key == PERSONS_KEY and unmoved():
+                    if it.key == PERSONS_KEY and (unmoved() or person_registry.not_done()):
                         left_out.append(it.key)
                     continue
                 moving = it.key == PERSONS_KEY and person_registry.not_done()  # asked before it is read and after
@@ -1199,7 +1199,7 @@ def _reserved(targets: dict[str, Item]) -> dict[str, set[str]]:
         for way, the_file in _way_to(item.path).items():
             if item.kind == "file":
                 # A folder on the way is only itself: nothing of ours is written beside it. ".tmp" is what each of those that are no database is written as, before it takes its name.
-                for beside in (*_names_beside(item), *_LOCKS.values(), *(() if item.database else (".tmp", person_registry.NOT_DONE) if item.key == PERSONS_KEY else (".tmp",))) if the_file else ("",):
+                for beside in (*_names_beside(item), *_LOCKS.values(), *(() if item.database else (".tmp", person_registry.MOVED_FROM, person_registry.MOVED_FROM + ".writer.lock") if item.key == PERSONS_KEY else (".tmp",))) if the_file else ("",):
                     reserve(way + beside, item.key)
             elif way != targets[item.key].path:
                 reserve(way, item.key)

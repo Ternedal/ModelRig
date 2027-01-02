@@ -98,7 +98,7 @@ Før lå filen i den mappe, workeren blev startet fra. Når den nye starter:
 |---|---|
 | En fil i den mappe, den startes fra, og ingen i datamappen | Den flyttes til datamappen, og den gamle får navnet `persons-registry.json.moved-to-the-data-root`. Kan den gamle ikke få det navn, starter workeren ikke |
 | Ingen dér, men en i en anden kendt mappe (checkoutet, hjemmemappen, `Desktop` og de ModelRig-mapper, der plejer at ligge der) | Workeren starter ikke, og siger hvor. Kør `python -m app.migrate_data --apply` |
-| En i datamappen og en anden et af de steder | Den i datamappen bruges og erstattes aldrig. Den gamle røres ikke, og det står i loggen ved hver start |
+| En i datamappen og en anden et af de steder | Den i datamappen bruges og erstattes aldrig. Den gamle røres ikke, og det står i loggen ved hver start. Er der før flyttet personer fra netop den mappe, starter workeren ikke; se nedenfor |
 | Ingen i datamappen, og en af de kendte mapper eller datamappen selv kan ikke undersøges (ingen adgang, et link til ingenting, et drev der er væk) | Workeren starter ikke, og siger hvor. Giv adgang, og start igen. En backup siger, at personerne mangler i den, eller bliver ikke lavet |
 
 Den starter ikke, fordi den ellers ville sige, at der ingen personer er, og lade
@@ -108,22 +108,26 @@ sit navn, og en ældre version, der startes dér, går videre med den; kør igen
 uden `--keep` for at gøre en ende på det.
 
 **Stop den ældre version, før du flytter.** Den kender ikke låsen og kan gemme
-imens. Intet slettes: den gamle fil får et andet navn. Før der sker noget, lægges
-et mærke i datamappen, `persons-registry.json.move-not-done`, og det fjernes først,
-når det er set, at der ikke ligger noget i den gamle mappe, som ikke er i
-datamappen. Så længe mærket er der:
+imens. Intet slettes: den gamle fil får et andet navn. Før der sker noget, skrives
+det i datamappen, hvor der flyttes fra (`persons-registry.json.moved-from`), og det
+bliver stående. Flytningen er kun færdig, så længe der ikke ligger et register i den
+gamle mappe. Gør der det, eller blev flytningen afbrudt:
 
-- starter workeren ikke, uanset hvor den startes fra. Den prøver selv at gøre
-  flytningen færdig, og det lykkes, hvis den kun blev afbrudt;
+- prøver næste start selv at gøre den færdig, uanset hvor den startes fra. Kan den
+  ikke det, starter workeren ikke;
 - slutter `app.migrate_data` med en fejl;
 - siger en backup, at den ikke har alle personer, og slutter med en fejl.
 
-Har den ældre version gemt imens, er der to, der er forskellige (`CONFLICT`).
-Bestem, hvilken der er rigtig, flyt den anden væk, også hvis det er den i
-datamappen, og kør `app.migrate_data --apply` igen. Er den gamle mappe væk, siger
-den, hvilket mærke du selv kan slette, hvis der ikke er mere at hente. Det, en
-ældre version gemmer *efter* en færdig flytning, bliver en fil for sig og står i
-loggen ved hver start.
+Det gælder også, hvis en ældre version gemmer i den gamle mappe længe efter. Så er
+der to, der er forskellige (`CONFLICT`), og kun du kan vælge:
+
+| Den rigtige er | Gør sådan |
+|---|---|
+| Den i den gamle mappe | Flyt den i datamappen væk, og kør `app.migrate_data --apply` |
+| Den i datamappen | Flyt den i den gamle mappe væk, og kør `app.migrate_data --apply`. Siger den, at der ikke er noget at finde i den gamle mappe, så kontrollér, at mappen er den rigtige og ikke et drev, der er væk, og kør `app.migrate_data --apply --settled` |
+
+Når flytningen er færdig, kan den gamle mappe slettes. Sletter du den før, skal det
+også afsluttes med `--settled`. Kun en flytning ad gangen; en anden bliver afvist.
 
 En fil i en mappe, ingen kender, bliver ikke fundet.
 

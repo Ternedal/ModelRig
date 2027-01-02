@@ -80,18 +80,22 @@ def find() -> list[tuple[str, str]]:
     return found
 
 
-def _persons(apply: bool, keep: bool) -> int:
+def _persons(apply: bool, keep: bool, settled: bool = False) -> int:
     """The persons, by another rule than the rest: which file is newer says nothing of which has the right ones. So one that
     is in the data root is never replaced, and of several that differ none is chosen. Returns how many there are that a
     person has to see to."""
-    from .person_registry import PERSONS_STORE_ENV, NotMoved, TwoRegistries, move, not_done, old_ones, publish, take_home, registry_path, unmoved, unseen
+    from .person_registry import PERSONS_STORE_ENV, NotMoved, TwoRegistries, move, not_done, old_ones, publish, settle, take_home, registry_path, unmoved, unseen
 
     home, old = registry_path(), {}
     if begun := not_done():
         print(f"  NOT DONE  a move of the persons that was begun is not done to the end: {begun}\n        (stop any older version first)")
         if apply and not keep:
             try:
-                take_home()  # it goes on with the one that was begun
+                if settled:
+                    for place in settle():
+                        print(f"        {place}: see to it first")
+                if not_done():
+                    take_home()  # it goes on with the one that was begun
             except (NotMoved, TwoRegistries, OSError) as why:
                 print(f"        {why}")
     if os.getenv(PERSONS_STORE_ENV):
@@ -149,10 +153,10 @@ def _persons(apply: bool, keep: bool) -> int:
     return left
 
 
-def run(apply: bool, keep: bool) -> int:
+def run(apply: bool, keep: bool, settled: bool = False) -> int:
     root = _paths.data_root()
     print(f"data root: {root}")
-    left = _persons(apply, keep)
+    left = _persons(apply, keep, settled)
     hits = find()
     if not hits:
         print("Nothing more to migrate -- no data files found in old locations.")
@@ -188,8 +192,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Collect Kaliv data files into the data root.")
     ap.add_argument("--apply", action="store_true", help="actually move/copy (default: dry run)")
     ap.add_argument("--keep", action="store_true", help="copy and leave originals in place")
+    ap.add_argument("--settled", action="store_true", help="with --apply: you have looked, and the persons in the data root are all there are to get from a move that was not done to the end")
     a = ap.parse_args()
-    return run(a.apply, a.keep)
+    if a.settled and (a.keep or not a.apply):
+        ap.error("--settled goes with --apply, and not with --keep")
+    return run(a.apply, a.keep, a.settled)
 
 
 if __name__ == "__main__":
