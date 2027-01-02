@@ -14,6 +14,9 @@ on:
       - "tests/worker_memory4_one_writer.py"
       - "tests/worker_memory4_clean_store.py"
       - "tests/worker_backup*.py"
+      - "tests/worker_person*.py"
+      - "worker/app/person_*.py"
+      - "worker/app/migrate_data.py"
       - "tests/worker_memory4_tests_keep_out.py"
       - "tests/support/own_rig.py"
       - "worker/app/backup.py"
@@ -98,7 +101,7 @@ jobs:
           PYTHONUTF8: "1"
           PYTHONPATH: worker
         run: |
-          foreach ($test in "worker_memory4_clean_store", "worker_backup", "worker_backup_in_use", "worker_memory4_tests_keep_out") {
+          foreach ($test in "worker_memory4_clean_store", "worker_backup", "worker_backup_in_use", "worker_memory4_tests_keep_out", "worker_person_store_home", "worker_person_registry", "worker_person_runtime", "worker_migrate") {
             & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -B "tests\$test.py"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

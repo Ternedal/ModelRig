@@ -78,7 +78,7 @@ fastapi_app.include_router(build_consciousness_status_router())
 # store is read on the first call. The route set is the contract: the only
 # activation route takes an approved Person Revision -- body, voice and
 # personality cannot be switched one at a time through any path here.
-from .person_api import build_person_router  # noqa: E402
+from .person_api import build_person_router, compose_person_store_lifespan  # noqa: E402
 fastapi_app.include_router(build_person_router())
 
 # Body assets (Unity renderer roadmap, slice A): the active body's validated
@@ -188,8 +188,9 @@ mount_file_capabilities(fastapi_app)
 # closes both optional substrates without transferring lifecycle ownership.
 # #2165: the opt-in ASR prewarm starts only after every inner startup succeeded.
 # The health warm-up is outside it, so it too starts only after that. The cleaning of old backups (U2-M1i) is
-# outermost: it deletes files, so it begins when all of the worker has started, and ends before any of it does.
-fastapi_app.router.lifespan_context = compose_backup_expiry_lifespan(compose_health_warmup_lifespan(compose_asr_prewarm_lifespan(compose_autonomous_scheduler_lifespan(
+# outside that: it deletes files, so it begins when all of the worker has started, and ends before any of it does.
+# The persons are put in their place first of all, before anything in the worker reads them.
+fastapi_app.router.lifespan_context = compose_person_store_lifespan(compose_backup_expiry_lifespan(compose_health_warmup_lifespan(compose_asr_prewarm_lifespan(compose_autonomous_scheduler_lifespan(
     compose_shutdown_self_state_checkpoint_lifespan(
         compose_policy_checkpoint_service_lifespan(
             compose_cognitive_session_lifespan(
@@ -210,5 +211,5 @@ fastapi_app.router.lifespan_context = compose_backup_expiry_lifespan(compose_hea
             )
         )
     )
-))))
+)))))
 app = harden(fastapi_app)

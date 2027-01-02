@@ -24,6 +24,7 @@ import httpx  # noqa: E402
 import worker_tools_cloud_history_wire as wire  # noqa: E402  (its transport and its recorder)
 from app.execution_identity import for_cloud  # noqa: E402
 from app.person_registry import PersonRegistry  # noqa: E402
+from person_store import take_the_text_away  # noqa: E402
 from source_code import code_of  # noqa: E402
 
 LINE = ("KØRSELSIDENTITET: Denne modelkørsel foregår via en cloud-model. "
@@ -60,12 +61,18 @@ def choose_person(text):
     registry.select(pid)
 
 
+named: list = []  # who the last answer said it was, and where it was answered
+
+
 def told(client, route, **body):
     """What the model is told besides the rules about tools, which are the rig's and in English."""
     wire.sent.clear()
     resp = client.post(route, json={"message": wire.CURRENT, "model": "hermes3:8b", **body})
     _ = resp.content
     check(resp.status_code == 200 and len(wire.sent) == 1, f"one answered turn ({resp.status_code}, {len(wire.sent)})")
+    answer = json.loads(resp.text.strip().splitlines()[-1])
+    answer = answer.get("result", answer)
+    named[:] = [(answer.get("origin"), answer["person"]["display_name"])] if "person" in answer else []
     messages = wire.sent[0]["body"]["messages"] if wire.sent else []
     check(messages[-1:] == [{"role": "user", "content": wire.CURRENT}], "the question itself is as it was written")
     return [m["content"] for m in messages if m["role"] == "system" and "Kaliv" in m["content"]]
@@ -89,7 +96,15 @@ def over_the_wire(client):
             print(f"== {route}, {what}")
             for sent_by in ({"system": APP_IN_CLOUD}, {}):
                 check(told(client, route, **sent_by, **CLOUD) == [in_cloud + LANGUAGE], f"her text, and not the app's ({sorted(sent_by)})")
-            check(told(client, route, system=APP) == [hers + LANGUAGE], "the rig's own model is told her text as it is")
+                check(named == [], f"but the cloud's answer is not signed with her name ({named})")
+            for at_home in ({}, {"cloud_key": "k"}):
+                check(told(client, route, system=APP, **at_home) == [hers + LANGUAGE], "the rig's own model is told her text as it is")
+                check([n for _, n in named] == ["Alva"], f"and that answer is ({sorted(at_home)}, {named})")
+    take_the_text_away(STORE)
+    for route in ROUTES:
+        print(f"== {route}, a person without a text")
+        check(told(client, route, system=APP) == [APP] and named == [], f"the app's own, and nobody is named ({named})")
+        check(told(client, route) == [] and named == [], "nor when the app sent none")
 
 
 def proposes_a_note(request):

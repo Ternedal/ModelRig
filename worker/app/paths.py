@@ -32,7 +32,84 @@ mkdir or migration side effects. Writer code should keep using ``data_root`` /
 """
 from __future__ import annotations
 
+import errno
 import os
+
+
+def itself(path: str | os.PathLike[str], *, folder: bool = False) -> str:
+    """The one file or folder that the system opens by this name, or makes: every link followed, also to what is not made
+    yet. ``os.path.realpath`` answers for a name that cannot be opened too, where ``..`` leads back from a folder that is
+    not there, and is then another file than the one a reader gets. Here that is an error, and no FileNotFoundError: it
+    may not be taken for a file that is not made yet. What is there is also asked for by the name itself: whatever the
+    rule here says, one the system does not open is refused. A name for a file may not end as one for a folder."""
+    name = os.fspath(path)
+    if os.name == "nt":  # it takes ".." out of a name before it looks
+        real, for_a_folder = os.path.realpath(name), name.endswith(("\\", "/"))
+    else:
+        real, for_a_folder = _walked(name)
+    try:
+        os.stat(name)  # any other error than that it is not there is what somebody who opens it would get too
+    except FileNotFoundError as why:
+        if os.path.lexists(real):
+            raise OSError(errno.EINVAL, "this name does not lead to the file it seems to", name) from why
+        if for_a_folder and not folder:
+            raise OSError(errno.EINVAL, "this is the name of a folder, and is to be a file", name) from why
+        above = os.path.dirname(real)
+        while not os.path.lexists(above) and os.path.dirname(above) != above:
+            above = os.path.dirname(above)
+        if os.path.lexists(above) and not os.path.isdir(above):  # Windows only says that it is not there
+            raise NotADirectoryError(errno.ENOTDIR, f"{above} is a file", name) from why
+        if os.name == "nt":
+            _of_its_kind(os.path.abspath(name), folder)
+    return real
+
+
+def _of_its_kind(path: str, folder: bool) -> None:
+    """On Windows a link is made for a file or for a folder, and one to what is not there yet does not open when it comes if
+    it is the other kind."""
+    step, to_a_folder = path, folder
+    while os.path.dirname(step) != step:
+        if os.path.islink(step) and not os.path.exists(step) and bool(os.lstat(step).st_file_attributes & 0x10) != to_a_folder:
+            raise OSError(errno.EINVAL, f"{step} is a link for a {'file' if to_a_folder else 'folder'}, and is to lead to the other", path)
+        step, to_a_folder = os.path.dirname(step), True
+
+
+def _walked(path: str) -> tuple[str, bool]:
+    """Step by step, as the system goes, and whether it ends as only the name of a folder does."""
+    todo = os.path.join(os.getcwd(), path).split("/")[::-1]
+    here, links, made, for_a_folder = "/", 0, True, True
+    while todo:
+        part = todo.pop()
+        for_a_folder = part in ("", ".", "..")
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not made:
+                raise OSError(errno.EINVAL, f"this name leads back out of a folder that is not there ({here})", path)
+            if not os.path.isdir(here):
+                raise NotADirectoryError(errno.ENOTDIR, f"{here} is a file", path)
+            here = os.path.dirname(here)
+            continue
+        here = os.path.join(here, part)
+        if not made or not os.path.lexists(here) and _is_none(here):
+            made = False
+        elif os.path.islink(here):
+            links += 1
+            if links > 40:
+                raise OSError(errno.ELOOP, "links that lead in a ring", path)
+            to = os.readlink(here)
+            here = "/" if os.path.isabs(to) else os.path.dirname(here)
+            todo += to.split("/")[::-1]
+    return here, for_a_folder
+
+
+def _is_none(path: str) -> bool:
+    """True, or the error that kept it from being seen."""
+    try:
+        os.lstat(path)
+        return False
+    except FileNotFoundError:
+        return True
 
 
 def peek_data_root() -> str:

@@ -111,7 +111,7 @@ private object KalivStatus {
     }
 }
 
-private data class UiMessage(
+internal data class UiMessage(
     val role: String,
     val text: String,
     val source: ChatResult.Source? = null,
@@ -136,6 +136,8 @@ private data class UiMessage(
     // U1-S3c-4 rev. 1 (P2.2): this pc's line about the answer ("[afbrudt: ...]"), shown under
     // [text] and never part of it: [text] is what is sent as history.
     val note: String? = null,
+    // U4-P4c: who answered, as the rig says it ([AnsweredBy]). Shown only, as on the phone: not saved.
+    val person: String? = null,
 )
 
 // U1-S3c-4: a reopened conversation as the chat shows it (DesktopRetry.restore). A failed read
@@ -492,7 +494,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     messages[assistantIdxT] = messages[assistantIdxT].copy(
                                         text = "⚙ Kaliv foreslår: ${turn.summary.ifBlank { turn.tool }}",
                                         streaming = false, mediaJobs = queued,
-                                        source = toolsReplySource(),
+                                        source = toolsReplySource(), person = turn.answeredBy(),
                                     )
                                     // P2-A3b (ChatGPT 6440338800): the rig's answer decides the card
                                     // first; storing on this pc follows and cannot cost the card.
@@ -516,7 +518,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     messages[assistantIdxT] = messages[assistantIdxT].copy(
                                         text = ans, streaming = false, mediaJobs = jobs,
                                         mediaNotice = turn.mediaRefusalNotice(),
-                                        source = toolsReplySource(),
+                                        source = toolsReplySource(), person = turn.answeredBy(),
                                     )
                                     withContext(Dispatchers.IO) {
                                         // U1-S3f-2 (as Android, #2649 P2.2/P2.2a): a recorded turn's row
@@ -615,7 +617,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                     fun publish(said: StreamedTurn.Answer) {
                         said.source?.let { lastSource = it }
                         val cur = messages[assistantIdx]
-                        messages[assistantIdx] = cur.copy(text = said.text, source = said.source ?: cur.source, ragSources = said.ragSources)
+                        messages[assistantIdx] = cur.copy(text = said.text, source = said.source ?: cur.source, ragSources = said.ragSources, person = said.person)
                     }
                     val err = withContext(Dispatchers.IO) {
                         runCatching {
@@ -645,6 +647,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     conversationRef = convRef, userMessageId = userMessageId, rigKey = rigKey,
                                     binding = { db.bindingOf(cid) },
                                     bind = { rigKey != null && db.bindRig(cid, rigKey) },
+                                    onPerson = streamed::answeredBy,
                                     answering = { answerTurn.during(it) },
                                 ) { delta ->
                                         streamed.arrive(ChatResult.Source.LOCAL, delta)
@@ -658,6 +661,7 @@ internal fun DesktopWorkspace(db: DesktopChatDb, environment: (String) -> String
                                     turnConfig, convRef, userMessageId, text, history,
                                     binding = { db.bindingOf(cid) },
                                     bind = { key -> db.bindRig(cid, key) },
+                                    onPerson = streamed::answeredBy,
                                     answering = { answerTurn.during(it) },
                                 ) { src, delta ->
                                     answeredSource = src
@@ -1480,7 +1484,7 @@ private fun ConversationsPanel(
 }
 
 @Composable
-private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null, onRetry: (() -> Unit)? = null) {
+internal fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null, onRetry: (() -> Unit)? = null) {
     val isUser = m.role == "user"
     val bg = if (isUser) KalivTheme.colors.SurfaceHigh else KalivTheme.colors.Surface
     val fg = KalivTheme.colors.TextHigh
@@ -1512,6 +1516,8 @@ private fun MessageBubble(m: UiMessage, mediaSource: DesktopMediaSource? = null,
                         fontSize = 12.sp, fontWeight = FontWeight.Medium,
                     )
                 }
+                // U4-P4c: the phone's line, word for word.
+                m.person?.let { Text("◈ $it", color = KalivTheme.colors.TextMuted, fontSize = 12.sp) }
                 Spacer(Modifier.height(4.dp))
             }
             Box(

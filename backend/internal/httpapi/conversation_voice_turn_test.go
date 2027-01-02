@@ -83,6 +83,26 @@ func TestRecordedVoiceTurnStoresTranscriptAndReplyOnBothRoutes(t *testing.T) {
 	}
 }
 
+// U4-P4a: who answered comes through to the app byte for byte, and is not part of what is kept.
+func TestRecordedVoiceTurnPassesOnWhoAnswered(t *testing.T) {
+	who := `, "person": {"person_id": "p-1", "display_name": "S\u00f8s \u00c5", "person_revision": "person-r0003", "personality_revision": "personality-r0001"}}`
+	lines := voiceLines("Hvem er du?", "Det er mig.")
+	lines[2] = strings.TrimSuffix(lines[2], "}") + who
+	buffered := strings.TrimSuffix(strings.TrimSpace(voiceBuffered("Hvem er du?", "Det er mig.")), "}") + who
+	for path, want := range map[string]string{voicePath: buffered, voiceStreamPath: strings.Join(lines, "\n") + "\n"} {
+		r := newTurnRig(t)
+		r.create()
+		r.setWorker(voiceWorker(200, buffered, lines))
+		rec := r.call("POST", path, convWinToken, voiceBody(), turnHeaders(convTestID, turnUserID))
+		if rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Fatalf("%s = %d %s", path, rec.Code, rec.Body.String())
+		}
+		if h := r.history(); len(h) != 2 || h[0]["content"] != "Hvem er du?" || h[1]["content"] != "Det er mig." {
+			t.Fatalf("%s: history = %v", path, h)
+		}
+	}
+}
+
 func TestVoiceWithoutHeadersIsUnchanged(t *testing.T) {
 	r := newTurnRig(t)
 	r.create()

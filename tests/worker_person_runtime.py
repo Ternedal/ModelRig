@@ -33,7 +33,6 @@ class PersonRuntimeTests(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.store = Path(self.dir.name) / "persons.json"
         os.environ[PERSONS_STORE_ENV] = str(self.store)
-        person_runtime._cache.update(path=None, mtime=None, registry=None)
 
     def tearDown(self) -> None:
         os.environ.pop(PERSONS_STORE_ENV, None)
@@ -77,6 +76,18 @@ class PersonRuntimeTests(unittest.TestCase):
         self.assertEqual(person["person_id"], pid)
         self.assertEqual(person["person_revision"], "person-r0001")
         self.assertEqual(person["personality_revision"], "personality-r0001")
+
+    def test_a_person_without_a_text_is_not_named(self) -> None:
+        self._activate_kaliv()
+        kept = json.loads(self.store.read_text(encoding="utf-8"))
+        everyone = kept["persons"]
+        for person in everyone.values() if isinstance(everyone, dict) else everyone:
+            for mind in person["personality_revisions"]:
+                mind.update(system_instructions=" ", default_language="", style_notes="\n")
+        self.store.write_text(json.dumps(kept), encoding="utf-8")
+        os.utime(self.store, (2_000_000_000, 2_000_000_000))
+        self.assertEqual(person_runtime.resolve_system_prompt("client persona"), ("client persona", None))
+        self.assertEqual(person_runtime.resolve_system_prompt(None), (None, None))
 
     def test_registry_changes_are_picked_up_without_restart(self) -> None:
         pid = self._activate_kaliv()
@@ -188,7 +199,6 @@ class PersonRuntimeTests(unittest.TestCase):
                 # The worker's own turns go on as before, with the client's text.
                 if name in ("cut", "chosen person gone", "active revision gone",
                             "without persons.0.active_person_revision"):
-                    person_runtime._cache.update(path=None, mtime=None, registry=None)
                     self.assertEqual(person_runtime.resolve_system_prompt("client"), ("client", None))
         self.store.unlink()
         self.store.mkdir()
@@ -216,7 +226,7 @@ class PersonRuntimeTests(unittest.TestCase):
         real = Path.read_text
 
         def refused(path, *args, **kwargs):
-            if str(path) == str(self.store):
+            if os.path.realpath(path) == os.path.realpath(self.store):  # on Windows the folder can have two names
                 raise PermissionError(13, "refused")
             return real(path, *args, **kwargs)
 
