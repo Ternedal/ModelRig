@@ -141,7 +141,7 @@ internal object RigRefusalText {
         "Rig'en afbrød svaret, fordi Ollama-låsen ikke er verificeret."
 
     const val EGRESS_LOCK_SAVE =
-        "Rig'en afviste at gemme i Viden, fordi Ollama-låsen ikke er verificeret. " +
+        "Rig'en afviste at gemme i Dokumenter, fordi Ollama-låsen ikke er verificeret. " +
             "Intet blev gemt."
 
     /**

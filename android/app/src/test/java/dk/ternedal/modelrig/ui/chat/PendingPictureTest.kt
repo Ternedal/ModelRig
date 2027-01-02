@@ -45,7 +45,7 @@ class PendingPictureTest {
             }
         }
         val line = compose.onNodeWithTag("line").getBoundsInRoot()
-        for (name in listOf("＋ Gem i Viden", "✕ Fjern")) {
+        for (name in listOf("＋ Til Dokumenter", "✕ Fjern")) {
             val b = compose.onNodeWithText(name).getBoundsInRoot()
             assertTrue("$name: $b in $line", b.left >= line.left && b.right <= line.right && b.bottom <= line.bottom)
             compose.onNodeWithText(name).performClick()
