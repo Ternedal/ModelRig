@@ -283,6 +283,7 @@ def mount_agent3(
             build_replan_preview_router(
                 replan_preview_service,
                 review_store=orchestrator.review_store,
+                access=task_access,
             ),
             dependencies=a_run_is_its_owners,
         )

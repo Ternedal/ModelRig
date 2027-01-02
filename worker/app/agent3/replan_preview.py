@@ -230,6 +230,11 @@ class ReplanPreviewService:
         preview_id = f"{internal_id}.{_payload_sha256(stored_payload)}"
         return preview_id, ttl, stored, proposal
 
+    def run_of(self, preview_id: str) -> str | None:
+        """The run that a preview would change, without using the preview up. None if there is no such preview."""
+        stored = self.preview_store.peek(_split_bound_preview_id(preview_id)[0])
+        return None if stored is None else StoredReplanPreview.from_json(stored).run_id
+
     def apply(self, preview_id: str) -> tuple[AgentRun, dict[str, Any], StoredReplanPreview]:
         # The public token binds the exact stored bytes reviewed by the client.
         # Consume the internal row first so a mismatch is still a terminal,

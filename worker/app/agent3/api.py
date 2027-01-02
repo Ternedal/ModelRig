@@ -313,6 +313,9 @@ def build_router(
         original = orchestrator.store.load(run_id)
         if original is None:
             raise HTTPException(status_code=404, detail="original run not found")
+        if access.is_task(run_id):
+            # The copy would be a run of the developer routes, that everybody may see, with what the task was asked in it.
+            raise HTTPException(status_code=409, detail="a task is not retried here; plan it again")
         caps = capability_provider(req, adapter)
         request = TurnRequest(
             message=original.request.message,
@@ -341,6 +344,12 @@ def build_router(
     @router.get("/runs")
     def list_runs(request: Request, limit: int = 50) -> dict[str, Any]:
         return {"runs": [_run_payload(run) for run in access.recent(request, limit)]}
+
+    @router.post("/runs/{run_id}/may-change")
+    def may_change(run_id: str) -> dict[str, bool]:
+        """Changes nothing. For the backend, which has things of its own to look at before it sends a confirmation on: the
+        guard answers first here as at every door, for who may not change it and for what is not there."""
+        return {"may_change": True}
 
     @router.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:

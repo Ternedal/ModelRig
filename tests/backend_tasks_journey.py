@@ -11,10 +11,12 @@ Run: python3 tests/backend_tasks_journey.py   (needs the backend at $MODELRIG_BI
 """
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,7 +31,7 @@ BIN = os.environ.get("MODELRIG_BIN", "/tmp/modelrig-server")
 MODEL = "qwen2.5-coder:7b"
 TASK = "/api/v1/experimental/agent3/task"
 RUNS = "/api/v1/experimental/agent3/runs"
-CONFIRM = {"step_id": "1", "digest": "a" * 64, "decision": "approve"}  # the backend looks at it first, and refuses less than this
+CONFIRMS = [{"step_id": "1", "digest": "a" * 64, "decision": what} for what in ("approve", "deny")] + [{}, {"approval_token": "x"}]  # the backend looks at these itself
 ASKED = "Vis riggens status for projekt Solsikke"
 
 passed = failed = 0
@@ -162,11 +164,11 @@ def journey(rig, folder):
         """Every door to a task, and whether each says what it says of one that is not there."""
         doors = [("GET", f"{TASK}/runs/%s"), ("POST", f"{TASK}/runs/%s/cancel"), ("GET", f"{RUNS}/%s"), ("GET", f"{RUNS}/%s/events"),
                  ("GET", f"{RUNS}/%s/capability-receipt"), ("GET", f"{RUNS}/%s/replans"), ("POST", f"{RUNS}/%s/cancel"), ("POST", f"{RUNS}/%s/retry"),
-                 ("POST", f"{RUNS}/%s/resume"), ("POST", f"{RUNS}/%s/confirm"), ("POST", f"{RUNS}/%s/replan-preview"), ("POST", f"{RUNS}/%s/answer-preview")]
+                 ("POST", f"{RUNS}/%s/resume"), *[("POST", f"{RUNS}/%s/confirm", body) for body in CONFIRMS], ("POST", f"{RUNS}/%s/replan-preview"), ("POST", f"{RUNS}/%s/answer-preview")]
         wrong = []
-        for method, door in doors:
-            one, none = (rig.got(method, door % which, token, None if method == "GET" else CONFIRM if door.endswith("confirm") else {}, headers) for which in (run, "nothing"))
-            if one != none or one[0] != 404:
+        for method, door, *body in doors:
+            one, none = (rig.got(method, door % which, token, None if method == "GET" else body[0] if body else {}, headers) for which in (run, "nothing"))
+            if one != none or one != (404, {"detail": "task run not found" if "/task/" in door else "run not found"}):
                 wrong.append((method, door, one, none))
         return wrong
 
@@ -179,6 +181,8 @@ def journey(rig, folder):
     mine = rig.ended(run, phone)
     check(mine["run"]["state"] == "completed", "the task runs on the rig and ends", mine["run"]["state"])
     check(run in listed(phone)[1], "its device has it in the list", listed(phone))
+
+    check(rig.got("POST", f"{RUNS}/{run}/retry", phone, {})[0] == 409 and len(listed(phone)[1]) == 1, "it is not copied into a run that everybody may see", listed(phone))
 
     print("== another device without the grant")
     check(not refused(run, pc), "every door says the same as for a task that is not there", refused(run, pc))
@@ -238,9 +242,26 @@ def journey(rig, folder):
     check(listed(pc) == (200, []), "nor in the list", listed(pc))
     check(rig.got("GET", f"{TASK}/runs/{run}", phone) == (200, mine), "the phone has it as before")
 
+    print("== when approvals are set up, as for writing")
+    rig.stop()
+    rig.env.update(KALIV_AGENT3_APPROVAL_REQUIRED="1", KALIV_AGENT3_APPROVAL_SECRET="journey-approval-secret-0123456789abcdef")
+    rig.start()
+    check(not refused(run, pc), "every door says the same then too", refused(run, pc))
+
     print("== the phone is paired again")
     again, _ = rig.pair("phone")
     check(not refused(run, again), "a new pairing is a new device: the old task is not its own", refused(run, again))
+
+    print("== the rig had its tasks from a version that did not write whose they were")
+    rig.stop()
+    with closing(sqlite3.connect(folder / "data" / "kaliv-agent3.db")) as db:
+        db.execute("DROP TABLE agent_run_owners")
+        db.commit()
+    give(["tasks"])
+    for who, token in (("the phone that began it", phone), ("another phone", again)):
+        check(not refused(run, token), f"{who} does not have it at any door", refused(run, token))
+        check(listed(token) == (200, []), "nor in the list", listed(token))
+    check(rig.got("GET", f"{TASK}/runs/{run}", pc) == (200, mine), "with the grant it is the same task, with its history", rig.got("GET", f"{TASK}/runs/{run}", pc))
 
 
 def main():

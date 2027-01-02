@@ -29,11 +29,16 @@ Under #2264, requirements in Ternedal/Kaliv#2, register entry J4 in #2541. Broug
 - **Who asks.** The backend says it after the token is checked, in two headers of its own that are never copied from a
   client, and reads the grant for each request. The task surface is only asked of a worker on the same machine.
 - **Without it the answer is 404**, the same as for a task that is not there, at every door and whatever was sent.
-- **Every door.** The developer routes for runs have the same rule for a task with an owner, in the list as well. Runs of
-  their own have no owner, and are as they were.
-- **A plan is started by the device that made it.** Another one cannot start it, and does not use it up by trying.
-- **A task from before this has no owner that is known.** It can be seen on the task surface only with the grant, also by
-  the device that started it. Nobody's is guessed, also not from who has its id or its plan's.
+- **Every door.** The developer routes for runs have the same rule for a task, in the list as well. Runs of their own are
+  not tasks, and are as they were. A change to a task's plan (`replan-previews/…/apply`) is refused before it is used up.
+  The backend looks at a confirmation only after the worker has said that the device may change that run.
+- **A task is not retried on the developer routes**, also not by its own device (409): the copy would be a run that
+  everybody may see, with what the task was asked in it. Plan it again.
+- **A plan is started by the device that made it.** Another one cannot start it, does not use it up by trying, and has the
+  same answer as for a plan that is not there, however the rig is just then.
+- **A task from before this has no owner that is known.** It can be seen, at any door, only with the grant, also by the
+  device that started it. Nobody's is guessed, also not from who has its id or its plan's. When the worker starts, it
+  writes down which runs are tasks without a known owner: those whose history says it, and those that a plan had begun.
 - **When the rig is upgraded to this:**
 
   | What the older version left | What becomes of it |
@@ -51,7 +56,7 @@ What is already sent when a grant is taken back cannot be called back; the next 
 | M1b | The operator gives and takes back `tasks` on the rig, as with conversations: own switch, loopback, admin key, audited | The owner's yes (decision A) |
 | M1c | `GET …/agent3/task/runs`: the tasks the device may see. Id, revision, state and time, and **not** what was asked. In pages | The owner's yes (decision B) |
 | M2 | Both apps: the list, open a task from another device with its history, stop it, and say why if access is missing | M1c. The look with Experience |
-| M3 | The journey through the real processes, `tests/backend_tasks_journey.py`. There now: two devices, the rig killed in the middle of a task, the grant given and taken back, a phone that is paired again. Left: the grant by the operator's way, the list, the apps, an old rig database | M1b, M1c, M2 |
+| M3 | The journey through the real processes, `tests/backend_tasks_journey.py`. There now: two devices, the rig killed in the middle of a task, the grant given and taken back, a phone that is paired again, tasks without a known owner. Left: the grant by the operator's way, the list, the apps | M1b, M1c, M2 |
 | M4 | The steps for the rig day, and `tasks` in the trial kit | M2, M3, Foundation |
 
 **Decisions**

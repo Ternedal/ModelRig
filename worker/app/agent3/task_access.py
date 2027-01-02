@@ -45,14 +45,15 @@ class TaskAccess:
 
     def may(self, run_id: str, request: Request, *, task_surface: bool = False) -> bool:
         owner, who = self._store.owner(run_id), caller_of(request)
-        if owner is None:
-            # A run from before this, or one of the developer routes' own. The task surface does not know whose it is, and
-            # shows it only to who may see all. The developer routes are as they were.
-            return who.all_tasks if task_surface else True
-        if who.device == owner:
+        if owner is None:  # not a task: the developer routes' own, and they are as they were
+            return not task_surface
+        if owner and who.device == owner:
             return True
         see_or_stop = request.method == "GET" or request.url.path.endswith("/cancel")
         return who.all_tasks and see_or_stop
+
+    def is_task(self, run_id: str) -> bool:
+        return self._store.owner(run_id) is not None
 
     def recent(self, request: Request, limit: int) -> list[AgentRun]:
         """For the developer routes' list: what [may] allows to be seen there, and as many of them as are asked for."""
@@ -65,7 +66,7 @@ class TaskAccess:
         grant. Else the answer is another than "refused", which the apps take for the end of it."""
         if run_id is None or self._store.load(run_id) is None:
             raise HTTPException(status_code=409, detail={"reason": "task_start_refused"})
-        if not self.may(run_id, request, task_surface=True):
+        if not caller_of(request).all_tasks:
             raise HTTPException(status_code=409, detail={"reason": "task_owner_unknown"})
 
     def _hidden(self, request: Request, *, task_surface: bool = False) -> bool:

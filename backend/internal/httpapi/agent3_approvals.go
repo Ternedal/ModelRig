@@ -144,6 +144,7 @@ func (s *server) readAgent3WorkerJSON(
 	ctx context.Context,
 	requestID string,
 	path string,
+	caller map[string]string,
 	dst any,
 ) error {
 	if s.Worker == nil || !scheduleWorkerIsLoopback(s.Worker.BaseURL) {
@@ -155,6 +156,9 @@ func (s *server) readAgent3WorkerJSON(
 	}
 	if requestID != "" {
 		req.Header.Set("X-Request-ID", requestID)
+	}
+	for name, value := range caller {
+		req.Header.Set(name, value)
 	}
 	client := &http.Client{Timeout: s.Cfg.RequestTimeout}
 	resp, err := client.Do(req)
@@ -188,11 +192,15 @@ func (s *server) currentAgent3ApprovalTerms(
 	}
 	escapedRunID := url.PathEscape(runID)
 	requestID := r.Header.Get("X-Request-ID")
+	caller, ok := agent3CallerHeaders(r)
+	if !ok {
+		return agent3ApprovalStep{}, 0, 0, errors.New("no authenticated device")
+	}
 	var envelope agent3RunEnvelope
 	if err := s.readAgent3WorkerJSON(
 		r.Context(), requestID,
 		"/experimental/agent3/runs/"+escapedRunID,
-		&envelope,
+		caller, &envelope,
 	); err != nil {
 		return agent3ApprovalStep{}, 0, 0, err
 	}
@@ -226,7 +234,7 @@ func (s *server) currentAgent3ApprovalTerms(
 	if err := s.readAgent3WorkerJSON(
 		r.Context(), requestID,
 		"/experimental/agent3/runs/"+escapedRunID+"/replans",
-		&replans,
+		caller, &replans,
 	); err != nil {
 		return agent3ApprovalStep{}, 0, 0, err
 	}
@@ -294,6 +302,9 @@ func issueAgent3ApprovalToken(
 }
 
 func (s *server) handleAgent3ApprovalConfirm(w http.ResponseWriter, r *http.Request) {
+	if !s.agent3MayChange(w, r) {
+		return
+	}
 	body, err := readAgent3ApprovalBody(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

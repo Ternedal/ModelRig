@@ -173,9 +173,14 @@ class PlanStore:
 
     def device_of(self, plan_id: str) -> str | None:
         """The device that made the plan, empty if the plan does not say, and None if there is no such plan."""
+        payload = self.peek(plan_id)
+        return None if payload is None else _device_in(payload)
+
+    def peek(self, plan_id: str) -> str | None:
+        """What is stored, also if it is used or too old. It gives no right to anything."""
         with self._lock, self._connection() as connection:
             row = connection.execute("SELECT payload FROM agent_plans WHERE id=?", (plan_id,)).fetchone()
-        return None if row is None else _device_in(row[0])
+        return None if row is None else str(row[0])
 
     def starts_without_a_device(self) -> tuple[tuple[str, str | None], ...]:
         """Plan and run of each start that was begun and not accepted, by a version that did not write whose it was."""

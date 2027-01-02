@@ -206,11 +206,13 @@ def _reconcile_terminal_start_recovery(
             continue
 
 
-def _refuse_starts_without_a_device(orchestrator: Agent3Orchestrator, plan_store: PlanStore) -> None:
+def _settle_what_has_no_owner(orchestrator: Agent3Orchestrator, plan_store: PlanStore) -> None:
     """When the worker starts after an upgrade: a start that an older version began, and that had not become a task when it
     ended, never will: nobody knows whose it would be. It is refused, and not left pending for ever. One that did become
-    a task is left as it is."""
-    for plan_id, run_id in plan_store.starts_without_a_device():
+    a task is left as it is, and is known as a task from now on, at every door."""
+    begun = plan_store.starts_without_a_device()
+    orchestrator.store.mark_tasks_without_an_owner([run_id for _plan_id, run_id in begun if run_id is not None])
+    for plan_id, run_id in begun:
         if run_id is None or orchestrator.store.load(run_id) is None:
             plan_store.mark_start_refused(plan_id)
 
@@ -245,7 +247,7 @@ def build_task_surface_router(
     turn_router = StrictTurnRouter()
     _reconcile_terminal_start_recovery(orchestrator, plan_store)
     if access is not None:
-        _refuse_starts_without_a_device(orchestrator, plan_store)
+        _settle_what_has_no_owner(orchestrator, plan_store)
 
     def capability_receipt(template: AgentRun) -> dict[str, Any] | None:
         if capability_graph_provider is None:
@@ -806,12 +808,13 @@ def build_task_surface_router(
     @router.post("/plans/{plan_id}/start", status_code=202)
     def start(plan_id: str, request_from: Request) -> dict[str, Any]:
         if access is not None:
-            # Another device's plan is not there, and is not used up by being asked for.
+            # Another device's plan is not there, and is not used up by being asked for. One that is not there is refused
+            # here too, before anything that depends on how the rig is just now could make the two differ.
             device, whose = access.device(request_from), plan_store.device_of(plan_id)
             if whose == "":
                 begun = plan_store.start_recovery(plan_id)
                 access.start_from_before(begun[1] if begun else None, request_from)
-            elif whose not in (None, device):
+            elif whose != device:
                 raise HTTPException(status_code=409, detail={"reason": "task_start_refused"})
         return start_plan(plan_id)
 

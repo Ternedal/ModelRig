@@ -1,4 +1,5 @@
 """Whose a task is, and who may see and stop it (Unified U3, docs/system/UNIFIED_U3_TASK_CONTINUITY.md)."""
+import hashlib
 import os
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from app.agent3.integration import V2ToolAdapter  # noqa: E402
 from app.agent3.plan_store import PlanStore  # noqa: E402
 from app.agent3.planner import TypedPlanner  # noqa: E402
 from app.agent3.production_mount import close_agent3, mount_agent3  # noqa: E402
+from app.agent3.replan_preview import StoredReplanPreview  # noqa: E402
 from app.agent3.task_access import ALL_TASKS, DEVICE_HEADER, TASKS_HEADER, TaskAccess  # noqa: E402
 from app.agent3.task_surface import TaskExecutionPool, build_task_surface_router  # noqa: E402
 
@@ -48,11 +50,14 @@ class Gate:
 
 
 def readiness():
-    return {
+    return dict(READY)
+
+
+READY = {
         "selected_surface": "agent3_readonly", "candidate_surface": "agent3_readonly", "fallback_surface": "agent2", "eligible_for_task_ui": True,
         "operator_enabled": True, "normal_chat_route_unchanged": True, "production_activation": False, "reason": "agent3_readonly_selected", "reasons": [],
         "pilot": {"report_sha256": "a" * 64, "candidate_git_sha": "b" * 40}, "rig_validation": {"report_sha256": "c" * 64},
-    }
+}
 
 
 class Rig:
@@ -156,6 +161,20 @@ class Access(unittest.TestCase):
         refused = self.ask("POST", f"/plans/{plan}/start", PC_ALL)
         self.assertEqual((refused.status_code, run in refused.text), (409, False))
 
+    def test_another_devices_plan_is_refused_as_one_that_is_not_there_however_the_rig_is(self):
+        plan = self.plan(PHONE)
+        def answers(who):
+            return [(answer.status_code, answer.json()) for answer in (self.ask("POST", f"/plans/{which}/start", who) for which in (plan, "nothing"))]
+        refused = (409, {"detail": {"reason": "task_start_refused"}})
+        for how, rig in (("as it is", mock.patch.object(self.rig.pool, "reserve", self.rig.pool.reserve)), ("full", mock.patch.object(self.rig.pool, "reserve", lambda: False)),
+                         ("not ready", mock.patch.dict(READY, {"selected_surface": "agent2", "eligible_for_task_ui": False}))):
+            with self.subTest(how), rig:
+                for who in (PC, PC_ALL):
+                    self.assertEqual(answers(who), [refused, refused])
+                if how != "as it is":  # its own device is told how the rig is, and the plan is not used up by it
+                    self.assertNotEqual(self.ask("POST", f"/plans/{plan}/start", PHONE).status_code, 202)
+        self.assertEqual(self.ask("POST", f"/plans/{plan}/start", PHONE).status_code, 202)
+
     def test_it_is_never_there_without_its_owner(self):
         """Also if the start is cut off right after the owner, or right after the task, is written."""
         for where in ("save_with_event", "event"):
@@ -178,6 +197,7 @@ class Access(unittest.TestCase):
         self.done(run, PHONE)
         self.rig.store._conn.execute("DELETE FROM agent_run_owners")
         self.rig.store._conn.commit()
+        self.upgraded()
         self.assertEqual([self.ask("GET", f"/runs/{run}", who).status_code for who in (PHONE, PC, NOBODY, PC_ALL)], [404, 404, 404, 200])
 
     def upgraded(self):
@@ -205,7 +225,7 @@ class Access(unittest.TestCase):
         self.assertEqual(self.ask("POST", f"/plans/{plan}/start", NOBODY).status_code, 403)
         for again in (self.ask("POST", f"/plans/{plan}/start", PC_ALL), self.ask("GET", f"/runs/{run}", PC_ALL)):
             self.assertEqual({name: again.json()[name] for name in ("task_id", "revision", "events", "run")}, {name: before[name] for name in ("task_id", "revision", "events", "run")})
-        self.assertIsNone(self.rig.store.owner(run))  # and it is still nobody's
+        self.assertEqual(self.rig.store.owner(run), "")  # and it is still nobody's
         # A plan that was not started is not started now, by anybody.
         for who in (PHONE, PC_ALL):
             self.assertEqual(self.ask("POST", f"/plans/{unstarted}/start", who).json()["detail"], {"reason": "task_start_refused"})
@@ -231,7 +251,7 @@ class Access(unittest.TestCase):
                 else:
                     self.assertEqual((answer.status_code, answer.json()["task_id"]), (202, left[0]))
                     self.assertEqual(self.done(left[0], PC_ALL)["run"]["state"], RunState.COMPLETED.value)
-                    self.assertIsNone(self.rig.store.owner(left[0]))
+                    self.assertEqual(self.rig.store.owner(left[0]), "")
 
     def test_a_read_that_was_cut_off_by_the_upgrade_goes_on_in_the_same_task(self):
         self.older()
@@ -247,12 +267,19 @@ class Access(unittest.TestCase):
 
     def test_a_task_does_not_change_hands(self):
         run = self.started(PHONE)
-        self.assertRaises(ValueError, self.rig.store.set_owner, run, "pc")
+        for other in ("pc", ""):
+            self.assertRaises(ValueError, self.rig.store.set_owner, run, other)
         self.assertEqual(self.rig.store.owner(run), "phone")
 
 
 class EveryDoor(unittest.TestCase):
     """The whole surface as the worker mounts it: every route with a run in its path, and the list."""
+
+    def mounted(self):
+        app = FastAPI()
+        self.assertTrue(mount_agent3(app))
+        self.addCleanup(close_agent3, app)
+        self.app, self.store, self.client = app, app.state.agent3_orchestrator.store, TestClient(app)
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -261,10 +288,7 @@ class EveryDoor(unittest.TestCase):
         patch = mock.patch.dict(os.environ, {**env, "KALIV_DATA_DIR": folder.name, "KALIV_AGENT3_ENABLED": "1"}, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
-        self.app = FastAPI()
-        self.assertTrue(mount_agent3(self.app))
-        self.addCleanup(close_agent3, self.app)
-        self.store, self.client = self.app.state.agent3_orchestrator.store, TestClient(self.app)
+        self.mounted()
         self.task, self.other = self.run_of("phone"), self.run_of(None)
 
     def run_of(self, owner):
@@ -300,6 +324,81 @@ class EveryDoor(unittest.TestCase):
                     with self.subTest(f"{method} {path} {body} {who}"):
                         hidden, missing = (self.client.request(method, path.replace("{run_id}", run), headers=who, json=body) for run in (self.task, "nothing"))
                         self.assertEqual((hidden.status_code, hidden.json()), (missing.status_code, missing.json()))
+
+    def test_every_route_without_a_run_in_its_path_is_one_that_was_thought_of(self):
+        """The guard cannot see them. A new one is put in here when it is known that it does not reach another's task."""
+        prefix = "/experimental/agent3"
+        known = {  # what keeps each from it
+            "/runs": "the list has only what may be seen", "/replan-previews/{preview_id}/apply": "asks who may change its run", "/task/plan": "makes one's own",
+            "/task/plans/{plan_id}/start": "a plan is its device's", "/plan": "the developer's own", "/plans/{plan_id}/start": "the developer's own, in a store of their own",
+            "/status": "no run", "/capabilities": "no run", "/task-readiness": "no run"}
+        routes = {path.removeprefix(prefix) for path in self.app.openapi()["paths"] if path.startswith(prefix) and "{run_id}" not in path}
+        self.assertEqual({path for path in routes if not path.startswith("/memory")}, set(known))
+
+    def left_by_an_older_version(self):
+        """Three ended runs without an owner: a task, a task cut off before its history said so, and the developer's own.
+        Then the rig is upgraded, and again."""
+        bound, cut_off, own = (self.run_of(None) for _ in range(3))
+        self.store.event(bound, "task_surface_bound", {"surface": "agent3_readonly"})
+        plans = self.app.state.agent3_task_plan_store
+        plan = plans.save('{"no": "device"}')[0]
+        plans.claim_task_start(plan, cut_off, "{}")
+        for _ in range(2):
+            close_agent3(self.app)
+            self.mounted()
+        return bound, cut_off, own
+
+    def test_an_older_versions_task_is_not_one_of_the_developers_runs(self):
+        bound, cut_off, own = self.left_by_an_older_version()
+        self.assertEqual([self.store.owner(run) for run in (bound, cut_off, own, self.task)], ["", "", None, "phone"])
+        for method, path in self.doors():
+            see_or_stop = method == "GET" or path.endswith("/cancel")
+            for run in (bound, cut_off):
+                for who in (NOBODY, {DEVICE_HEADER: "", TASKS_HEADER: ALL_TASKS}, PHONE, PC) + (() if see_or_stop else (PC_ALL,)):
+                    with self.subTest(f"{method} {path} {who}"):
+                        hidden, missing = (self.client.request(method, path.replace("{run_id}", which), headers=who, json={}) for which in (run, "nothing"))
+                        self.assertEqual((hidden.status_code, hidden.json()), (404, missing.json()))
+        for who, sees in ((NOBODY, {own, self.other}), (PC, {own, self.other}), (PHONE, {own, self.other, self.task}), (PC_ALL, {own, self.other, self.task, bound, cut_off})):
+            self.assertEqual({run["id"] for run in self.client.get(RUNS, headers=who).json()["runs"]}, sees, who)
+        for _ in range(3):
+            self.store.save(self.store.load(bound))  # the latest, and takes no room
+        self.assertEqual(len(self.client.get(RUNS, headers=PC, params={"limit": 2}).json()["runs"]), 2)
+        self.assertEqual(self.client.get(f"{RUNS}/{bound}", headers=PC_ALL).status_code, 200)
+        self.assertEqual([self.client.get(f"{RUNS}/{own}", headers=who).status_code for who in (NOBODY, PC)], [200, 200])
+
+    def test_a_replan_is_applied_only_by_who_may_change_the_task(self):
+        """And nobody else uses the preview up."""
+        previews = self.app.state.agent3_replan_preview_service
+        def preview(run):
+            stored = StoredReplanPreview(run_id=run, before_digest="a" * 64, revision=0, replan_count=0, rationale="why", prompt_sha256="b" * 64, model=None, window_start=0, window_end=0,
+                                         removable_step_ids=(), immutable_prefix_ids=(), immutable_tail_ids=(), steps=()).to_json()
+            return f"{previews.preview_store.save(stored)[0]}.{hashlib.sha256(stored.encode()).hexdigest()}"
+        def apply(which, who):
+            answer = self.client.post(f"/experimental/agent3/replan-previews/{which}/apply", headers=who)
+            return answer.status_code, answer.json()
+        bound, _cut_off, own = self.left_by_an_older_version()
+        previews = self.app.state.agent3_replan_preview_service
+        missing = "nothing." + "a" * 64
+        for run, may, may_not in ((self.task, PHONE, (NOBODY, PC, PC_ALL)), (bound, None, (NOBODY, PHONE, PC, PC_ALL)), (own, PC, ())):
+            which = preview(run)
+            used = mock.patch.object(previews.preview_store, "consume", wraps=previews.preview_store.consume)
+            with self.subTest(run), used as consumed:
+                for who in may_not:
+                    self.assertEqual(apply(which, who), (409, {"detail": "plan not found"}))
+                consumed.assert_not_called()
+                if may:
+                    self.assertIn("stale", apply(which, may)[1]["detail"])  # it got as far as the run
+                    self.assertIn("used", apply(which, may)[1]["detail"])
+                    for who in may_not:  # also now
+                        self.assertEqual(apply(which, who), apply(missing, who))
+
+    def test_a_task_is_not_copied_into_a_run_that_everybody_may_see(self):
+        before = len(self.store.recent(200))
+        answer = self.client.post(f"{RUNS}/{self.task}/retry", headers=PHONE, json={})
+        self.assertEqual((answer.status_code, answer.json()), (409, {"detail": "a task is not retried here; plan it again"}))
+        self.assertEqual(len(self.store.recent(200)), before)
+        self.assertEqual(self.client.post(f"{RUNS}/{self.other}/retry", headers=PC, json={}).status_code, 200)  # a run of their own is
+        self.assertEqual(len(self.store.recent(200)), before + 1)
 
     def test_the_surface_is_mounted_with_it(self):
         answer = self.client.post(f"{TASK}/plan", headers=NOBODY, json={"message": "status"})

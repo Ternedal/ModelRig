@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"net/http"
 
 	"modelrig/internal/proxy"
@@ -40,6 +41,38 @@ func (s *server) forwardAgent3Run(w http.ResponseWriter, r *http.Request, to *pr
 		return
 	}
 	to.ForwardWithHeaders(w, r, target, headers)
+}
+
+// heldAnswer keeps an answer from the worker until it is known if it is for the client.
+type heldAnswer struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (a *heldAnswer) Header() http.Header         { return a.header }
+func (a *heldAnswer) WriteHeader(code int)        { a.code = code }
+func (a *heldAnswer) Write(b []byte) (int, error) { return a.body.Write(b) }
+
+// agent3MayChange asks the worker, which alone knows whose a task is, whether who
+// asks may change this run. If not, or if it is not there, or the worker cannot be
+// asked, the client has the worker's answer. For a handler that looks at anything
+// itself before it forwards: else its own refusals would come before "not found".
+func (s *server) agent3MayChange(w http.ResponseWriter, r *http.Request) bool {
+	asked := r.Clone(r.Context())
+	asked.Method, asked.Body, asked.ContentLength = http.MethodPost, http.NoBody, 0
+	asked.URL.RawQuery = ""
+	answer := &heldAnswer{header: http.Header{}, code: http.StatusOK}
+	s.forwardAgent3Run(answer, asked, s.Worker, agent3RunTarget(asked, "/may-change"))
+	if answer.code == http.StatusOK {
+		return true
+	}
+	for name, values := range answer.header {
+		w.Header()[name] = values
+	}
+	w.WriteHeader(answer.code)
+	_, _ = w.Write(answer.body.Bytes())
+	return false
 }
 
 // forwardAgent3Task is the same for the task surface. There the worker trusts the

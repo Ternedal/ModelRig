@@ -430,24 +430,34 @@ class AgentRunStore:
             "BEGIN SELECT RAISE(ABORT, 'agent_events.run_id is immutable'); END"
         )
         # Whose task it is (U3): the paired device that planned it. Beside the run and not in it, so that no answer, event or
-        # copy of a run carries it. A run without a row has no owner that is known.
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS agent_run_owners (run_id TEXT PRIMARY KEY, device_id TEXT NOT NULL CHECK (device_id <> ''))"
-        )
+        # copy of a run carries it. An empty name: a task, and nobody knows whose. No row: not a task, but the developer
+        # routes' own run.
+        self._conn.execute("CREATE TABLE IF NOT EXISTS agent_run_owners (run_id TEXT PRIMARY KEY, device_id TEXT NOT NULL)")
         self._conn.commit()
 
     def owner(self, run_id: str) -> str | None:
+        """Whose task it is, empty if that is not known, and None if it is not a task."""
         with self._lock:
             row = self._conn.execute("SELECT device_id FROM agent_run_owners WHERE run_id=?", (run_id,)).fetchone()
         return row[0] if row else None
 
     def set_owner(self, run_id: str, device_id: str) -> None:
         """Once. A task does not change hands."""
+        if not device_id:
+            raise ValueError("a task belongs to a device")
         with self._lock:
             self._conn.execute("INSERT OR IGNORE INTO agent_run_owners VALUES (?,?)", (run_id, device_id))
             self._conn.commit()
             if self.owner(run_id) != device_id:
                 raise ValueError("the task belongs to another device")
+
+    def mark_tasks_without_an_owner(self, begun: Iterable[str]) -> None:
+        """A version that did not write whose a task was has left tasks that look like the developer routes' own runs. Each
+        says in its history that it is a task, but for one that was cut off before that: [begun] are those the plans know of."""
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO agent_run_owners SELECT DISTINCT run_id, '' FROM agent_events WHERE kind = 'task_surface_bound'")
+            self._conn.executemany("INSERT OR IGNORE INTO agent_run_owners SELECT id, '' FROM agent_runs WHERE id = ?", [(run_id,) for run_id in begun])
+            self._conn.commit()
 
     def save(self, run: AgentRun) -> None:
         run.updated_at = time.time()
@@ -465,12 +475,12 @@ class AgentRunStore:
         return AgentRun.from_json(row[0]) if row else None
 
     def recent(self, limit: int = 50, *, only_for: str | None = None) -> list[AgentRun]:
-        """The latest. With [only_for], the latest of those that have no owner or belong to that device (an empty name is
-        nobody's): chosen before the limit, so that tasks that may not be seen take no room from runs that may."""
+        """The latest. With [only_for], the latest of those that are not tasks or are that device's (an empty name is no
+        device): chosen before the limit, so that tasks that may not be seen take no room from runs that may."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT payload FROM agent_runs LEFT JOIN agent_run_owners ON run_id = id "
-                "WHERE ?1 IS NULL OR device_id IS NULL OR device_id = ?1 ORDER BY updated_at DESC LIMIT ?2",
+                "WHERE ?1 IS NULL OR device_id IS NULL OR (device_id = ?1 AND device_id <> '') ORDER BY updated_at DESC LIMIT ?2",
                 (only_for, max(1, min(limit, 200))),
             ).fetchall()
         return [AgentRun.from_json(row[0]) for row in rows]
