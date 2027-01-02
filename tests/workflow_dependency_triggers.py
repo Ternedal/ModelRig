@@ -127,14 +127,15 @@ def events(on: list[str]) -> dict[str, list[str]]:
     if on[0] != "on:":
         raise Odd(f"started in another way: {on[0]!r}")
     found: dict[str, list[str]] = {}
+    below: list[str] | None = None  # the lines under the last event
     for line in on[1:]:
-        if line.startswith("    ") and found:
-            found[event[1]].append(line)
+        if line.startswith("    ") and below is not None:
+            below.append(line)
             continue
         event = EVENT.fullmatch(line)
         if not event or event[1] in found:
             raise Odd(f"started in another way: {line!r}")
-        found[event[1]] = []
+        below = found[event[1]] = []
     return found
 
 
