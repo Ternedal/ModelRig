@@ -42,7 +42,7 @@ class ChatScreen2ScreenshotTest {
     private fun Screen2() {
         Column(Modifier.fillMaxSize().background(KalivTheme.colors.background)) {
             Spacer(Modifier.height(12.dp))
-            ChatConversationTopBar(title = "Underventil i \u00f8l", onMenu = {}, onOverflow = {})
+            ChatConversationTopBar(title = "Underventil i \u00f8l", leading = Leading("Åbn menu", dk.ternedal.modelrig.R.drawable.ic_kaliv_menu) {}, onOverflow = {})
             ChatChipRow(modelLabel = "qwen3:14b", onModel = {}, onRag = {}, onTools = {}, ragActive = true)
             Column(
                 Modifier.weight(1f).fillMaxWidth().padding(horizontal = 17.dp),

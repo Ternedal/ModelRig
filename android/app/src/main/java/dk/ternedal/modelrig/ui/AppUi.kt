@@ -82,6 +82,16 @@ import dk.ternedal.modelrig.ui.chat.CapabilitiesSheet
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.graphicsLayer
 import dk.ternedal.modelrig.ui.components.kalivScreenInsets
+import dk.ternedal.modelrig.ui.chat.ConversationsOverChat
+import dk.ternedal.modelrig.ui.chat.ConversationsPane
+import dk.ternedal.modelrig.ui.chat.KalivMenuDrawer
+import dk.ternedal.modelrig.ui.chat.KalivMenuItem
+import dk.ternedal.modelrig.ui.chat.KalivRail
+import dk.ternedal.modelrig.ui.chat.Leading
+import dk.ternedal.modelrig.ui.chat.Panes
+import dk.ternedal.modelrig.ui.chat.kalivMenuFooter
+import dk.ternedal.modelrig.ui.chat.kalivMenuItems
+import androidx.compose.ui.semantics.clearAndSetSemantics
 
 @Composable
 fun AppUi(
@@ -102,7 +112,8 @@ fun AppUi(
         var screen by remember { mutableStateOf(Screen.Splash) }
         // conversation to open in ChatScreen; null = start fresh / latest
         var openConvId by remember { mutableStateOf(db.latestConversationId()) }
-        val draft = remember { ChatDraft() }
+        var draft by remember { mutableStateOf(ChatDraft()) }
+        val place = remember { dk.ternedal.modelrig.ui.chat.ChatPlace() }
         // Et scannet link lever her, så det overlever navigationen tilbage
         // fra skanneren til parringskortet.
         var scannedLink by remember { mutableStateOf<dk.ternedal.modelrig.net.PairingLink?>(null) }
@@ -174,33 +185,32 @@ fun AppUi(
                     onLookForUpdate = { lookForUpdate = true; screen = Screen.Chat },
                     onChosen = { draft.choose(it) },
                 )
-                Screen.Chat -> ChatScreen(
-                    store, db, openConvId, draft,
-                    shared = shared,
-                    sharedTruncated = sharedTruncated,
-                    cloudModelTick = cloudModelTick,
-                    lookForUpdate = lookForUpdate,
-                    onLookedForUpdate = { lookForUpdate = false },
-                    onOpenSettings = { screen = Screen.Setup },
-                    onOpenConversations = { screen = Screen.Convos },
-                    onOpenModels = { screen = Screen.Models },
-                    onOpenRigStatus = { screen = Screen.RigStatus },
-                    onOpenDevices = { screen = Screen.Devices },
-                    onOpenMemories = { screen = Screen.Memories },
-                    onOpenKnowledge = { screen = Screen.Knowledge },
-                    onOpenAudit = { screen = Screen.Audit },
-                    onOpenSchedules = { screen = Screen.Schedules },
-                    onOpenCloudPicker = { screen = Screen.CloudPicker },
-                    onOpenVoiceCloudPicker = { screen = Screen.VoiceCloudPicker },
-                    onConvChanged = { openConvId = it },
-                )
+                Screen.Chat -> ChatAndPanes(
+                    store, db, openConvId, draft, place,
+                    onConversation = { id, itsDraft -> place.another(); openConvId = id; draft = itsDraft },
+                    onScreen = { screen = it },
+                ) { leading ->
+                    ChatScreen(
+                        store, db, openConvId, draft, place,
+                        leading = leading,
+                        shared = shared,
+                        sharedTruncated = sharedTruncated,
+                        cloudModelTick = cloudModelTick,
+                        lookForUpdate = lookForUpdate,
+                        onLookedForUpdate = { lookForUpdate = false },
+                        onOpenCloudPicker = { screen = Screen.CloudPicker },
+                        onOpenVoiceCloudPicker = { screen = Screen.VoiceCloudPicker },
+                        onConvChanged = { openConvId = it },
+                        onConvGone = { gone -> if (openConvId == gone) openConvId = null },
+                    )
+                }
                 Screen.Convos -> ConversationsScreen(
                     db,
                     store = store,
                     activeConvId = openConvId,
-                    onOpen = { if (it != openConvId) draft.clear(); openConvId = it; screen = Screen.Chat },
-                    onNew = { draft.clear(); openConvId = null; screen = Screen.Chat },
-                    onActiveDeleted = { draft.clear(); openConvId = null },
+                    onOpen = { place.another(); if (it != openConvId) draft.clear(); openConvId = it; screen = Screen.Chat },
+                    onNew = { place.another(); draft.clear(); openConvId = null; screen = Screen.Chat },
+                    onActiveDeleted = { place.another(); draft.clear(); openConvId = null },
                     onBack = { screen = Screen.Chat },
                 )
                 Screen.Models -> ModelsScreen(store, onChosen = { draft.chooseModel(it) }, onBack = { screen = Screen.Chat })
@@ -239,6 +249,109 @@ fun AppUi(
                     onPicked = { cloudModelTick++; screen = Screen.Chat },
                     onBack = leavePicker,
                 )
+            }
+        }
+    }
+}
+
+/** The chat, and what there is room for beside it (U5-V7c). On a phone that is nothing. */
+@Composable
+private fun ChatAndPanes(
+    store: TokenStore,
+    db: ChatDb,
+    openConvId: Long?,
+    draft: ChatDraft,
+    place: dk.ternedal.modelrig.ui.chat.ChatPlace,
+    onConversation: (Long?, ChatDraft) -> Unit,
+    onScreen: (Screen) -> Unit,
+    chat: @Composable (Leading?) -> Unit,
+) {
+    val context = LocalContext.current
+    var chatNumber by remember { mutableStateOf(0) }
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val panes = Panes.of(config.screenWidthDp, config.screenHeightDp, config.fontScale)
+    // The list is there from the start where there is room for it beside the chat.
+    var listOpen by remember(panes) { mutableStateOf(panes == Panes.THREE) }
+    val showConversations = { if (panes == Panes.ONE) onScreen(Screen.Convos) else listOpen = !listOpen }
+    val goTo: (KalivMenuItem) -> Unit = { item ->
+        place.menuOpen = false
+        when (item) {
+            KalivMenuItem.CHAT -> Unit
+            KalivMenuItem.CONVERSATIONS -> showConversations()
+            KalivMenuItem.DOCUMENTS -> onScreen(Screen.Knowledge)
+            KalivMenuItem.MEMORY -> onScreen(Screen.Memories)
+            // Read-only, and the rig decides what is in it.
+            KalivMenuItem.TASKS -> context.startActivity(
+                Intent(context, dk.ternedal.modelrig.MainActivity::class.java)
+                    .putExtra(dk.ternedal.modelrig.MainActivity.EXTRA_AGENT3_TASK, true),
+            )
+            KalivMenuItem.PLANS -> onScreen(Screen.Schedules)
+            // Says itself when the rig does not have it on.
+            KalivMenuItem.MEDIA -> context.startActivity(MediaEntry.intent(context))
+            KalivMenuItem.MODELS -> onScreen(Screen.Models)
+            KalivMenuItem.RIG_STATUS -> onScreen(Screen.RigStatus)
+            KalivMenuItem.DEVICES -> onScreen(Screen.Devices)
+            KalivMenuItem.AUDIT -> onScreen(Screen.Audit)
+            KalivMenuItem.SETTINGS -> onScreen(Screen.Setup)
+        }
+    }
+    // Another conversation is a new chat, as when one comes to it from the list on the phone:
+    // what was going on in the first one is left there.
+    val openFromList: (Long?) -> Unit = { id ->
+        if (panes == Panes.RAIL) listOpen = false
+        if (id != openConvId) { onConversation(id, ChatDraft()); chatNumber++ }
+        // The same one: it may have got more from another device. Not under an answer on its way.
+        else if (id != null && !place.atWork()) { place.leave(); place.another(); chatNumber++ }
+    }
+    val list: @Composable () -> Unit = {
+        ConversationsScreen(
+            db,
+            store = store,
+            activeConvId = openConvId,
+            onOpen = { openFromList(it) },
+            onNew = { openFromList(null) },
+            onActiveDeleted = { onConversation(null, ChatDraft()); chatNumber++ },
+            // Another device deleted it while one may be writing here: the words are kept.
+            onActiveGone = { place.leave(); onConversation(null, draft.goOn()); chatNumber++ },
+            onBack = { listOpen = false },
+            pane = true,
+        )
+    }
+    val leading = when {
+        panes == Panes.ONE -> Leading("Åbn menu", R.drawable.ic_kaliv_menu) { place.menuOpen = true }
+        !listOpen -> Leading("Vis samtaler", R.drawable.ic_kaliv_clock) { listOpen = true }
+        else -> null
+    }
+    KalivMenuDrawer(
+        open = place.menuOpen,
+        onOpenChange = { place.menuOpen = it },
+        items = kalivMenuItems(hasRig = place.hasRig, rigChosen = place.rigChosen),
+        footer = kalivMenuFooter(rigChosen = place.rigChosen, cloudStepsIn = place.cloudStepsIn),
+        onPick = goTo,
+    ) {
+        // The chat stands at one place in this tree whatever is beside it, so a tablet
+        // that is turned keeps it: the draft, and an answer on its way.
+        Row(Modifier.fillMaxSize()) {
+            if (panes != Panes.ONE) {
+                KalivRail(
+                    items = kalivMenuItems(hasRig = place.hasRig, rigChosen = place.rigChosen),
+                    onPick = goTo,
+                    onMore = { place.menuOpen = true },
+                )
+            }
+            if (panes == Panes.THREE && listOpen) ConversationsPane { list() }
+            val covered = panes == Panes.RAIL && listOpen
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                // Under the list it is dimmed, and not there for TalkBack either.
+                Box(if (covered) Modifier.clearAndSetSemantics { } else Modifier) {
+                    androidx.compose.runtime.key(chatNumber) {
+                        chat(leading)
+                    }
+                }
+                if (covered) {
+                    androidx.activity.compose.BackHandler { listOpen = false }
+                    ConversationsOverChat(onClose = { listOpen = false }) { list() }
+                }
             }
         }
     }
@@ -887,29 +1000,27 @@ private fun ChatScreen(
     db: ChatDb,
     openConvId: Long?,
     draft: ChatDraft,
+    place: dk.ternedal.modelrig.ui.chat.ChatPlace,
+    leading: dk.ternedal.modelrig.ui.chat.Leading?,
     shared: dk.ternedal.modelrig.net.SharedPayload? = null,
     sharedTruncated: Boolean = false,
     cloudModelTick: Int,
     lookForUpdate: Boolean,
     onLookedForUpdate: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenConversations: () -> Unit,
-    onOpenModels: () -> Unit,
-    onOpenRigStatus: () -> Unit,
-    onOpenDevices: () -> Unit,
-    onOpenMemories: () -> Unit,
-    onOpenKnowledge: () -> Unit,
-    onOpenAudit: () -> Unit,
-    onOpenSchedules: () -> Unit,
     onOpenCloudPicker: () -> Unit,
     onOpenVoiceCloudPicker: () -> Unit,
     onConvChanged: (Long?) -> Unit,
+    /** A conversation is no more, whoever shows it: unlike the line above it may come from a chat that is left. */
+    onConvGone: (Long) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val hasRig = store.hasRig
     val hasCloud = store.hasCloud
     // Back from another screen to the same conversation: as it was left, not as it was stored.
     var asLeft by remember { mutableStateOf(draft.returnTo(openConvId)) }
     val returnedTo = remember { openConvId }
+    // What this chat still does when another conversation is chosen does not move the one chosen (P2.3a on #2824).
+    val whileHere = remember { place.whileHere() }
     var mode by remember { mutableStateOf(draft.mode(store.chatMode, hasRig, hasCloud)) }
 
     val messages = remember { mutableStateListOf<Msg>() }
@@ -947,14 +1058,14 @@ private fun ChatScreen(
     var ragSourceFilter by draft::documentSource
     var ragSourceMenu by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
-    var menuOpen by remember { mutableStateOf(false) }
     var showCloudChoices by remember { mutableStateOf(false) }
+    val leave = {
+        // Not on screen yet: what is saved with it has not been read, so it is read next time.
+        val known = asLeft || !opening.closed
+        draft.leave(convId, mode.takeIf { known }, currentModel.takeIf { known })
+    }
     androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose {
-            // Not on screen yet: what is saved with it has not been read, so it is read next time.
-            val known = asLeft || !opening.closed
-            draft.leave(convId, mode.takeIf { known }, currentModel.takeIf { known })
-        }
+        onDispose { leave() }
     }
     // Beskeden der er valgt til en agent-plan (null = ingen). Saettes KUN af
     // et tryk i Kapaciteter; intet i send-stien roerer den.
@@ -1341,7 +1452,7 @@ private fun ChatScreen(
                         )) return@launch
                     voiceConv = made
                     convId = made
-                    onConvChanged(made)
+                    whileHere { onConvChanged(made) }
                 }
                 val turnConv = voiceConv ?: return@launch
                 withContext(Dispatchers.IO) {
@@ -1540,11 +1651,12 @@ private fun ChatScreen(
                         dk.ternedal.modelrig.logic.removeEmptyVoiceConversation(
                             Dispatchers.IO, { db.deleteConversationIfEmpty(made) },
                         ) { removed ->
+                            if (removed) onConvGone(made)
                             if (dk.ternedal.modelrig.logic.releaseRemovedVoiceConversation(
                                     made, removed, convId, navigationRevisionAtVoiceStart, voiceNavigationRevision,
                                 )
                             ) {
-                                messages.clear(); convId = null; onConvChanged(null)
+                                messages.clear(); convId = null
                             }
                         }
                     }
@@ -1894,7 +2006,7 @@ private fun ChatScreen(
             // #2475: the conversation's rig-facing id. A media job the turn queues records it,
             // so the job can be put back here if the app dies before its own save.
             val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
-            if (convId == null && convAtSend == null && voiceNavigationRevision == navAtSend) { convId = cid; onConvChanged(cid) }
+            if (convId == null && convAtSend == null && voiceNavigationRevision == navAtSend) { convId = cid; whileHere { onConvChanged(cid) } }
             // U1-S3c (P2.4 on #2629, rev. 2): the reply is the turn's, the screen is touched only
             // while it still shows this turn (see TurnOwner).
             val owner = dk.ternedal.modelrig.logic.TurnOwner(navAtSend, cid)
@@ -2487,35 +2599,15 @@ private fun ChatScreen(
         }
     }
 
-    val goTo: (dk.ternedal.modelrig.ui.chat.KalivMenuItem) -> Unit = { item ->
-        menuOpen = false
-        when (item) {
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.CHAT -> Unit
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.CONVERSATIONS -> onOpenConversations()
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.DOCUMENTS -> onOpenKnowledge()
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.MEMORY -> onOpenMemories()
-            // Read-only, and the rig decides what is in it.
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.TASKS -> context.startActivity(
-                Intent(context, dk.ternedal.modelrig.MainActivity::class.java)
-                    .putExtra(dk.ternedal.modelrig.MainActivity.EXTRA_AGENT3_TASK, true),
-            )
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.PLANS -> onOpenSchedules()
-            // Says itself when the rig does not have it on.
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.MEDIA -> context.startActivity(MediaEntry.intent(context))
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.MODELS -> onOpenModels()
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.RIG_STATUS -> onOpenRigStatus()
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.DEVICES -> onOpenDevices()
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.AUDIT -> onOpenAudit()
-            dk.ternedal.modelrig.ui.chat.KalivMenuItem.SETTINGS -> onOpenSettings()
-        }
+    // What stands beside the chat follows it.
+    androidx.compose.runtime.SideEffect {
+        place.hasRig = hasRig
+        place.rigChosen = mode == "rig"
+        place.cloudStepsIn = autoFallback && hasCloud
+        place.atWork = { busy || voiceBusy || recording }
+        place.leave = leave
     }
-    dk.ternedal.modelrig.ui.chat.KalivMenuDrawer(
-        open = menuOpen,
-        onOpenChange = { menuOpen = it },
-        items = dk.ternedal.modelrig.ui.chat.kalivMenuItems(hasRig = store.hasRig, rigChosen = mode == "rig"),
-        footer = dk.ternedal.modelrig.ui.chat.kalivMenuFooter(rigChosen = mode == "rig", cloudStepsIn = autoFallback && hasCloud),
-        onPick = goTo,
-    ) {
+    Box(modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         // top bar
         Surface(color = KalivTheme.colors.background) {
@@ -2531,7 +2623,7 @@ private fun ChatScreen(
                         overflow = false; voiceNavigationRevision++; stopVoiceTurn()
                         opening.none(); rigDeleted = false
                         if (convId != null) draft.clear() // it was for the conversation that is left
-                        messages.clear(); convId = null; onConvChanged(null)
+                        messages.clear(); convId = null; whileHere { onConvChanged(null) }
                     })
                     DropdownMenuItem(text = { Text("Kapaciteter") }, onClick = { overflow = false; showCapSheet = true })
                     if (ragMode) {
@@ -2568,7 +2660,7 @@ private fun ChatScreen(
             }
             if (messages.isEmpty()) {
                 ChatTopBar(
-                    onMenu = { menuOpen = true },
+                    leading = leading,
                     onOverflow = { overflow = true },
                     modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
                     overflowContent = conversationMenu,
@@ -2581,7 +2673,7 @@ private fun ChatScreen(
                 }
                 ChatConversationTopBar(
                     title = convTitle,
-                    onMenu = { menuOpen = true },
+                    leading = leading,
                     onOverflow = { overflow = true },
                     modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
                     overflowContent = conversationMenu,
@@ -3120,7 +3212,7 @@ private fun ChatScreen(
                             still = { withContext(Dispatchers.IO) { db.canContinue(offer) } },
                             // The same way in as from the list of conversations. The attempt makes
                             // sure it is read also when the id is the one already asked for.
-                            go = { draft.carry(); onConvChanged(offer.id); openAttempt++ },
+                            go = { whileHere { draft.carry(); onConvChanged(offer.id); openAttempt++ } },
                         )
                     }
                 }
@@ -3722,9 +3814,14 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     searchMessages: (words: String, stop: () -> Boolean) -> Map<Long, String> = { words, stop -> db.searchHistory(words, stop) },
     pull: (dk.ternedal.modelrig.logic.ConversationSync.Local) -> Unit = { local -> pullFromRig(store, local) },
     readList: () -> List<ChatDb.ConvMeta> = { db.listConversations() },
+    onActiveGone: () -> Unit = onActiveDeleted, // deleted by another device, not here
+    lastMessage: (Long) -> String? = { db.lastMessage(it) },
+    pane: Boolean = false, // beside the chat: it has no way back, and lives through many conversations
 ) {
     val context = LocalContext.current
     val ioScope = rememberCoroutineScope()
+    val activeNow by rememberUpdatedState(activeConvId)
+    val goneNow by rememberUpdatedState(onActiveGone)
     // Counted before the first reading, so a write that lands beside it is read again.
     val history = remember {
         val since = ChatDb.historyChanges.value
@@ -3747,7 +3844,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
         // What the rig said is deleted goes here too, also when it said so earlier or is off now.
         runCatching { db.removeDeletedOnRig() }.onSuccess { gone ->
             if (gone.isNotEmpty()) {
-                if (activeConvId in gone) onActiveDeleted()
+                if (activeNow in gone) goneNow()
                 gone.forEach(history::remove)
                 ioStatus = dk.ternedal.modelrig.logic.RigDeletedText.removed(gone.size)
             }
@@ -3854,10 +3951,15 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     var previews by remember { mutableStateOf(mapOf<Long, String>()) }
     LaunchedEffect(history.revision) {
         val snap = history.convos
+        val known = previews
         val loaded = withContext(Dispatchers.IO) {
             snap.associate { meta ->
-                val last = runCatching { db.loadMessages(meta.id).lastOrNull()?.second }.getOrNull()
-                meta.id to (last?.let { dk.ternedal.modelrig.ui.chat.previewFromMarkdown(it).take(90) } ?: "")
+                // All of them each time: nothing stored says for certain that a conversation is as it
+                // was (P2.2 on #2824). One that cannot be read keeps the line it had until the next.
+                meta.id to runCatching { lastMessage(meta.id) }.fold(
+                    { last -> last?.let { dk.ternedal.modelrig.ui.chat.previewFromMarkdown(it).take(90) } ?: "" },
+                    { known[meta.id] ?: "" },
+                )
             }
         }
         previews = loaded
@@ -3928,14 +4030,14 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
         )
     }
 
-    Column(Modifier.fillMaxSize().background(KalivTheme.colors.background)) {
+    Column(Modifier.fillMaxSize().background(if (pane) KalivTheme.colors.sheet else KalivTheme.colors.background)) {
         Column(
             Modifier.fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(horizontal = 8.dp),
         ) {
             dk.ternedal.modelrig.ui.chat.ConversationsTopBar(
-                onBack = onBack,
+                onBack = if (pane) null else onBack,
                 onNew = onNew,
                 onMenu = { topMenu = true },
                 menuContent = {
