@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ADR-SYS-006 (draft): a go given before green lands only when all six conditions hold.
+"""ADR-SYS-006: a go given before green lands only when all six conditions hold.
 
 scripts/landing_go.py tells a lead whether a landing go that Anders gave
 before the run was green may be used now. A wrong LAND merges something
@@ -16,6 +16,19 @@ nobody looked at, so every condition is driven here against a fake GitHub:
 4. Only the newest run of each workflow on the commit is judged.
 5. When GitHub gives no usable answer there is no verdict at all.
 6. The tool only reads.
+7. A go is given on one review and names it and the fingerprint of its text
+   (D4): a go on another review than the one that holds the verdict, on a
+   text that has been edited since, in a comment that was edited, or not
+   later than the review it names, is VOID. A later comment that was edited
+   counts as a stop.
+8. A verdict is the review's only verdict line and its last line; a newer
+   review without one, also one with no text of its own, stops everything
+   until it is read.
+9. The second question (D13): a draft may be made ready only on READY, which
+   needs the go, the accepting review, the run of the push with no check and
+   no commit status red, a clean merge with main's tip in it, no stand-still,
+   and a draft.
+10. The go line is put together by the tool and only printed.
 
 Run: python3 tests/workflow_landing_go.py
 """
@@ -65,6 +78,8 @@ SLICES = ["stage-b-slices / stage-b-admission", *SHARDS]
 ACTIONS = 15368      # the GitHub Actions app, as branch protection names it
 SCANNING = 57789     # another app that reports check-runs
 QUALIFICATION = ".github/workflows/exact-head-qualification.yml"
+ACCEPTED = f"## ACCEPT (content)\n\nLANDING-VERDICT ACCEPT {SHA}\n"   # what review 21 says in the world below
+H21 = landing.body_hash(ACCEPTED)                                       # and its fingerprint, which the go carries
 
 
 def at(hours: float) -> str:
@@ -86,12 +101,13 @@ def world() -> dict:
         "pull": {"state": "open", "merged": False, "draft": False, "mergeable": True,
                  "base": {"ref": "main"}, "head": {"sha": SHA}},
         "comments": [
-            {"id": 10, "author_association": "OWNER", "created_at": at(3), "body": "Ready for review."},
-            {"id": 11, "author_association": "OWNER", "created_at": at(2), "body": f"Anders, 27/12 kl. 23:58.\n\nLANDING-GO {SHA}\n"},
+            {"id": 10, "author_association": "OWNER", "created_at": at(3), "updated_at": at(3), "body": "Ready for review."},
+            {"id": 11, "author_association": "OWNER", "created_at": at(2), "updated_at": at(2),
+             "body": f"Anders, 27/12 kl. 23:58.\n\nLANDING-GO {SHA} review 21 {H21}\n"},
         ],
         "reviews": [
-            {"id": 21, "author_association": "OWNER", "commit_id": SHA, "state": "COMMENTED", "submitted_at": at(1),
-             "body": f"## ACCEPT (content)\n\nLANDING-VERDICT ACCEPT {SHA}\n"},
+            {"id": 21, "author_association": "OWNER", "commit_id": SHA, "state": "COMMENTED", "submitted_at": at(30),
+             "body": ACCEPTED},
         ],
         "branch": {"commit": {"sha": TIP}, "protection": {"required_status_checks": {
             "contexts": list(REQUIRED), "checks": [{"context": name, "app_id": ACTIONS} for name in REQUIRED]}}},
@@ -188,8 +204,18 @@ def edit(key: str, **changes):
     return lambda s: s[key].update(changes)
 
 
-def comment(hours: float, body: str, owner: bool = True, comment_id: int = 99) -> dict:
-    return {"id": comment_id, "author_association": "OWNER" if owner else "CONTRIBUTOR", "created_at": at(hours), "body": body}
+def comment(hours: float, body: str, owner: bool = True, comment_id: int = 99, edited: float | None = None) -> dict:
+    """A comment written that many hours ago; ``edited`` is how many hours ago its text was changed, if it was."""
+    return {"id": comment_id, "author_association": "OWNER" if owner else "CONTRIBUTOR", "created_at": at(hours),
+            "updated_at": at(hours if edited is None else edited), "body": body}
+
+
+def says(body: str, hours: float = 30):
+    """Review 21 says this, and the go was given on exactly this text."""
+    def change(s: dict) -> None:
+        s["reviews"][0] = review(hours, body, review_id=21)
+        s["comments"][1] = comment(2, f"LANDING-GO {SHA} review 21 {landing.body_hash(body)}", comment_id=11)
+    return change
 
 
 def review(hours: float, body: str, *, commit: str = SHA, owner: bool = True, state: str = "COMMENTED", review_id: int = 98) -> dict:
@@ -204,7 +230,7 @@ check(report["verdict"] == landing.LAND and [c["state"] for c in report["conditi
 check([c["condition"] for c in report["conditions"]] == ["1 head", "2 go", "3 verdict", "4 checks", "5 mergeable", "6 standstill"],
       "the report lists the six conditions of D3 in order")
 check(report["go_comment_id"] == 11 and report["review_id"] == 21 and report["review_verdict"] == "ACCEPT"
-      and report["verdict_at"].startswith("2026-12-28T01:00"),
+      and report["verdict_at"].startswith("2026-12-26T20:00") and report["question"] == "land",
       "the report names the go comment and the accepting review")
 check(report["checks"] == {"success": 16, "skipped": 1, "failed": 0, "pending": 0} and report["stage_b_jobs"] == 9
       and report["required_contexts"] == 4, f"the report counts the checks it judged ({report.get('checks')})")
@@ -212,7 +238,9 @@ check(report["sha"] == SHA and report["base_tip"] == TIP and report["pull_reques
       and report["schema"] == "kaliv-landing-go/v1", "the report is bound to the commit, main's tip and the pull request")
 text = landing.render(report)
 check(text.startswith(f"LAND  pull request #{PR}  {SHA}") and "This tool does not merge." in text, "LAND is rendered with the commit and the reminder")
-check(landing.EXIT == {"LAND": 0, "WAIT": 10, "VOID": 20}, "exit codes: 0 LAND, 10 WAIT, 20 VOID")
+check(landing.EXIT == {"LAND": 0, "READY": 0, "WAIT": 10, "VOID": 20}, "exit codes: 0 LAND or READY, 10 WAIT, 20 VOID")
+check(report["go_review_id"] == 21 and report["tool_made_ready"] is False, "the report names the review the go was given on, and says the tool made nothing ready")
+check(report["go_review_sha256"] == H21 and report["review_sha256"] == H21, "the report gives the fingerprint the go carries and the fingerprint of the review as it reads now")
 
 # --- 2. condition 1: the head --------------------------------------------------------------
 expect("head moved", lambda s: s["pull"]["head"].update(sha=OTHER), landing.VOID, 1)
@@ -220,33 +248,89 @@ expect("pull request closed", edit("pull", state="closed"), landing.VOID, 1)
 expect("pull request merged", edit("pull", merged=True), landing.VOID, 1)
 
 # --- 3. condition 2: the go ----------------------------------------------------------------
-expect("no go at all", lambda s: s["comments"].pop(), landing.VOID, 2)
-expect("a go for another commit", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {OTHER}")), landing.VOID, 2)
-expect("a go from another account", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA}", owner=False)), landing.VOID, 2)
-expect("a go inside a sentence", lambda s: s["comments"].__setitem__(1, comment(2, f"I think LANDING-GO {SHA} is near")), landing.VOID, 2)
-expect("a go with a short commit id", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA[:12]}")), landing.VOID, 2)
-expect("a go with an upper-case commit id", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA.upper()}")), landing.VOID, 2)
-expect("a go exactly 24 h old", lambda s: s["comments"].__setitem__(1, comment(24, f"LANDING-GO {SHA}")), landing.LAND)
-expect("a go one second over 24 h", lambda s: s["comments"].__setitem__(1, comment(24 + 1 / 3600, f"LANDING-GO {SHA}")), landing.VOID, 2)
+report = expect("no go at all", lambda s: s["comments"].pop(), landing.VOID, 2)
+check(report["conditions"][1]["detail"] == "no LANDING-GO for this commit from the owner's account on the pull request"
+      and report["go_comment_id"] is None and report["go_at"] is None and report["go_review_id"] is None, "no go is reported as no go")
+expect("a go for another commit", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {OTHER} review 21 {H21}")), landing.VOID, 2)
+expect("a go from another account", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21}", owner=False)), landing.VOID, 2)
+expect("a go inside a sentence", lambda s: s["comments"].__setitem__(1, comment(2, f"I think LANDING-GO {SHA} review 21 {H21} is near")), landing.VOID, 2)
+expect("a go with a short commit id", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA[:12]} review 21 {H21}")), landing.VOID, 2)
+expect("a go with an upper-case commit id", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA.upper()} review 21 {H21}")), landing.VOID, 2)
+expect("a go without a review (the form before D4 was changed)", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA}")), landing.VOID, 2)
+expect("a go that names no number", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review abc {H21}")), landing.VOID, 2)
+expect("a go that names review 0", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 0 {H21}")), landing.VOID, 2)
+expect("a go with more on its line", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21} and 22")), landing.VOID, 2)
+report = expect("a go that names another review than the one that accepts", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 22 {H21}")), landing.VOID, 2)
+check("the go was given on review 22; the verdict on this commit is now in review 21" in str(report["conditions"]), "the report says which review the go names and which one holds the verdict")
+report = expect("one comment that names two reviews for the commit", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 22 {H21}\nLANDING-GO {SHA} review 21 {H21}")), landing.VOID, 2)
+check("names more than one review" in str(report["conditions"]) and report["go_review_id"] is None, "a go that names two reviews says so and names none")
+expect("two reviews in one comment, the accepting one first", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21}\nLANDING-GO {SHA} review 22 {H21}")), landing.VOID, 2)
+expect("a newer comment that names two reviews ends the go before it", lambda s: s["comments"].append(comment(1, f"LANDING-GO {SHA} review 21 {H21}\nLANDING-GO {SHA} review 22 {H21}")), landing.VOID, 2)
+expect("the same review named twice in one comment", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21}\nLANDING-GO {SHA} review 21 {H21}")), landing.LAND)
+expect("a go for another commit beside the go for this one", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {OTHER} review 22 {H21}\nLANDING-GO {SHA} review 21 {H21}")), landing.LAND)
+report = expect("a go older than the review it names", lambda s: s["reviews"][0].update(submitted_at=at(1)), landing.VOID, 2)
+check("is not later than review 21" in str(report["conditions"]), "the report says that the go did not come after the review it names")
+expect("a go one second older than the review it names", lambda s: s["reviews"][0].update(submitted_at=at(2 - 1 / 3600)), landing.VOID, 2)
+report = expect("a go given in the same second as the review it names", lambda s: s["reviews"][0].update(submitted_at=at(2)), landing.VOID, 2)
+check("is not later than review 21" in str(report["conditions"]), "the same second is not proof that the go came after the review")
+expect("a go one second later than the review it names", lambda s: s["reviews"][0].update(submitted_at=at(2 + 1 / 3600)), landing.LAND)
+# the fingerprint: the go names the text it was given on
+check(len(H21) == 64 and landing.body_hash(ACCEPTED) == H21 and landing.body_hash(ACCEPTED + " ") != H21 and landing.body_hash(None) == landing.body_hash(""),
+      "the fingerprint of a review is sha256 of its text, and a review without a text has the fingerprint of an empty one")
+expect("a go without the fingerprint (the form of the round before)", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21")), landing.VOID, 2)
+expect("a go with a short fingerprint", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21[:40]}")), landing.VOID, 2)
+expect("a go with an upper-case fingerprint", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21.upper()}")), landing.VOID, 2)
+report = expect("a go with the fingerprint of another text", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {landing.body_hash('x')}")), landing.VOID, 2)
+check("review 21 does not read as it did when the go was given on it" in str(report["conditions"]) and report["go_review_sha256"] == landing.body_hash("x")
+      and report["review_sha256"] == H21, "the report says that the review does not read as the go has it, and gives both fingerprints")
+expect("one comment that names one review with two fingerprints", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21}\nLANDING-GO {SHA} review 21 {landing.body_hash('x')}")), landing.VOID, 2)
+# a review can be edited, and the REST answer does not say so: the fingerprint does
+report = expect("the review was edited after the go: another ACCEPT text", lambda s: s["reviews"][0].update(body="Rettet.\n\n" + ACCEPTED), landing.VOID, 2)
+check(report["review_verdict"] == "ACCEPT" and "it was edited" in str(report["conditions"]), "an edited review that still accepts does not carry the go: it is not the text the go was given on")
+expect("the review was edited after the go: one blank more at the end", lambda s: s["reviews"][0].update(body=ACCEPTED + " "), landing.VOID, 2)
+report = judge(lambda s: s["reviews"][0].update(body=f"Dommen er ændret.\n\nLANDING-VERDICT NO-ACCEPT {SHA}"))
+check(report["verdict"] == landing.VOID and state_of(report, 2) == landing.VOID and state_of(report, 3) == landing.WAIT,
+      "the review was edited into a refusal after the go: the verdict waits, and the go is void")
+expect("a note became an ACCEPT after the go was written on it", lambda s: (
+    s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {landing.body_hash('Foreløbig note.')}")),), landing.VOID, 2)
+# a comment can be edited, and GitHub says so: updated_at moves
+report = expect("the go comment was edited", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21}", edited=1)), landing.VOID, 2)
+check("was edited after it was written" in str(report["conditions"]), "the report says that the go was edited")
+expect("the go comment was edited one second after it was written", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21}", edited=2 - 1 / 3600)), landing.VOID, 2)
+expect("an older comment was edited to carry the go", lambda s: s["comments"].__setitem__(slice(0, 2), [comment(3, f"LANDING-GO {SHA} review 21 {H21}", edited=0.5)]), landing.VOID, 2)
+expect("an older comment was edited to carry a go, and the real go is newer", lambda s: s["comments"].__setitem__(0, comment(3, f"LANDING-GO {SHA} review 22 {H21}", edited=0.5)), landing.LAND)
+expect("an unedited go, and an edited go after it", lambda s: s["comments"].append(comment(1, f"LANDING-GO {SHA} review 21 {H21}", edited=0.5)), landing.VOID, 2)
+expect("an edited go, and an unedited go after it", lambda s: (s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21}", edited=1.5)),
+                                                               s["comments"].append(comment(1, f"LANDING-GO {SHA} review 21 {H21}", comment_id=12))), landing.LAND)
+report = expect("a comment after the go was edited: it may have been a stop", lambda s: s["comments"].append(comment(1, "Status: Stage B kører.", edited=0.5)), landing.VOID, 2)
+check("a stop, or a later comment that was edited" in str(report["conditions"]), "the report says why a later edited comment ends the go")
+expect("a comment before the go was edited", lambda s: s["comments"][0].update(updated_at=at(0.5)), landing.LAND)
+expect("a comment after the go that was not edited", lambda s: s["comments"].append(comment(1, "Status: Stage B kører.")), landing.LAND)
+expect("a comment from another account after the go was edited", lambda s: s["comments"].append(comment(1, "hej", owner=False, edited=0.5)), landing.LAND)
+expect("an edited stop is still a stop", lambda s: s["comments"].append(comment(1, "LANDING-STOP", edited=0.5)), landing.VOID, 2)
+expect("a new go after an edited comment", lambda s: s["comments"].extend([comment(1.5, "x", edited=1.2), comment(1, f"LANDING-GO {SHA} review 21 {H21}", comment_id=12)]), landing.LAND)
+expect("the go comment does not say when it was last changed", lambda s: s["comments"][1].pop("updated_at"), "ERROR")
+expect("a go exactly 24 h old", lambda s: s["comments"].__setitem__(1, comment(24, f"LANDING-GO {SHA} review 21 {H21}")), landing.LAND)
+expect("a go one second over 24 h", lambda s: s["comments"].__setitem__(1, comment(24 + 1 / 3600, f"LANDING-GO {SHA} review 21 {H21}")), landing.VOID, 2)
 expect("a stop after the go", lambda s: s["comments"].append(comment(1, "LANDING-STOP")), landing.VOID, 2)
 expect("a stop before the go", lambda s: s["comments"].insert(0, comment(5, "LANDING-STOP")), landing.LAND)
 expect("a stop from another account", lambda s: s["comments"].append(comment(1, "LANDING-STOP", owner=False)), landing.LAND)
 expect("a stop inside a sentence", lambda s: s["comments"].append(comment(1, "no LANDING-STOP here")), landing.LAND)
-expect("a new go after a stop", lambda s: s["comments"].extend([comment(1.5, "LANDING-STOP"), comment(1, f"LANDING-GO {SHA}", comment_id=12)]), landing.LAND)
-expect("go and stop in one comment", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA}\nLANDING-STOP")), landing.VOID, 2)
+expect("a new go after a stop", lambda s: s["comments"].extend([comment(1.5, "LANDING-STOP"), comment(1, f"LANDING-GO {SHA} review 21 {H21}", comment_id=12)]), landing.LAND)
+expect("go and stop in one comment", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21}\nLANDING-STOP")), landing.VOID, 2)
 expect("comments out of order in the listing", lambda s: s["comments"].reverse(), landing.LAND)
-report = judge(lambda s: s["comments"].extend([comment(1.5, "LANDING-STOP"), comment(1, f"LANDING-GO {SHA}", comment_id=12)]))
+report = judge(lambda s: s["comments"].extend([comment(1.5, "LANDING-STOP"), comment(1, f"LANDING-GO {SHA} review 21 {H21}", comment_id=12)]))
 check(report["go_comment_id"] == 12, "the newest go is the one reported")
-expect("a go one minute ahead of the clock", lambda s: s["comments"].__setitem__(1, comment(-1 / 60, f"LANDING-GO {SHA}")), landing.LAND)
-report = judge(lambda s: s["comments"].__setitem__(1, comment(-1 / 60, f"LANDING-GO {SHA}")))
+expect("a go one minute ahead of the clock", lambda s: s["comments"].__setitem__(1, comment(-1 / 60, f"LANDING-GO {SHA} review 21 {H21}")), landing.LAND)
+report = judge(lambda s: s["comments"].__setitem__(1, comment(-1 / 60, f"LANDING-GO {SHA} review 21 {H21}")))
 check("0.0 h old" in report["conditions"][1]["detail"], "a go slightly ahead of the clock counts as given now")
 check("2.0 h old" in judge()["conditions"][1]["detail"], "the age of the go is reported in hours")
-report = judge(lambda s: s["comments"].__setitem__(1, comment(30, f"LANDING-GO {SHA}")))
+report = judge(lambda s: s["comments"].__setitem__(1, comment(30, f"LANDING-GO {SHA} review 21 {H21}")))
 check("is 30.0 h old; the limit is 24 h" in report["conditions"][1]["detail"], "an expired go says how old it is")
-expect("a go exactly five minutes ahead of the clock", lambda s: s["comments"].__setitem__(1, comment(-5 / 60, f"LANDING-GO {SHA}")), landing.LAND)
-expect("a go five minutes and a second ahead", lambda s: s["comments"].__setitem__(1, comment(-301 / 3600, f"LANDING-GO {SHA}")), "ERROR")
+expect("a go exactly five minutes ahead of the clock", lambda s: s["comments"].__setitem__(1, comment(-5 / 60, f"LANDING-GO {SHA} review 21 {H21}")), landing.LAND)
+expect("a go five minutes and a second ahead", lambda s: s["comments"].__setitem__(1, comment(-301 / 3600, f"LANDING-GO {SHA} review 21 {H21}")), "ERROR")
 expect("a comment without a timestamp", lambda s: s["comments"][0].pop("created_at"), "ERROR")
-expect("a go ten minutes ahead of the clock", lambda s: s["comments"].__setitem__(1, comment(-1 / 6, f"LANDING-GO {SHA}")), "ERROR")
+expect("a go ten minutes ahead of the clock", lambda s: s["comments"].__setitem__(1, comment(-1 / 6, f"LANDING-GO {SHA} review 21 {H21}")), "ERROR")
 expect("the go on the second page of comments", lambda s: s["comments"].__setitem__(slice(0, 1), [comment(9, "x")] * 150), landing.LAND)
 expect("twenty pages of comments, the last one short", lambda s: s["comments"].__setitem__(slice(0, 1), [comment(9, "x")] * 1998), landing.LAND)
 expect("twenty full pages of comments", lambda s: s["comments"].__setitem__(slice(0, 1), [comment(9, "x")] * 1999), "ERROR")
@@ -254,14 +338,73 @@ expect("the stop on the third page of comments", lambda s: s["comments"].extend(
 
 # --- 4. condition 3: the verdict -----------------------------------------------------------
 ACCEPT, NO = f"LANDING-VERDICT ACCEPT {SHA}", f"LANDING-VERDICT NO-ACCEPT {SHA}"
+GO_VOID_VERDICT_WAITS = [landing.OK, landing.VOID, landing.WAIT, landing.OK, landing.OK, landing.OK]
+
+
+def both_fall(label: str, change) -> None:
+    """A refusal in another review than the one the go names: the verdict waits, and the go is void."""
+    report = judge(change)
+    check(report["verdict"] == landing.VOID and [c["state"] for c in report["conditions"]] == GO_VOID_VERDICT_WAITS,
+          f"{label}: {report['verdict']} {[c['state'] for c in report['conditions']]}")
+
+
 expect("no verdict", lambda s: s["reviews"].clear(), landing.WAIT, 3)
-expect("NO-ACCEPT", lambda s: s["reviews"].__setitem__(0, review(1, NO)), landing.WAIT, 3)
-expect("ACCEPT, then NO-ACCEPT", lambda s: s["reviews"].append(review(0.5, NO)), landing.WAIT, 3)
-expect("NO-ACCEPT, then ACCEPT", lambda s: s["reviews"].__setitem__(slice(0, 1), [review(2, NO), review(1, ACCEPT)]), landing.LAND)
-expect("the newer verdict listed first", lambda s: s["reviews"].insert(0, review(0.5, NO)), landing.WAIT, 3)
-expect("ACCEPT and NO-ACCEPT at the same instant", lambda s: s["reviews"].append(review(1, NO)), landing.WAIT, 3)
-expect("NO-ACCEPT and ACCEPT at the same instant", lambda s: s["reviews"].insert(0, review(1, NO)), landing.WAIT, 3)
-expect("both words in one review", lambda s: s["reviews"].__setitem__(0, review(1, ACCEPT + "\n" + NO)), landing.WAIT, 3)
+expect("NO-ACCEPT in the review the go names", says(NO), landing.WAIT, 3)
+both_fall("ACCEPT, then NO-ACCEPT in a newer review", lambda s: s["reviews"].append(review(0.5, NO)))
+both_fall("ACCEPT, then NO-ACCEPT in a review between the ACCEPT and the go", lambda s: s["reviews"].append(review(10, NO)))
+expect("NO-ACCEPT, then the ACCEPT the go names", lambda s: s["reviews"].insert(0, review(40, NO)), landing.LAND)
+both_fall("the newer verdict listed first", lambda s: s["reviews"].insert(0, review(0.5, NO)))
+both_fall("ACCEPT and NO-ACCEPT at the same instant", lambda s: s["reviews"].append(review(30, NO)))
+both_fall("NO-ACCEPT and ACCEPT at the same instant", lambda s: s["reviews"].insert(0, review(30, NO)))
+report = judge(lambda s: s["reviews"].extend(review(0.5, NO, review_id=40 + n) for n in range(8)))
+check("is NO-ACCEPT (review 40, 41, 42, 43, 44, 45)" in report["conditions"][2]["detail"] and report["review_id"] == 40 and report["verdict"] == landing.VOID,
+      f"eight refusals at the same instant: the first six are named, and the first is the one reported ({report['conditions'][2]['detail']})")
+report = judge(lambda s: s["reviews"].extend(review(0.5, f"note {n}", review_id=50 + n) for n in range(8)))
+check("(review 50, 51, 52, 53, 54, 55) does not end with one LANDING-VERDICT line" in report["conditions"][2]["detail"] and report["verdict"] == landing.WAIT,
+      f"eight reviews without a line at the same instant: the first six are named ({report['conditions'][2]['detail']})")
+expect("two reviews that accept at the same instant", lambda s: s["reviews"].append(review(30, ACCEPT, review_id=23)), landing.WAIT, 3)
+expect("both words in the review the go names", lambda s: s["reviews"].__setitem__(0, review(30, ACCEPT + "\n" + NO, review_id=21)), landing.WAIT, 3)
+expect("a second ACCEPT in a newer review: the go was given on the first", lambda s: s["reviews"].append(review(0.5, ACCEPT, review_id=23)), landing.VOID, 2)
+report = expect("a newer review that says something without a verdict line", lambda s: s["reviews"].append(review(0.5, "Jeg har set på det igen. Der er et problem i D3.")), landing.WAIT, 3)
+check("review 98) does not end with one LANDING-VERDICT line for it; read it" in str(report["conditions"]), "the report says which review has to be read")
+expect("a newer review in the form used before the fixed line", lambda s: s["reviews"].append(review(0.5, f"### NO ACCEPT\n\n**NO ACCEPT — `{SHA}`**")), landing.WAIT, 3)
+# a review without a text of its own may carry its words as comments on lines, which the tool does not read
+expect("a newer review with no text of its own (comments on lines, or a reply in a thread)", lambda s: s["reviews"].append(review(0.5, "")), landing.WAIT, 3)
+expect("a newer review with only blanks in it", lambda s: s["reviews"].append(review(0.5, " \n\n")), landing.WAIT, 3)
+expect("a newer review with no body at all", lambda s: s["reviews"].append(dict(review(0.5, ""), body=None)), landing.WAIT, 3)
+expect("an older review with no text of its own", lambda s: s["reviews"].insert(0, review(40, "")), landing.LAND)
+expect("a newer review with no text of its own from another account", lambda s: s["reviews"].append(review(0.5, "", owner=False)), landing.LAND)
+expect("a newer review with no text of its own on another commit", lambda s: s["reviews"].append(review(0.5, "", commit=OTHER)), landing.LAND)
+expect("the only review has no text of its own", lambda s: s["reviews"].__setitem__(0, review(30, "", review_id=21)), landing.WAIT, 3)
+expect("a newer review without a line from another account", lambda s: s["reviews"].append(review(0.5, "Looks fine to me.", owner=False)), landing.LAND)
+expect("a newer review without a line on another commit", lambda s: s["reviews"].append(review(0.5, "Looks fine to me.", commit=OTHER)), landing.LAND)
+expect("a newer review without a line that was dismissed", lambda s: s["reviews"].append(review(0.5, "Looks fine to me.", state="DISMISSED")), landing.LAND)
+expect("a newer review without a line that is still pending", lambda s: s["reviews"].append(review(0.5, "Looks fine to me.", state="PENDING")), landing.LAND)
+expect("an older review without a line", lambda s: s["reviews"].insert(0, review(40, "A first look, no verdict yet.")), landing.LAND)
+# the fixed form: the review's only verdict line, and the last line of it that says anything
+
+
+def in_review(body: str):
+    return says(body)
+
+
+expect("ACCEPT followed by more text", in_review(ACCEPT + "\n\nMen se også P2.1, før nogen lander."), landing.WAIT, 3)
+expect("ACCEPT quoted above a refusal in prose", in_review(f"Tidligere skrev jeg:\n\n{ACCEPT}\n\nEfter ny læsning: NO ACCEPT."), landing.WAIT, 3)
+expect("NO-ACCEPT followed by more text", in_review(NO + "\n\nRet P2.1."), landing.WAIT, 3)
+expect("the ACCEPT line twice", in_review(ACCEPT + "\n\n" + ACCEPT), landing.WAIT, 3)
+expect("a verdict for another commit above the ACCEPT for this one", in_review(f"LANDING-VERDICT ACCEPT {OTHER}\n{ACCEPT}"), landing.WAIT, 3)
+expect("a verdict for another commit as the last line", in_review(f"{ACCEPT}\nLANDING-VERDICT ACCEPT {OTHER}"), landing.WAIT, 3)
+expect("an indented ACCEPT", in_review(f"Dom:\n  {ACCEPT}"), landing.WAIT, 3)
+expect("ACCEPT in bold", in_review(f"Dom:\n**{ACCEPT}**"), landing.WAIT, 3)
+expect("ACCEPT in a code span", in_review(f"Dom:\n`{ACCEPT}`"), landing.WAIT, 3)
+expect("NO-ACCEPT and ACCEPT split by a bare carriage return", in_review(f"{NO}\r{ACCEPT}"), landing.WAIT, 3)
+expect("NO-ACCEPT, then ACCEPT after a bare carriage return", in_review(f"{NO}\nsee above\r{ACCEPT}"), landing.WAIT, 3)
+expect("NO-ACCEPT and ACCEPT split by a line separator", in_review(f"{NO}\u2028{ACCEPT}"), landing.WAIT, 3)
+expect("an older verdict quoted in a block quote above the last line", in_review(f"> LANDING-VERDICT NO-ACCEPT {SHA}\n\nDet fund er lukket.\n\n{ACCEPT}"), landing.LAND)
+expect("ACCEPT with blanks and Windows line ends after it", in_review(f"## ACCEPT\r\n\r\n{ACCEPT}  \r\n\r\n"), landing.LAND)
+check(landing.verdict_line(f"x\n{ACCEPT}\n", SHA) == "ACCEPT" and landing.verdict_line(f"x\n{NO}", SHA) == "NO-ACCEPT"
+      and landing.verdict_line(f"x\n{ACCEPT}", OTHER) is None and landing.verdict_line("", SHA) is None and landing.verdict_line("x", SHA) is None,
+      "a review's verdict is its last line: ACCEPT, NO-ACCEPT, or nothing in the fixed form")
 expect("ACCEPT in a review of another commit", lambda s: s["reviews"].__setitem__(0, review(1, ACCEPT, commit=OTHER)), landing.WAIT, 3)
 expect("ACCEPT naming another commit", lambda s: s["reviews"].__setitem__(0, review(1, f"LANDING-VERDICT ACCEPT {OTHER}")), landing.WAIT, 3)
 expect("ACCEPT from another account", lambda s: s["reviews"].__setitem__(0, review(1, ACCEPT, owner=False)), landing.WAIT, 3)
@@ -617,6 +760,166 @@ expect("a timestamp without a zone", lambda s: s["comments"][1].update(created_a
 expect("an unreadable timestamp", lambda s: s["reviews"][0].update(submitted_at="yesterday"), "ERROR")
 expect("check-runs in an unexpected shape", lambda s: s.__setitem__("check_runs", {"x": 1}), "ERROR")
 
+# --- 8b. the second question: may the draft be made ready on the go? (D13) ----------------
+READY_CONDITIONS = ["1 head", "2 go", "3 verdict", "4 run", "5 mergeable", "6 standstill", "7 draft"]
+
+
+def as_draft(s: dict) -> None:
+    """The same pull request as a draft: everything but Stage B has run, and the Windows contract is still running."""
+    s["pull"]["draft"] = True
+    s["check_runs"] = (
+        [run(name, 100) for name in ("exact-head-core", "legacy-merge-tree-equivalence", "stage-b-verdict")]
+        + [run("stage-b-slices", 100, "skipped")]
+        + [run("test / test", 101), run("android-compile", 101), run("test / stage-b-slices", 101, "skipped"),
+           run("test / test-windows-tool-isolation", 101, None, status="in_progress")]
+        + [run("freeze-guard", 102), run("CodeQL", 900, app=SCANNING)]
+    )
+    s["workflow_runs"][1].update(status="in_progress", conclusion=None)
+
+
+def judge_ready(change=None, *, draft: bool = True, no_standstill: bool = True, now: datetime = NOW):
+    state = world()
+    if draft:
+        as_draft(state)
+    if change:
+        change(state)
+    try:
+        return landing.ready(PR, SHA, no_standstill=no_standstill, fetch=FakeGitHub(state), now=now)
+    except landing.GitHubError as exc:
+        return {"verdict": "ERROR", "error": str(exc), "conditions": []}
+
+
+def expect_ready(label: str, change, verdict: str, number: int | None = None, state: str | None = None, **kwargs) -> dict:
+    report = judge_ready(change, **kwargs)
+    ok = report["verdict"] == verdict
+    if number is not None:
+        ok = ok and state_of(report, number) == (state or verdict)
+        ok = ok and all(c["state"] == landing.OK for c in report["conditions"] if not c["condition"].startswith(f"{number} "))
+    check(ok, f"ready, {label}: {report['verdict']} {[c['state'] for c in report['conditions']]} {report.get('error', '')}")
+    return report
+
+
+report = judge_ready()
+check(report["verdict"] == landing.READY and [c["state"] for c in report["conditions"]] == [landing.OK] * 7
+      and [c["condition"] for c in report["conditions"]] == READY_CONDITIONS,
+      f"a draft with a valid go on an accepting review: READY with the seven conditions of D13 in order ({report})")
+check(report["question"] == "ready" and report["tool_made_ready"] is False and report["tool_merged"] is False
+      and report["go_review_id"] == 21 and report["review_id"] == 21 and report["review_verdict"] == "ACCEPT" and "checks" not in report,
+      "the READY report names the go, the review it was given on and the accepting review, and claims nothing about the checks")
+check(report["conditions"][4]["detail"] == "merges cleanly, contains main's tip" and report["conditions"][6]["detail"] == "the pull request is a draft",
+      "READY does not call the draft ready: it merges cleanly, and it is a draft")
+text = landing.render(report)
+check(text.startswith(f"READY  pull request #{PR}  {SHA}") and "This tool does not make it ready, and nothing may land yet." in text,
+      "READY is rendered with the commit and the reminder that nothing may land yet")
+report = judge(as_draft)
+check(report["verdict"] == landing.WAIT and report["question"] == "land" and state_of(report, 5) == landing.WAIT,
+      "the same draft asked the first question: WAIT. That answer is not the permission; READY is another question")
+# what the reviewer asked for: no verdict, a refusal, a go that was stopped or has run out, a moved head, a conflict, a stand-still
+expect_ready("no verdict", lambda s: s["reviews"].clear(), landing.WAIT, 3)
+expect_ready("NO-ACCEPT in the review the go names", says(NO), landing.WAIT, 3)
+report = judge_ready(lambda s: s["reviews"].append(review(0.5, NO)))
+check(report["verdict"] == landing.VOID and state_of(report, 2) == landing.VOID and state_of(report, 3) == landing.WAIT,
+      "ready, a NO-ACCEPT after the go: the go is void and the verdict waits")
+expect_ready("a newer review without a verdict line", lambda s: s["reviews"].append(review(0.5, "Der er et problem i D3.")), landing.WAIT, 3)
+expect_ready("a newer review with no text of its own", lambda s: s["reviews"].append(review(0.5, "")), landing.WAIT, 3)
+expect_ready("ACCEPT from another account", lambda s: s["reviews"].__setitem__(0, review(30, ACCEPT, owner=False)), landing.WAIT, 3)
+expect_ready("ACCEPT in a review of another commit", lambda s: s["reviews"].__setitem__(0, review(30, ACCEPT, commit=OTHER)), landing.WAIT, 3)
+expect_ready("no go", lambda s: s["comments"].pop(), landing.VOID, 2)
+expect_ready("a go that was stopped", lambda s: s["comments"].append(comment(1, "LANDING-STOP")), landing.VOID, 2)
+expect_ready("a go that has run out", lambda s: s["comments"].__setitem__(1, comment(24 + 1 / 3600, f"LANDING-GO {SHA} review 21 {H21}")), landing.VOID, 2)
+expect_ready("a go on another review than the accepting one", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 22 {H21}")), landing.VOID, 2)
+expect_ready("a go older than the review it names", lambda s: s["reviews"][0].update(submitted_at=at(1)), landing.VOID, 2)
+expect_ready("a go without a review", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA}")), landing.VOID, 2)
+expect_ready("a go without the fingerprint", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21")), landing.VOID, 2)
+expect_ready("the review was edited after the go", lambda s: s["reviews"][0].update(body="Rettet.\n\n" + ACCEPTED), landing.VOID, 2)
+expect_ready("the go comment was edited", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21}", edited=1)), landing.VOID, 2)
+expect_ready("a comment after the go was edited", lambda s: s["comments"].append(comment(1, "Status.", edited=0.5)), landing.VOID, 2)
+expect_ready("a go given in the same second as the review it names", lambda s: s["reviews"][0].update(submitted_at=at(2)), landing.VOID, 2)
+expect_ready("a go from another account", lambda s: s["comments"].__setitem__(1, comment(2, f"LANDING-GO {SHA} review 21 {H21}", owner=False)), landing.VOID, 2)
+expect_ready("the head has moved", lambda s: s["pull"]["head"].update(sha=OTHER), landing.VOID, 1)
+expect_ready("the pull request is closed", edit("pull", state="closed"), landing.VOID, 1)
+expect_ready("a conflict with main", edit("pull", mergeable=False), landing.VOID, 5)
+expect_ready("behind main", edit("compare", behind_by=1), landing.VOID, 5)
+expect_ready("mergeable not worked out yet", edit("pull", mergeable=None), landing.WAIT, 5)
+expect_ready("another base branch", lambda s: s["pull"]["base"].update(ref="release"), landing.VOID, 5)
+expect_ready("the stand-still label", lambda s: s["issue"]["labels"].append({"name": landing.STANDSTILL_LABEL}), landing.WAIT, 6)
+expect_ready("the lead has not confirmed", None, landing.WAIT, 6, no_standstill=False)
+expect_ready("freeze-guard red", set_run("freeze-guard", conclusion="failure"), landing.WAIT)
+check(state_of(judge_ready(set_run("freeze-guard", conclusion="failure")), 6) == landing.WAIT
+      and state_of(judge_ready(set_run("freeze-guard", conclusion="failure")), 4) == landing.WAIT,
+      "ready, a red freeze-guard: a stand-still, and a red check on the commit")
+expect_ready("freeze-guard missing on the commit", drop_run("freeze-guard"), landing.WAIT, 6)
+# the run of the push, and nothing red so far (HANDOFF, lesson 8)
+expect_ready("no qualification run on the commit yet", lambda s: s["workflow_runs"].pop(0), landing.WAIT, 4)
+report = expect_ready("no workflow run on the commit at all", lambda s: s["workflow_runs"].clear(), landing.WAIT, 4)
+check("a draft made ready before that run exists can lose Stage B" in str(report["conditions"]), "the report says why the run has to be there first")
+report = expect_ready("a required check is red", set_run("exact-head-core", conclusion="failure"), landing.WAIT, 4)
+check("red checks on this commit: exact-head-core" in str(report["conditions"]), "the red check is named")
+expect_ready("a check that is not required is red", set_run("CodeQL", conclusion="failure"), landing.WAIT, 4)
+report = expect_ready("eight red checks", lambda s: s["check_runs"].extend(run(f"extra-{n}", 900, "failure", app=SCANNING) for n in range(8)), landing.WAIT, 4)
+check(report["conditions"][3]["detail"] == "red checks on this commit: extra-0, extra-1, extra-2, extra-3, extra-4, extra-5", "ready: the first six red checks are named")
+report = expect_ready("eight workflow runs that did not end green", lambda s: s["workflow_runs"].extend(
+    workflow(20 + n, 20 + n, 300 + n, 4, path=f".github/workflows/w{n}.yml", conclusion="failure") for n in range(8)), landing.WAIT, 4)
+check(report["conditions"][3]["detail"].startswith("workflow runs that did not end green: ") and report["conditions"][3]["detail"].count("(failure)") == 6,
+      f"ready: the first six workflow runs that did not end green are named ({report['conditions'][3]['detail']})")
+expect_ready("a cancelled check", set_run("android-compile", conclusion="cancelled"), landing.WAIT, 4)
+expect_ready("a workflow run that failed before a job came up", lambda s: s["workflow_runs"][2].update(conclusion="startup_failure"), landing.WAIT, 4)
+# a commit status is a check too: check() waits on one that is not green, and ready() must not pass one that is red
+report = expect_ready("a red commit status", edit("status", state="failure", total_count=1), landing.WAIT, 4)
+check(report["conditions"][3]["detail"] == "commit statuses on this commit are 'failure'", "ready: a red commit status is named as what holds the draft back")
+expect_ready("a commit status in error", edit("status", state="error", total_count=2), landing.WAIT, 4)
+expect_ready("a commit status of an unknown kind", edit("status", state="weird", total_count=1), landing.WAIT, 4)
+expect_ready("a commit status still pending", edit("status", state="pending", total_count=1), landing.READY)
+expect_ready("a green commit status", edit("status", state="success", total_count=1), landing.READY)
+expect_ready("no commit status at all, whatever the state says", edit("status", state="failure", total_count=0), landing.READY)
+check(judge(edit("status", state="failure", total_count=1))["verdict"] == landing.WAIT, "and check() waits on the same red commit status")
+expect_ready("checks still running", None, landing.READY)
+expect_ready("every check finished", lambda s: (s["check_runs"].__setitem__(7, run("test / test-windows-tool-isolation", 101)),
+                                                s["workflow_runs"][1].update(status="completed", conclusion="success")), landing.READY)
+# it is a draft that is made ready
+expect_ready("not a draft", None, landing.WAIT, 7, draft=False)
+report = expect_ready("the draft flag missing", lambda s: s["pull"].pop("draft"), landing.WAIT, 7)
+check("GitHub did not say whether the pull request is a draft" in str(report["conditions"]), "a missing draft flag is not read as a draft")
+expect_ready("the draft flag as a word", edit("pull", draft="true"), landing.WAIT, 7)
+report = judge_ready(lambda s: (s["pull"]["head"].update(sha=OTHER), s["reviews"].clear()))
+check(report["verdict"] == landing.VOID and "The draft stays a draft, and nothing lands. The go cannot be used" in landing.render(report),
+      "ready: VOID wins over WAIT, and says that the draft stays a draft")
+check("The draft stays a draft, and nothing lands. The go stays as it is" in landing.render(judge_ready(lambda s: s["reviews"].clear())),
+      "ready: WAIT says that the draft stays a draft")
+expect_ready("an unexpected pull request answer", lambda s: s.__setitem__("pull", []), "ERROR")
+expect_ready("no labels in the answer", lambda s: s["issue"].pop("labels"), "ERROR")
+
+# --- 8c. the go line is put together by the tool, and only printed -------------------------
+def line_for(change=None, sha: str = SHA):
+    state = world()
+    if change:
+        change(state)
+    fake = FakeGitHub(state)
+    try:
+        return (*landing.go_line(PR, sha, fetch=fake), fake.seen)
+    except landing.GitHubError as exc:
+        return "ERROR", str(exc), fake.seen
+
+
+state, text, seen = line_for()
+check(state == landing.OK and text == f"LANDING-GO {SHA} review 21 {H21}", f"the go line names the commit, the accepting review and the fingerprint of its text ({text})")
+check(sorted(set(seen)) == [f"/pulls/{PR}", f"/pulls/{PR}/reviews"], "putting the line together reads the pull request and its reviews, and nothing else")
+check(judge(lambda s: s["comments"].__setitem__(1, comment(2, text)))["verdict"] == landing.LAND, "the line the tool prints, written as a comment, is the go the tool accepts")
+state, text, _ = line_for(lambda s: s["reviews"].clear())
+check(state == landing.WAIT and "LANDING-GO" not in text, f"no go line without a verdict ({state}: {text})")
+state, text, _ = line_for(lambda s: s["reviews"].__setitem__(0, review(30, NO, review_id=21)))
+check(state == landing.WAIT and "NO-ACCEPT" in text and "LANDING-GO" not in text, "no go line on a refusal")
+state, text, _ = line_for(lambda s: s["reviews"].append(review(0.5, "Der er et problem i D3.")))
+check(state == landing.WAIT and "LANDING-GO" not in text, "no go line while the newest review has not been read")
+state, text, _ = line_for(lambda s: s["reviews"].append(review(0.5, ACCEPT, review_id=23)))
+check(state == landing.OK and text == f"LANDING-GO {SHA} review 23 {landing.body_hash(ACCEPT)}", "the go line is for the newest accepting review")
+state, text, _ = line_for(lambda s: s["pull"]["head"].update(sha=OTHER))
+check(state == landing.VOID and "LANDING-GO" not in text, "no go line for a commit that is not the head")
+state, text, _ = line_for(edit("pull", state="closed"))
+check(state == landing.VOID and "LANDING-GO" not in text, "no go line for a pull request that is closed")
+state, text, _ = line_for(lambda s: s.__setitem__("pull", []))
+check(state == "ERROR", "no go line when GitHub gives no usable answer")
+
 # --- 9. the command line -------------------------------------------------------------------
 def cli(args, state=None):
     old, out, err = landing.http_fetch, io.StringIO(), io.StringIO()
@@ -659,6 +962,35 @@ for bad in (["check", "--pr", "0", "--sha", SHA], ["check", "--pr", str(PR), "--
     check(code == 2 and out == "" and "unusable arguments" in err, f"command line: {bad[2:]} is refused before GitHub is asked ({code})")
 code, out, err = cli(["check", "--pr", "1", "--sha", SHA])
 check(code == 1 and "unusable arguments" not in err, f"command line: pull request 1 is a usable number ({code})")
+drafted = world()
+as_draft(drafted)
+ready_args = ["ready", "--pr", str(PR), "--sha", SHA]
+code, out, _ = cli(ready_args + ["--no-standstill"], drafted)
+check(code == 0 and out.startswith("READY ") and "nothing may land yet" in out, f"command line: READY is exit 0 ({code})")
+code, out, _ = cli(ready_args, drafted)
+check(code == 10 and out.startswith("WAIT ") and "--no-standstill" in out, f"command line: ready without the confirmation is WAIT, exit 10 ({code})")
+code, out, _ = cli(ready_args + ["--no-standstill"])
+check(code == 10 and out.startswith("WAIT ") and "nothing to make ready" in out, f"command line: ready on a pull request that is not a draft is WAIT ({code})")
+code, out, _ = cli(base + ["--no-standstill"], drafted)
+check(code == 10 and out.startswith("WAIT ") and "READY" not in out, f"command line: check on a draft is WAIT and never says READY ({code})")
+code, out, _ = cli(ready_args + ["--no-standstill", "--json"], drafted)
+answer = json.loads(out)
+check(code == 0 and answer["verdict"] == "READY" and answer["question"] == "ready" and answer["tool_made_ready"] is False and answer["tool_merged"] is False,
+      "command line: ready --json prints the report")
+code, out, err = cli(["ready", "--pr", str(PR), "--sha", SHA[:12]])
+check(code == 2 and out == "" and "unusable arguments" in err, f"command line: ready refuses a short commit id before GitHub is asked ({code})")
+code, out, err = cli(["go-line", "--pr", str(PR), "--sha", SHA])
+check(code == 0 and out == f"LANDING-GO {SHA} review 21 {H21}\n" and err == "", f"command line: go-line prints the line and nothing else, exit 0 ({code})")
+unread = world()
+unread["reviews"].clear()
+code, out, err = cli(["go-line", "--pr", str(PR), "--sha", SHA], unread)
+check(code == 10 and out.startswith("WAIT  no go line: ") and "LANDING-GO" not in out, f"command line: go-line without a verdict prints no line, exit 10 ({code})")
+code, out, err = cli(["go-line", "--pr", str(PR), "--sha", SHA], moved)
+check(code == 20 and out.startswith("VOID  no go line: ") and "LANDING-GO" not in out, f"command line: go-line for a moved head prints no line, exit 20 ({code})")
+code, out, err = cli(["go-line", "--pr", str(PR), "--sha", SHA], broken)
+check(code == 1 and out == "" and err.startswith("no verdict:"), f"command line: go-line with no usable answer is exit 1 ({code})")
+code, out, err = cli(["go-line", "--pr", str(PR), "--sha", SHA[:12]])
+check(code == 2 and out == "" and "unusable arguments" in err, f"command line: go-line refuses a short commit id ({code})")
 landing.datetime = RealNow
 proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "landing_go.py"), "check", "--pr", "0", "--sha", SHA],
                       capture_output=True, text=True, timeout=60)
@@ -727,6 +1059,11 @@ landing.check(PR, SHA, no_standstill=True, fetch=fake, now=NOW)
 check(sorted(set(fake.seen)) == sorted(["/actions/runs", "/branches/main", f"/commits/{SHA}/check-runs", f"/commits/{SHA}/status",
                                         f"/compare/{TIP}...{SHA}", f"/issues/{PR}/comments", f"/issues/{landing.COORDINATION_ISSUE}",
                                         f"/pulls/{PR}", f"/pulls/{PR}/reviews"]), f"the nine reads and nothing else ({sorted(set(fake.seen))})")
+drafted = world()
+as_draft(drafted)
+fake_ready = FakeGitHub(drafted)
+landing.ready(PR, SHA, no_standstill=True, fetch=fake_ready, now=NOW)
+check(sorted(set(fake_ready.seen)) == sorted(set(fake.seen)), "ready makes the same nine reads and nothing else")
 source = code_of(ROOT / "scripts" / "landing_go.py")
 check(source.count("urllib.request.Request(") == 1 and "urllib.request.Request(url, headers=headers)" in source
       and "data=" not in source and "method=" not in source, "the one request the tool makes has no body and no method: it only reads")
