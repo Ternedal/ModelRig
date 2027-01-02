@@ -187,7 +187,7 @@ fun AppUi(
                 )
                 Screen.Chat -> ChatAndPanes(
                     store, db, openConvId, draft, place,
-                    onConversation = { id, itsDraft -> openConvId = id; draft = itsDraft },
+                    onConversation = { id, itsDraft -> place.another(); openConvId = id; draft = itsDraft },
                     onScreen = { screen = it },
                 ) { leading ->
                     ChatScreen(
@@ -201,15 +201,16 @@ fun AppUi(
                         onOpenCloudPicker = { screen = Screen.CloudPicker },
                         onOpenVoiceCloudPicker = { screen = Screen.VoiceCloudPicker },
                         onConvChanged = { openConvId = it },
+                        onConvGone = { gone -> if (openConvId == gone) openConvId = null },
                     )
                 }
                 Screen.Convos -> ConversationsScreen(
                     db,
                     store = store,
                     activeConvId = openConvId,
-                    onOpen = { if (it != openConvId) draft.clear(); openConvId = it; screen = Screen.Chat },
-                    onNew = { draft.clear(); openConvId = null; screen = Screen.Chat },
-                    onActiveDeleted = { draft.clear(); openConvId = null },
+                    onOpen = { place.another(); if (it != openConvId) draft.clear(); openConvId = it; screen = Screen.Chat },
+                    onNew = { place.another(); draft.clear(); openConvId = null; screen = Screen.Chat },
+                    onActiveDeleted = { place.another(); draft.clear(); openConvId = null },
                     onBack = { screen = Screen.Chat },
                 )
                 Screen.Models -> ModelsScreen(store, onChosen = { draft.chooseModel(it) }, onBack = { screen = Screen.Chat })
@@ -300,7 +301,7 @@ private fun ChatAndPanes(
         if (panes == Panes.RAIL) listOpen = false
         if (id != openConvId) { onConversation(id, ChatDraft()); chatNumber++ }
         // The same one: it may have got more from another device. Not under an answer on its way.
-        else if (id != null && !place.atWork()) { place.leave(); chatNumber++ }
+        else if (id != null && !place.atWork()) { place.leave(); place.another(); chatNumber++ }
     }
     val list: @Composable () -> Unit = {
         ConversationsScreen(
@@ -1009,6 +1010,8 @@ private fun ChatScreen(
     onOpenCloudPicker: () -> Unit,
     onOpenVoiceCloudPicker: () -> Unit,
     onConvChanged: (Long?) -> Unit,
+    /** A conversation is no more, whoever shows it: unlike the line above it may come from a chat that is left. */
+    onConvGone: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val hasRig = store.hasRig
@@ -1016,6 +1019,8 @@ private fun ChatScreen(
     // Back from another screen to the same conversation: as it was left, not as it was stored.
     var asLeft by remember { mutableStateOf(draft.returnTo(openConvId)) }
     val returnedTo = remember { openConvId }
+    // What this chat still does when another conversation is chosen does not move the one chosen (P2.3a on #2824).
+    val whileHere = remember { place.whileHere() }
     var mode by remember { mutableStateOf(draft.mode(store.chatMode, hasRig, hasCloud)) }
 
     val messages = remember { mutableStateListOf<Msg>() }
@@ -1464,7 +1469,7 @@ private fun ChatScreen(
                         )) return@launch
                     voiceConv = made
                     convId = made
-                    onConvChanged(made)
+                    whileHere { onConvChanged(made) }
                 }
                 val turnConv = voiceConv ?: return@launch
                 withContext(Dispatchers.IO) {
@@ -1664,11 +1669,12 @@ private fun ChatScreen(
                         dk.ternedal.modelrig.logic.removeEmptyVoiceConversation(
                             Dispatchers.IO, { db.deleteConversationIfEmpty(made) },
                         ) { removed ->
+                            if (removed) onConvGone(made)
                             if (dk.ternedal.modelrig.logic.releaseRemovedVoiceConversation(
                                     made, removed, convId, navigationRevisionAtVoiceStart, voiceNavigationRevision,
                                 )
                             ) {
-                                messages.clear(); convId = null; onConvChanged(null)
+                                messages.clear(); convId = null
                             }
                         }
                     }
@@ -2018,7 +2024,7 @@ private fun ChatScreen(
             // #2475: the conversation's rig-facing id. A media job the turn queues records it,
             // so the job can be put back here if the app dies before its own save.
             val convRef = withContext(Dispatchers.IO) { db.conversationRef(cid) }
-            if (convId == null && convAtSend == null && voiceNavigationRevision == navAtSend) { convId = cid; onConvChanged(cid) }
+            if (convId == null && convAtSend == null && voiceNavigationRevision == navAtSend) { convId = cid; whileHere { onConvChanged(cid) } }
             // U1-S3c (P2.4 on #2629, rev. 2): the reply is the turn's, the screen is touched only
             // while it still shows this turn (see TurnOwner).
             val owner = dk.ternedal.modelrig.logic.TurnOwner(navAtSend, cid)
@@ -2631,7 +2637,7 @@ private fun ChatScreen(
                         overflow = false; voiceNavigationRevision++; stopVoiceTurn()
                         opening.none(); rigDeleted = false
                         if (convId != null) draft.clear() // it was for the conversation that is left
-                        messages.clear(); convId = null; onConvChanged(null)
+                        messages.clear(); convId = null; whileHere { onConvChanged(null) }
                     })
                     DropdownMenuItem(text = { Text("Kapaciteter") }, onClick = { overflow = false; showCapSheet = true })
                     if (ragMode) {
@@ -3211,7 +3217,7 @@ private fun ChatScreen(
                             still = { withContext(Dispatchers.IO) { db.canContinue(offer) } },
                             // The same way in as from the list of conversations. The attempt makes
                             // sure it is read also when the id is the one already asked for.
-                            go = { draft.carry(); onConvChanged(offer.id); openAttempt++ },
+                            go = { whileHere { draft.carry(); onConvChanged(offer.id); openAttempt++ } },
                         )
                     }
                 }
@@ -3254,7 +3260,8 @@ private fun ChatScreen(
                             }
                             dk.ternedal.modelrig.logic.CloudAnswer.shown(m.cloud, m.error, m.text)?.let { add(it) }
                             // Hvem der svarede (#752) -- kun naar riggen sagde det.
-                            if (m.personLabel != null) add("\u25c8 ${m.personLabel}")
+                            // Never on the cloud's words, and never on none.
+                            if (m.personLabel != null && m.text.isNotBlank() && m.cloud == null && !m.voiceViaCloud) add("\u25c8 ${m.personLabel}")
                         }
                         AssistantMessage(
                             m = ChatMessageUi(

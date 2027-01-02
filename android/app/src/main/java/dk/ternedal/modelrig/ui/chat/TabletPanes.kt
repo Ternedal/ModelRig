@@ -87,6 +87,16 @@ internal class ChatPlace {
 
     /** How the chat stands now, kept for the same conversation when it is opened anew. */
     var leave: () -> Unit = {}
+
+    /**
+     * Which chat the open conversation belongs to. It changes in the same step as another is chosen,
+     * before any frame: the chat that is left lives on until then, and some of its work after that.
+     */
+    private var visit = 0
+    fun another() { visit++ }
+
+    /** For the chat that is here now: runs what it is given until [another], and never after. */
+    fun whileHere(): (() -> Unit) -> Unit = visit.let { mine -> { step -> if (visit == mine) step() } }
 }
 
 private val RAIL_TOP = listOf(

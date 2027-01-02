@@ -330,7 +330,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                     is StreamEvent.Chunk -> { sawReply = true; onChunk(ev.index, ev.text, ev.audioB64, ev.utteranceId) }
                     is StreamEvent.Done -> {
                         if (record == null) {
-                            ev.person?.let(onPerson)
+                            if (sawReply || ev.reply.isNotBlank()) ev.person?.let(onPerson)
                             onDone(ev.reply, ev.model, ev.viaCloud)
                             return@use
                         }
@@ -479,7 +479,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                 var person = AnsweredBy.of(resp.header(AnsweredBy.ID_HEADER), resp.header(AnsweredBy.NAME_HEADER))
                 fun words(text: String) {
                     sawContent = true; emitted = true
-                    person?.let(onPerson); person = null
+                    if (text.isNotBlank()) { person?.let(onPerson); person = null }
                     onDelta(text)
                 }
                 while (!source.exhausted()) {
@@ -588,7 +588,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
             var person: String? = null
             fun words(text: String) {
                 sawContent = true; emitted = true
-                person?.let(onPerson); person = null
+                if (text.isNotBlank()) { person?.let(onPerson); person = null }
                 onDelta(text)
             }
             while (!source.exhausted()) {
@@ -1394,7 +1394,7 @@ data class IngestResult(val documents: Int, val chunksAdded: Int, val total: Int
                 )
             }
         } ?: emptyList(),
-        answeredBy = AnsweredBy.of(o.optJSONObject("person")),
+        answeredBy = AnsweredBy.ofTools(o.optJSONObject("person"), o.optString("origin")),
         mediaJobs = parseMediaJobs(o.optJSONArray("media_jobs")),
         mediaRefusals = parseMediaRefusals(o.optJSONArray("media_refusals")),
         clientActions = ClientActionContract.parse(o.optJSONArray("client_actions")),

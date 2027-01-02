@@ -3,7 +3,6 @@ package dk.ternedal.modelrig.ui
 import android.Manifest
 import android.app.Application
 import android.content.Context
-import android.media.AudioRecord
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isEnabled
@@ -34,43 +33,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.Implementation
-import org.robolectric.annotation.Implements
 import java.util.concurrent.atomic.AtomicInteger
 
 /** U5-V8b in the app: what the voice screen says is what the microphone and the turn do. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w411dp-h891dp-xxhdpi", shadows = [VoiceScreenInTheAppTest.Microphone::class])
+@Config(sdk = [36], qualifiers = "w411dp-h891dp-xxhdpi", shadows = [Microphone::class])
 class VoiceScreenInTheAppTest {
     @get:Rule
     val compose = createEmptyComposeRule()
-
-    /** A microphone that can be taken by somebody else, and that counts how many are open. */
-    @Implements(AudioRecord::class)
-    class Microphone {
-        private var on = false
-
-        @Suppress("unused", "TestFunctionName")
-        @Implementation fun __constructor__(source: Int, rate: Int, channel: Int, format: Int, size: Int) = Unit
-        @Implementation
-        fun startRecording() {
-            when (trouble) {
-                "refused" -> throw IllegalStateException("taken")
-                "silent" -> return
-            }
-            on = true; open.incrementAndGet()
-        }
-        @Implementation fun getRecordingState(): Int = if (on) AudioRecord.RECORDSTATE_RECORDING else AudioRecord.RECORDSTATE_STOPPED
-        @Implementation fun stop() = off()
-        @Implementation fun release() = off()
-        @Implementation fun read(buffer: ByteArray, offset: Int, size: Int): Int { Thread.sleep(5); return if (on) size else 0 }
-        private fun off() { if (on) { on = false; open.decrementAndGet() } }
-
-        companion object {
-            val open = AtomicInteger()
-            @Volatile var trouble: String? = null
-        }
-    }
 
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val rig = MockWebServer()

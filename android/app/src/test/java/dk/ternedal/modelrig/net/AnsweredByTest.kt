@@ -94,11 +94,43 @@ class AnsweredByTest {
         assertEquals(listOf("person: $name", "Hej igen", "person: $name", "Hej igen"), seen)
     }
 
+    /** A rig from before U4-P4a names the chosen person whoever wrote the words (P2.1 on #2827). */
+    @Test
+    fun theCloudIsNobody() {
+        fun tools(origin: String): String? {
+            answer("""{"result":{"status":"answer","answer":"Hej"$origin,"person":$freja}}""" + "\n")
+            return client.toolsChatStream("Hej").answeredBy
+        }
+        assertNull(tools(""","origin":"cloud""""))
+        assertNull("it does not say", tools(""))
+        assertEquals(name, tools(""","origin":"local""""))
+        answer("""{"type":"transcript","text":"Hej"}""" + "\n" + """{"type":"done","reply":"Hej igen","via_cloud":true,"person":$freja}""" + "\n")
+        speak(null)
+        assertEquals(listOf("Hej igen"), seen)
+    }
+
+    @Test
+    fun noWordsNoName() {
+        answer("""{"message":{"content":" "},"done":false}""" + "\n" + words, *named)
+        chat()
+        assertEquals(listOf(" ", "person: $name", "Hej ", "igen"), seen)
+        seen.clear()
+        answer("""{"phase":"generating","person":$freja}""" + "\n" + """{"message":{"content":"\n"},"done":true}""" + "\n")
+        client.ragChatStream("Hej", "m", null, onSources = {}, onDelta = { seen += it }, onPerson = { seen += "person: $it" })
+        assertEquals(listOf("\n"), seen)
+        seen.clear()
+        answer("""{"type":"done","reply":"","via_cloud":false,"person":$freja}""" + "\n")
+        speak(null)
+        assertEquals(listOf(""), seen)
+    }
+
     @Test
     fun whatIsMissingIsNotMadeUp() {
         assertNull(AnsweredBy.of(null as JSONObject?))
         assertNull(AnsweredBy.of(JSONObject("{}")))
         assertNull(AnsweredBy.of(JSONObject("""{"display_name":null,"person_revision":null}""")))
         assertEquals("Freja", AnsweredBy.of(JSONObject("""{"display_name":" Freja "}""")))
+        assertNull("only text is a name", AnsweredBy.of(JSONObject("""{"display_name":7,"person_revision":{"a":1}}""")))
+        assertEquals("one line", "A B C · r1", AnsweredBy.label("A\u2028B\u2029C", "r1"))
     }
 }

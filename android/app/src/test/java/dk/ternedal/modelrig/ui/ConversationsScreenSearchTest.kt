@@ -147,8 +147,13 @@ class ConversationsScreenSearchTest {
         }
         waitFor("Husk billet")
         val at = db.listConversations().first { it.id == ferie }.updatedAt
-        db.addMessage(ferie, "assistant", "Husk også pas")
-        db.writableDatabase.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf<Any>(at, ferie))
+        // In one: nobody can read the conversation with another time in between.
+        db.writableDatabase.beginTransaction()
+        try {
+            db.addMessage(ferie, "assistant", "Husk også pas")
+            db.writableDatabase.execSQL("UPDATE conversation SET updated_at=? WHERE id=?", arrayOf<Any>(at, ferie))
+            db.writableDatabase.setTransactionSuccessful()
+        } finally { db.writableDatabase.endTransaction() }
         db.addMessage(kode, "user", "Og nu?") // the list is read again
         waitFor("Husk også pas")
         waitFor("Og nu?")

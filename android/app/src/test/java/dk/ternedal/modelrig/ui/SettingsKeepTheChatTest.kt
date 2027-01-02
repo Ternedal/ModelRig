@@ -70,6 +70,9 @@ class SettingsKeepTheChatTest {
     private val asked = AtomicInteger()
     @Volatile private var person = false
     @Volatile private var lastChat = ""
+    @Volatile private var chatFails = false
+    /** Where a turn with tools says it came from; it names a person either way, as a rig before U4-P4a. */
+    @Volatile private var origin: String? = null
     private val mayAnswer = CountDownLatch(1)
     @Volatile private var toolsOn = true
     @Volatile private var changeFails = false
@@ -104,9 +107,13 @@ class SettingsKeepTheChatTest {
                     lastChat = request.body.readUtf8()
                     asked.incrementAndGet()
                     mayAnswer.await(20, TimeUnit.SECONDS)
-                    MockResponse().setBody("""{"message":{"role":"assistant","content":"Her er det."},"done":true}""" + "\n")
+                    if (chatFails) MockResponse().setResponseCode(502)
+                    else MockResponse().setBody("""{"message":{"role":"assistant","content":"Her er det."},"done":true}""" + "\n")
                         .apply { if (person) setHeader("X-Kaliv-Person", "p/person-r0003").setHeader("X-Kaliv-Person-Name", "S%C3%B8s") }
                 }
+                "/api/v1/tools/chat/stream" -> origin?.let { from ->
+                    MockResponse().setBody("""{"result":{"status":"answer","answer":"Fra $from.","origin":"$from","person":{"display_name":"Søs","person_revision":"person-r0003"}}}""" + "\n")
+                } ?: MockResponse().setResponseCode(502)
                 "/api/v1/rag/chat" -> MockResponse().setBody(
                     """{"sources":[{"source":"Brygning.pdf"}]}""" + "\n" +
                         """{"phase":"generating","person":{"display_name":"Søs","person_revision":"person-r0003"}}""" + "\n" +
@@ -382,6 +389,44 @@ class SettingsKeepTheChatTest {
         send()
         until("Fra dokumentet.")
         compose.waitUntil("she is named there too", 10_000) { compose.onAllNodesWithText("◈ Søs · person-r0003").fetchSemanticsNodes().size == 2 }
+    }
+
+    /** P2.1 on #2827: an older rig names the chosen person on the cloud's answer too. */
+    @Test
+    fun theCloudsAnswerWithToolsIsNotHers() {
+        store.toolsMode = true
+        start()
+        origin = "cloud"
+        write("Første")
+        send()
+        until("Fra cloud.")
+        compose.waitForIdle()
+        assertFalse(compose.onAllNodesWithText("Søs", substring = true).fetchSemanticsNodes().isNotEmpty())
+        origin = "local"
+        write("Tredje")
+        send()
+        until("Fra local.")
+        until("◈ Søs · person-r0003")
+    }
+
+    /** The arrow was only drawn for answers that had not failed, which are the ones without it. */
+    @Test
+    fun aFailedAnswerCanBeTriedAgain() {
+        person = true
+        chatFails = true
+        mayAnswer.countDown()
+        start()
+        write("Hvem er du?")
+        send()
+        val again = hasContentDescription("Genkør")
+        compose.waitUntil("it can be tried again", 10_000) { compose.onAllNodes(again).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue("nothing to copy", compose.onAllNodes(hasContentDescription("Kopiér svar")).fetchSemanticsNodes().isEmpty())
+        chatFails = false
+        compose.onNode(again).performClick()
+        until("Her er det.")
+        until("◈ Søs · person-r0003")
+        assertEquals("asked once", 1, compose.onAllNodesWithText("Hvem er du?").fetchSemanticsNodes().size - 1) // and the title
+        assertTrue("answered now", compose.onAllNodes(again).fetchSemanticsNodes().isEmpty())
     }
 
     // P2.3

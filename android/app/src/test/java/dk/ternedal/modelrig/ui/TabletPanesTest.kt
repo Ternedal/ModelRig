@@ -1,5 +1,7 @@
 package dk.ternedal.modelrig.ui
 
+import android.Manifest
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -7,9 +9,11 @@ import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -46,7 +50,7 @@ import java.util.concurrent.TimeUnit
 
 /** U5-V7c: the tablet of the approved design, in the app itself. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w1280dp-h800dp-land-hdpi")
+@Config(sdk = [36], qualifiers = "w1280dp-h800dp-land-hdpi", shadows = [Microphone::class])
 class TabletPanesTest {
     @get:Rule
     val compose = createEmptyComposeRule()
@@ -62,6 +66,7 @@ class TabletPanesTest {
         rig.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
                 "/healthz" -> MockResponse().setBody("{}")
+                "/api/v1/voice/converse/stream" -> { mayAnswer.await(20, TimeUnit.SECONDS); MockResponse().setResponseCode(500) }
                 "/api/v1/chat" -> {
                     mayAnswer.await(20, TimeUnit.SECONDS)
                     MockResponse().setBody("""{"message":{"role":"assistant","content":"Klokken otte."},"done":true}""" + "\n")
@@ -71,6 +76,7 @@ class TabletPanesTest {
         }
         rig.start()
         FakeKeystore.install()
+        Microphone.open.set(0); Microphone.trouble = null
         context.deleteDatabase("modelrig.db")
         store.apply {
             onboardingSeen = true
@@ -280,6 +286,73 @@ class TabletPanesTest {
         }
         chatIs("Hvor varmt?")
         assertEquals(0, count("Kun til ferien"))
+    }
+
+    /** Also the empty ones, which the list does not show. */
+    private fun stored() = ChatDb(context).readableDatabase.rawQuery("SELECT COUNT(*) FROM conversation", null).use { it.moveToFirst(); it.getInt(0) }
+
+    private fun holds(question: String, draft: String) {
+        compose.waitForIdle()
+        chatIs(question)
+        assertEquals(draft, 1, count(draft))
+        // And it is the one the app has open: turned, it is still there.
+        turn(800, 1280)
+        chatIs(question)
+        assertEquals(draft, 1, count(draft))
+    }
+
+    /** P2.3a: the new chat's first message is taken after another conversation is chosen. */
+    @Test
+    fun aFirstMessageTakenLateDoesNotMoveTheOneChosen() {
+        val mayGoOn = CountDownLatch(1)
+        open()
+        compose.onNodeWithContentDescription("Ny samtale").performClick()
+        until("an empty chat") { count("Hvad kan jeg hjælpe med?") == 1 }
+        LocalSave.cards.add { mayGoOn.await(20, TimeUnit.SECONDS); LocalSave.Outcome.STORED }
+        try {
+            compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("Det første")
+            compose.onNodeWithContentDescription("Send").performClick()
+            compose.mainClock.autoAdvance = false // no frame between the choice and the admission
+            compose.onNode(row("Brygning")).performClick()
+            mayGoOn.countDown()
+            val db = ChatDb(context)
+            repeat(200) {
+                if (db.listConversations().none { it.title == "Det første" } || it < 20) {
+                    Thread.sleep(20); shadowOf(Looper.getMainLooper()).idle(); compose.mainClock.scheduler.runCurrent()
+                }
+            }
+            assertTrue("it was taken", db.listConversations().any { it.title == "Det første" })
+        } finally {
+            mayGoOn.countDown()
+            compose.mainClock.autoAdvance = true
+        }
+        chatIs("Hvor varmt?")
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("Til brygningen")
+        holds("Hvor varmt?", "Til brygningen")
+    }
+
+    /** P2.3a: a spoken turn that came to nothing tidies up after the chat is gone. */
+    @Test
+    fun aSpokenTurnThatTidiesUpLateDoesNotMoveTheOneChosen() {
+        shadowOf(context as Application).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        open()
+        compose.onNodeWithContentDescription("Ny samtale").performClick()
+        until("an empty chat") { count("Hvad kan jeg hjælpe med?") == 1 }
+        val before = stored()
+        val microphone = hasContentDescription("Stemme") and hasClickAction() and isEnabled()
+        until("the microphone") { compose.onAllNodes(microphone).fetchSemanticsNodes().size == 1 }
+        compose.onNode(microphone).performClick()
+        until("it listens") { Microphone.open.get() == 1 }
+        Thread.sleep(50)
+        compose.onNodeWithText("Tryk for at sende").performClick()
+        until("its conversation is made") { stored() == before + 1 }
+        choose("Brygning")
+        chatIs("Hvor varmt?")
+        mayAnswer.countDown() // the first chat is gone; only now does its turn end
+        until("and removed again") { stored() == before }
+        chatIs("Hvor varmt?")
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("Til brygningen")
+        holds("Hvor varmt?", "Til brygningen")
     }
 
     /** P2.3: pressed in the same frame as Send. */
