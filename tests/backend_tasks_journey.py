@@ -221,6 +221,9 @@ def journey(rig, folder):
     for process, _port in list(rig.processes):
         process.kill()  # no goodbye
     rig.stop()
+    until = time.monotonic() + 30
+    while any(rig.who_listens(port) != "nobody" for port in (rig.worker_port, rig.port)) and time.monotonic() < until:
+        time.sleep(0.1)  # Windows has the port of a killed process in its list a moment longer
     Ollama.may_read.set()
     rig.start()
     after = rig.ended(cut, phone)
