@@ -32,7 +32,6 @@ from bodyrig.profile_selection import MRBodyCurrentProfileStore  # noqa: E402
 from bodyrig.profile_store import MRBodyProfileStore  # noqa: E402
 from bodyrig_fixtures import png_fixture, tracking_fixture, vrm_fixture  # noqa: E402
 
-from app import person_runtime  # noqa: E402
 from app.body_assets import BODY_STORE_ENV, build_body_router  # noqa: E402
 from app.person_api import PERSONS_STORE_ENV  # noqa: E402
 from app.person_registry import PersonRegistry  # noqa: E402
@@ -47,7 +46,6 @@ class BodyAssetTests(unittest.TestCase):
         self.store_root = base / "bodyrig-profiles"
         os.environ[BODY_STORE_ENV] = str(self.store_root)
         os.environ[PERSONS_STORE_ENV] = str(base / "persons.json")
-        person_runtime._cache.update(path=None, mtime=None, registry=None)
         identity = build_identity_bundle(tracking_fixture())
         self.body_id = identity["id"]
         self.package = build_mrbody(

@@ -87,7 +87,8 @@ def seed():
             _seed_sqlite(it.path, it.key)
         else:
             with open(it.path, "w", encoding="utf-8") as f:
-                f.write('{"key":"%s","seeded":true}' % it.key)
+                f.write('{"schema":"modelrig-person-registry/v1","selected_person_id":null,"persons":[]}' if it.key == "persons-registry.json"
+                        else '{"key":"%s","seeded":true}' % it.key)
 
 
 def _content(path: str) -> str:
@@ -159,6 +160,7 @@ required_keys = {
     "home-rig-grants.db",
     "home-rig-audit.db",
     "data-sharing.db",
+    "persons-registry.json",
     "notes",
     "conversations",
 }

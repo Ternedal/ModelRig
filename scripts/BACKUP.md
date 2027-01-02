@@ -16,6 +16,7 @@ The current inventory covers:
 - Agent 3 run, read-review, replan, replan-preview, memory, memory-grant, plan,
   task-plan and approval-use databases;
 - home-rig pilot grant/audit/data-sharing stores;
+- the persons, and which one is chosen (`persons-registry.json`; if an older version's is found in the folder it was started from and none in the data root, the backup says that it is left out and is not called whole. An archive with it can only be restored by a version that knows it);
 - the notes directory used by `note_append`;
 - the conversations on the rig (below).
 
@@ -151,12 +152,15 @@ restore is refused, and nothing is changed. The archive is held open from the ch
 checked is put back. `restore FILE --skip-damaged` restores the rest and leaves what is there of
 the damaged ones. `verify` ends with an error for a backup that holds one (`ok` is about the archive itself,
 `restorable` about whether what is in it is whole and has a place on this machine). Neither says what a restore finds
-there: files that exist, links, or Kaliv running. Both look into every one of Kaliv's own databases.
+there: files that exist, links, or Kaliv running. Both look into every one of Kaliv's own databases, and into the
+registry of persons: one that cannot be read as such is `DAMAGED` in the same way, and never takes the place of one that works.
+If a move of the persons from an older version's folder is not done to the end, the backup has what is in the data root, says
+`NOT IN THE BACKUP persons-registry.json` and ends with an error: there can be more where they were moved from.
 
 For databases and settings a link is followed: the file it leads to is replaced, and the link stays. A file with a hard
-link is refused, and so are two that are set to the same file. In the notes a folder that is a link is followed if it
+link is refused, and so are two that are set to the same file, and a name that leads back (`..`) out of a folder that is not there. In the notes a folder that is a link is followed if it
 stays within the notes; a note that is a link is itself replaced, and what it led to is not touched. A note is not put
-where something of Kaliv's is: a store, its log or lock, or a link on the way to one. A lock that is itself a link is refused, by a restore and by the worker.
+where something of Kaliv's is: a store, its log or lock, or a link on the way to one; nor where a folder is to be made for one. A lock that is itself a link, or a folder, is refused, by a restore, by its plan and by the worker.
 
 **A database among the notes is a note.** It is copied as the file it is, and so is what lies beside it, its log too;
 nothing in the folder is opened as a database or written to. If a program changes it in that moment, the copy can be of
