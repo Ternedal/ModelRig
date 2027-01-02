@@ -6,6 +6,7 @@ the local model is read off the wire. Only ASR and TTS are stubbed.
 
     PYTHONPATH=worker python tests/worker_voice_persona.py
 """
+import json
 import os
 import sys
 import tempfile
@@ -29,10 +30,15 @@ def check(cond, msg):
     print(f"  {'PASS' if cond else 'FAIL'}: {msg}")
 
 
+said: list = []  # who the last answer said it was
+
+
 def messages(client, route, **extra):
     wire.sent.clear()
     resp = wire._post(client, route, **extra)
     check(resp.status_code == 200 and len(wire.sent) == 1, f"one answered turn ({resp.status_code}, {len(wire.sent)})")
+    lines = [json.loads(line) for line in resp.text.splitlines() if line.strip()]
+    said[:] = [(line.get("type"), line["person"]["display_name"], line["person"]["person_revision"]) for line in lines if "person" in line]
     return wire.sent[0]["body"]["messages"] if wire.sent else []
 
 
@@ -64,6 +70,7 @@ def run():
             for older in ({}, {"system": None}, {"system": "  "}):
                 got = messages(client, route, **older)
                 check(all(m["role"] != "system" for m in got), f"an older app is answered as before ({older})")
+                check(said == [], "nobody is chosen, and nobody is named")
         choose_person()
         for route in routes:
             print(f"== {route}, with a person chosen on the rig")
@@ -72,8 +79,10 @@ def run():
                 system = [m["content"] for m in got if m["role"] == "system"]
                 check(len(system) == 1 and "PERSON 9127" in system[0] and "PERSONA 4410" not in system[0],
                       f"she answers, as in the typed chat ({sorted(sent_by)})")
+                check(said == [("done" if route.endswith("stream") else None, "Alva", "person-r0001")], f"and the answer says so ({said})")
             got = messages(client, route, system=TYPED, llm_base_url=wire.CLOUD, llm_api_key="test-only-key")
             check(got == [WORDS], "and a cloud answer still gets the spoken words alone")
+            check(said == [], "nor is it said to be hers")
     finally:
         restore()
 

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // U4-P2b: plain chat goes to Ollama without passing through the worker, so the
@@ -24,7 +26,11 @@ const (
 	// chatPersonHeader says which person revision the model was given, or why the app's text
 	// stood although a person may be chosen. A plain chat that is answered
 	// without it: there is no registry, or nobody with an active revision is chosen.
-	chatPersonHeader      = "X-Kaliv-Person"
+	chatPersonHeader = "X-Kaliv-Person"
+	// chatPersonNameHeader is that person's name, percent-encoded since a header is not UTF-8.
+	// Only beside a person in chatPersonHeader, and left out when there is no name to show.
+	chatPersonNameHeader  = "X-Kaliv-Person-Name"
+	chatPersonMaxName     = 200
 	chatPersonUnavailable = "unavailable"
 	chatPersonNotLocal    = "not-local"
 	chatPersonMaxResponse = 256 << 10
@@ -38,6 +44,7 @@ var chatPersonRevisionRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 type chatPerson struct {
 	system string
 	id     string // person id and revision, for the header
+	name   string // percent-encoded, or empty
 }
 
 // chatTurnAsPerson runs a plain chat turn as the person chosen on the rig. It comes
@@ -96,6 +103,9 @@ func (s *server) putPersonInChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set(chatPersonHeader, person.id)
+	if person.name != "" {
+		w.Header().Set(chatPersonNameHeader, person.name)
+	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
 	r.Header.Del("Content-Length")
@@ -193,6 +203,7 @@ func (s *server) requestChatPerson(ctx context.Context) (*chatPerson, error) {
 	var person *struct {
 		ID       string `json:"person_id"`
 		Revision string `json:"person_revision"`
+		Name     string `json:"display_name"`
 	}
 	if err := json.Unmarshal(personRaw, &person); err != nil {
 		return nil, err
@@ -206,5 +217,15 @@ func (s *server) requestChatPerson(ctx context.Context) (*chatPerson, error) {
 	if !personIDRe.MatchString(person.ID) || !chatPersonRevisionRe.MatchString(person.Revision) {
 		return nil, errors.New("worker answer names no valid person")
 	}
-	return &chatPerson{system: *system, id: person.ID + "/" + person.Revision}, nil
+	return &chatPerson{system: *system, id: person.ID + "/" + person.Revision, name: chatPersonName(person.Name)}, nil
+}
+
+// chatPersonName is a name as it can stand in a header. One that is too long is left out and
+// not cut: half a name is another name.
+func chatPersonName(name string) string {
+	name = strings.TrimSpace(name)
+	if utf8.RuneCountInString(name) > chatPersonMaxName {
+		return ""
+	}
+	return url.PathEscape(name)
 }

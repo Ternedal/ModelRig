@@ -1639,9 +1639,12 @@ async def rag_chat(req: QueryReq):
             return
         # Only now is the model actually about to think. Emitting this before
         # the no-match branch would promise generation that never happens.
-        yield (json.dumps({"phase": "generating"}) + "\n").encode()
+        # Who answers stands on the line that says so; an older client reads the phase alone.
+        messages, person = rag.answer_turn(req.query, matches, req.system)
+        phase = {"phase": "generating"} if person is None else {"phase": "generating", "person": person}
+        yield (json.dumps(phase) + "\n").encode()
         try:
-            async for chunk in oc.chat_stream(rag.answer_messages(req.query, matches, req.system), model=req.model):
+            async for chunk in oc.chat_stream(messages, model=req.model):
                 yield chunk
         except oc.OllamaError as e:
             yield (json.dumps(_ollama_stream_error(e)) + "\n").encode()
@@ -2114,6 +2117,7 @@ async def voice_converse_stream(req: ConverseUploadReq):
                 "language": result.get("language"),
                 "time_to_first_audio_s": result.get("time_to_first_audio_s"),
                 "total_s": result.get("total_s"),
+                **({"person": result["person"]} if "person" in result else {}),
             })
         except voice_pipeline.VoiceBackendMissing as e:
             _logger.info("level=warn voice=converse_stream backend_missing=%r", str(e))

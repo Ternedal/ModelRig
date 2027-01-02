@@ -102,10 +102,16 @@ arbejdsmappe).
   almindelig chat uden værktøjer (`/api/v1/chat`, U4-P2b). Med en valgt person
   med aktiv revision vinder registrets personality over klientens
   `system`-tekst. Uden valgt person er adfærden uændret.
-- Hvem der svarede: kun `tools/chat` og `tools/chat/stream` bærer `person`
-  (person_id, person_revision, personality_revision) i selve svaret.
+- Hvem der svarede (U4-P4): et svar fra riggens egen model bærer `person`
+  (person_id, display_name, person_revision, personality_revision), når en
+  valgt person svarede: `tools/chat` og `tools/chat/stream`, `voice/converse/*`
+  (i strømmen på `done`), `rag/query`, og `rag/chat` på linjen
+  `{"phase": "generating"}`. Uden feltet svarede appens egen tekst, også når
+  registret ikke kunne læses, og når cloud svarede. Et dokumentsvar, hvor intet
+  blev fundet, spørger ingen model og nævner ingen.
   Almindelig chat siger det i headeren `X-Kaliv-Person`
-  (`<person_id>/<person_revision>`). Talte ture og dokumentsvar siger det ikke.
+  (`<person_id>/<person_revision>`) og navnet i `X-Kaliv-Person-Name`
+  (UTF-8, procentkodet). Et navn over 200 tegn udelades; det forkortes ikke.
 - Almindelig chat går fra backenden direkte til Ollama. Derfor henter backenden
   først personens færdige tekst hos workeren (`GET /persons/active/prompt`, som
   ikke er åben for klienter) og sætter den, hvor appens egen tekst stod, før

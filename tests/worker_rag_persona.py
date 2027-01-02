@@ -6,6 +6,7 @@ and the person registry are the real ones; what the rig's model would be sent is
 
     PYTHONPATH=worker python tests/worker_rag_persona.py
 """
+import json
 import os
 import sys
 import tempfile
@@ -47,6 +48,16 @@ def asked(client, route, question=QUESTION, **body):
     return [r["body"]["messages"] for r in wire.sent], resp.text
 
 
+def who(route, text):
+    """Who the answer says it is, from the one place where it says so."""
+    lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+    if route == "/rag/chat":
+        carriers = [l for l in lines if "person" in l]
+        check(all(l.get("phase") == "generating" for l in carriers), "said before the answer begins, on a line older apps know")
+        return [l["person"] for l in carriers]
+    return [lines[0]["person"]] if "person" in lines[0] else []
+
+
 def run():
     embed, embed_many, oc.embed, oc.embed_many = oc.embed, oc.embed_many, one_place, places
     oc.httpx.AsyncClient = wire.client_factory
@@ -58,7 +69,8 @@ def run():
             print(f"== {route}, nobody chosen")
             for body, system in (({"system": APP}, f"{APP}\n\n{RULE}"), ({"system": f" {APP}\n"}, f"{APP}\n\n{RULE}"),
                                  ({}, RULE), ({"system": None}, RULE), ({"system": "  "}, RULE)):
-                got, _ = asked(client, route, **body)
+                got, text = asked(client, route, **body)
+                check(who(route, text) == [], "and no person is named")
                 check(got == [[{"role": "system", "content": system}, CONTEXT]], f"{body or 'an older app'}")
             got, text = asked(client, route, question="hvad er klokken", system=APP)
             check(got == [] and "Jeg kan ikke finde noget relevant" in text, "nothing found: no model is asked, as before")
@@ -66,9 +78,14 @@ def run():
         for route in routes:
             print(f"== {route}, a person chosen on the rig")
             for body in ({"system": APP}, {}):
-                got, _ = asked(client, route, **body)
+                got, text = asked(client, route, **body)
+                named = who(route, text)
+                check([(p["display_name"], bool(p["person_id"]), p["person_revision"]) for p in named] == [("Alva", True, "person-r0001")],
+                      f"and the answer says so ({named})")
                 check(got == [[{"role": "system", "content": f"{HERS}{identity.LANGUAGE}\n\n{RULE}"}, CONTEXT]],
                       f"she answers, and the rule stands last ({sorted(body)})")
+            got, text = asked(client, route, question="hvad er klokken", system=APP)
+            check(got == [] and who(route, text) == [], "nothing found: nobody was asked, so nobody is named")
     finally:
         oc.embed, oc.embed_many, oc.httpx.AsyncClient = embed, embed_many, wire.real_client
 
