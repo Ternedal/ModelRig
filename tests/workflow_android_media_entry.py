@@ -48,8 +48,9 @@ check(re.search(r"KalivMenuItem\.MEDIA -> context\.startActivity\(MediaEntry\.in
 check(len(re.findall(r"\bMEDIA\(MediaEntry\.LABEL,", menu)) == 1, "the menu has Medier, by the entry's own label")
 check("KalivMenuItem.TASKS, KalivMenuItem.MEDIA -> hasRig && rigChosen" in menu,
       "it is shown with a paired rig as the chosen source, like Opgaver")
-check('kalivMenuItems(hasRig = store.hasRig, rigChosen = mode == "rig")' in ui,
-      "the chat gives the menu the rig it has and the source that is chosen")
+check(ui.count("kalivMenuItems(hasRig = place.hasRig, rigChosen = place.rigChosen)") == ui.count("kalivMenuItems(") == 2
+      and "place.hasRig = hasRig" in ui and 'place.rigChosen = mode == "rig"' in ui and "val hasRig = store.hasRig" in ui,
+      "the chat gives the menu, and the tablet's rail, the rig it has and the source that is chosen")
 # Dropping it where the list is drawn takes a word about it there (found in review of #2820). That it
 # is really on screen, and opens, is MenuAndSettingsTest's to say: this only reads.
 check(len(re.findall(r"\bitems\b", menu)) == 4 and "items.forEach { item ->" in menu,

@@ -727,6 +727,16 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "modelrig.db", null, 
         return out
     }
 
+    /** The last of [loadMessages] alone: the line in the list, which beside the chat is read at every turn. */
+    fun lastMessage(convId: Long): String? = readableDatabase.rawQuery(
+        "SELECT role, content, provisional FROM message WHERE conv_id=? ORDER BY id DESC LIMIT 1",
+        arrayOf(convId.toString()),
+    ).use { c ->
+        if (!c.moveToFirst()) return null
+        val (text, note) = dk.ternedal.modelrig.logic.InterruptedReply.split(c.getString(0), c.getString(1), c.getInt(2))
+        dk.ternedal.modelrig.logic.InterruptedReply.shown(text, note)
+    }
+
     /**
      * U5-V6c: for each conversation with a match, [line] of its newest message that has one (null
      * from [line]: no match). Compared in Kotlin: SQLite's own LIKE folds case for a-z only, and

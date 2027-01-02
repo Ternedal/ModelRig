@@ -58,13 +58,17 @@ import dk.ternedal.modelrig.ui.theme.KalivType
  * ChatScreen ejer tilstand og kobler callbacks (naeste slice).
  */
 
-/** Opens the menu. The same button, in the same place, whether the conversation is empty or not. */
+/** What the button at the left opens: the menu on a phone, the folded list on a tablet. */
+internal class Leading(val label: String, val icon: Int, val onClick: () -> Unit)
+
+/** The same button, in the same place, whether the conversation is empty or not. */
 @Composable
-internal fun MenuButton(onMenu: () -> Unit) {
-    IconButton(onClick = onMenu) {
+internal fun LeadingButton(leading: Leading?) {
+    if (leading == null) return
+    IconButton(onClick = leading.onClick) {
         Icon(
-            painterResource(R.drawable.ic_kaliv_menu),
-            contentDescription = "Åbn menu",
+            painterResource(leading.icon),
+            contentDescription = leading.label,
             tint = KalivTheme.colors.textMuted,
             modifier = Modifier.size(24.dp),
         )
@@ -73,8 +77,8 @@ internal fun MenuButton(onMenu: () -> Unit) {
 
 /** Topbarens identitetsraekke: menu, ankh-brik 40dp, KALIV-wordmark + samtalens egen menu. */
 @Composable
-fun ChatTopBar(
-    onMenu: () -> Unit,
+internal fun ChatTopBar(
+    leading: Leading?,
     onOverflow: () -> Unit,
     modifier: Modifier = Modifier,
     overflowContent: (@Composable () -> Unit)? = null,
@@ -85,7 +89,7 @@ fun ChatTopBar(
             .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MenuButton(onMenu)
+        LeadingButton(leading)
         Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier

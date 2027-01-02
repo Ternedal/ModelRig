@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,9 @@ func TestTheChosenPersonAnswersPlainChatRecordedAndNot(t *testing.T) {
 		if rec.Code != http.StatusOK || rec.Header().Get(chatPersonHeader) != chosenHeader {
 			t.Fatalf("%s: %d header %q", name, rec.Code, rec.Header().Get(chatPersonHeader))
 		}
+		if got := rec.Header().Get(chatPersonNameHeader); got != "Freja" {
+			t.Fatalf("%s: name %q", name, got)
+		}
 	}
 	if len(r.modelBody) != 2 {
 		t.Fatalf("model calls: %d", len(r.modelBody))
@@ -113,9 +117,43 @@ func TestTheChosenPersonAnswersPlainChatRecordedAndNot(t *testing.T) {
 	}
 }
 
+// A header holds neither Danish letters nor a line break; a name that cannot be shown is left
+// out, and the person is still named by id.
+func TestANameIsWrittenSoThatAHeaderCanHoldIt(t *testing.T) {
+	for name, want := range map[string]string{
+		" Søren Ågård ":  "S%C3%B8ren%20%C3%85g%C3%A5rd",
+		"A\r\nX-Evil: 1": "A%0D%0AX-Evil:%201",
+		"A+B 🦊":          "A+B%20%F0%9F%A6%8A",
+		strings.Repeat("🦊", chatPersonMaxName): strings.Repeat("%F0%9F%A6%8A", chatPersonMaxName),
+		"50% / to":                             "50%25%20%2F%20to",
+		"":                                     "",
+		"   ":                                  "",
+		strings.Repeat("ø", chatPersonMaxName): strings.Repeat("%C3%B8", chatPersonMaxName),
+		strings.Repeat("ø", chatPersonMaxName+1): "",
+	} {
+		b, err := json.Marshal(map[string]any{"system": chosenPersona, "person": map[string]string{
+			"person_id": testPersonID, "display_name": name, "person_revision": "person-rev-1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		choose(t, says(string(b)))
+		rec := newTurnRig(t).call("POST", "/api/v1/chat", convWinToken, personChat, nil)
+		got, named := rec.Header()[chatPersonNameHeader]
+		if rec.Header().Get(chatPersonHeader) != chosenHeader || named != (want != "") || (named && got[0] != want) {
+			t.Fatalf("%q: %v, want %q", name, got, want)
+		}
+		if back, err := url.PathUnescape(rec.Header().Get(chatPersonNameHeader)); err != nil || (named && back != strings.TrimSpace(name)) {
+			t.Fatalf("%q comes back as %q (%v)", name, back, err)
+		}
+	}
+}
+
 func TestNobodyChosenLeavesTheChatByteForByte(t *testing.T) {
 	r := newTurnRig(t)
 	rec := r.call("POST", "/api/v1/chat", convWinToken, personChat, nil)
+	if _, named := rec.Header()[chatPersonNameHeader]; named {
+		t.Fatal("a name for nobody")
+	}
 	if rec.Code != http.StatusOK || rec.Header().Get(chatPersonHeader) != "" || r.modelBody[0] != personChat {
 		t.Fatalf("%d %q %s", rec.Code, rec.Header().Get(chatPersonHeader), r.modelBody)
 	}

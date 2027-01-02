@@ -222,13 +222,14 @@ fun AssistantMessage(
                 }
             }
         }
-        if (!m.streaming && !m.error && m.text.isNotEmpty()) {
+        // An answer can be copied; only a failed one can be tried again, so it has a row of its own too.
+        if (!m.streaming && m.text.isNotEmpty() && (!m.error || onRetry != null)) {
             // Full touch targets side by side. The first starts at the edge of the screen and not
             // beyond it, so its icon sits left of its middle to line up with the text.
             val edge = ReadingColumn.EDGE
             val icon = Modifier.offset(x = edge - (KalivTokens.Layout.minTouch - 18.dp) / 2).size(18.dp)
             Row(Modifier.offset(x = -edge)) {
-                IconButton(
+                if (!m.error) IconButton(
                     onClick = { clipboard.setText(AnnotatedString(m.text)) },
                     modifier = Modifier.size(KalivTokens.Layout.minTouch),
                 ) {
@@ -256,9 +257,9 @@ fun AssistantMessage(
 
 /** Samtale-topbaren: menu, mini-ankh-brik + titel (Inter 600), overflow. */
 @Composable
-fun ChatConversationTopBar(
+internal fun ChatConversationTopBar(
     title: String,
-    onMenu: () -> Unit,
+    leading: Leading?,
     onOverflow: () -> Unit,
     modifier: Modifier = Modifier,
     overflowContent: (@Composable () -> Unit)? = null,
@@ -267,7 +268,7 @@ fun ChatConversationTopBar(
         modifier = modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MenuButton(onMenu)
+        LeadingButton(leading)
         Spacer(Modifier.weight(1f))
         Box(
             modifier = Modifier

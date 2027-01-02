@@ -68,7 +68,11 @@ class SettingsKeepTheChatTest {
     private val reads = AtomicInteger()
     private val updates = AtomicInteger()
     private val asked = AtomicInteger()
+    @Volatile private var person = false
     @Volatile private var lastChat = ""
+    @Volatile private var chatFails = false
+    /** Where a turn with tools says it came from; it names a person either way, as a rig before U4-P4a. */
+    @Volatile private var origin: String? = null
     private val mayAnswer = CountDownLatch(1)
     @Volatile private var toolsOn = true
     @Volatile private var changeFails = false
@@ -103,8 +107,18 @@ class SettingsKeepTheChatTest {
                     lastChat = request.body.readUtf8()
                     asked.incrementAndGet()
                     mayAnswer.await(20, TimeUnit.SECONDS)
-                    MockResponse().setBody("""{"message":{"role":"assistant","content":"Her er det."},"done":true}""" + "\n")
+                    if (chatFails) MockResponse().setResponseCode(502)
+                    else MockResponse().setBody("""{"message":{"role":"assistant","content":"Her er det."},"done":true}""" + "\n")
+                        .apply { if (person) setHeader("X-Kaliv-Person", "p/person-r0003").setHeader("X-Kaliv-Person-Name", "S%C3%B8s") }
                 }
+                "/api/v1/tools/chat/stream" -> origin?.let { from ->
+                    MockResponse().setBody("""{"result":{"status":"answer","answer":"Fra $from.","origin":"$from","person":{"display_name":"Søs","person_revision":"person-r0003"}}}""" + "\n")
+                } ?: MockResponse().setResponseCode(502)
+                "/api/v1/rag/chat" -> MockResponse().setBody(
+                    """{"sources":[{"source":"Brygning.pdf"}]}""" + "\n" +
+                        """{"phase":"generating","person":{"display_name":"Søs","person_revision":"person-r0003"}}""" + "\n" +
+                        """{"message":{"content":"Fra dokumentet."},"done":true}""" + "\n",
+                )
                 else -> MockResponse().setResponseCode(404)
             }
         }
@@ -353,6 +367,106 @@ class SettingsKeepTheChatTest {
         assertEquals(1, updates.get())
         askForAnUpdate()
         compose.waitUntil("and again", 10_000) { updates.get() == 2 }
+    }
+
+    // U4-P4b
+
+    @Test
+    fun theBubbleSaysWhoAnswered() {
+        mayAnswer.countDown()
+        start()
+        write("Hvem er du?")
+        send()
+        until("Her er det.")
+        assertFalse("the rig named nobody", compose.onAllNodesWithText("Søs", substring = true).fetchSemanticsNodes().isNotEmpty())
+        person = true
+        write("Og nu?")
+        send()
+        until("◈ Søs · person-r0003")
+        compose.onNodeWithText("RAG").performClick()
+        until("RAG · Til")
+        write("Hvad står der?")
+        send()
+        until("Fra dokumentet.")
+        compose.waitUntil("she is named there too", 10_000) { compose.onAllNodesWithText("◈ Søs · person-r0003").fetchSemanticsNodes().size == 2 }
+    }
+
+    /** P2.1 on #2827: an older rig names the chosen person on the cloud's answer too. */
+    @Test
+    fun theCloudsAnswerWithToolsIsNotHers() {
+        store.toolsMode = true
+        start()
+        origin = "cloud"
+        write("Første")
+        send()
+        until("Fra cloud.")
+        compose.waitForIdle()
+        assertFalse(compose.onAllNodesWithText("Søs", substring = true).fetchSemanticsNodes().isNotEmpty())
+        origin = "local"
+        write("Tredje")
+        send()
+        until("Fra local.")
+        until("◈ Søs · person-r0003")
+    }
+
+    /** The arrow was only drawn for answers that had not failed, which are the ones without it. */
+    @Test
+    fun aFailedAnswerCanBeTriedAgain() {
+        person = true
+        chatFails = true
+        mayAnswer.countDown()
+        start()
+        write("Hvem er du?")
+        send()
+        val again = hasContentDescription("Genkør")
+        compose.waitUntil("it can be tried again", 10_000) { compose.onAllNodes(again).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue("nothing to copy", compose.onAllNodes(hasContentDescription("Kopiér svar")).fetchSemanticsNodes().isEmpty())
+        chatFails = false
+        compose.onNode(again).performClick()
+        until("Her er det.")
+        until("◈ Søs · person-r0003")
+        assertEquals("asked once", 1, compose.onAllNodesWithText("Hvem er du?").fetchSemanticsNodes().size - 1) // and the title
+        assertTrue("answered now", compose.onAllNodes(again).fetchSemanticsNodes().isEmpty())
+    }
+
+    /**
+     * P2.2 on #2827: answers are saved after what is already there, so only the last question can be
+     * tried again. What is on screen, what is saved and what the next turn sends are then the same.
+     */
+    @Test
+    fun onlyTheLastQuestionCanBeTriedAgain() {
+        mayAnswer.countDown()
+        start()
+        val again = hasContentDescription("Genkør")
+        fun arrows() = compose.onAllNodes(again).fetchSemanticsNodes().size
+        fun answers(n: Int) = compose.waitUntil("$n answers", 10_000) {
+            compose.onAllNodesWithText("Her er det.").fetchSemanticsNodes().size == n && compose.onAllNodes(hasContentDescription("Send")).fetchSemanticsNodes().size == 1
+        }
+        chatFails = true
+        write("A")
+        send()
+        compose.waitUntil("A can be tried again", 10_000) { arrows() == 1 }
+        chatFails = false
+        write("B")
+        send()
+        answers(1)
+        assertEquals("A is not the last one any more", 0, arrows())
+        chatFails = true
+        write("C")
+        send()
+        compose.waitUntil("C can be tried again", 10_000) { arrows() == 1 }
+        chatFails = false
+        compose.onNode(again).performClick()
+        answers(2)
+        val db = ChatDb(context)
+        val saved = db.loadMessagesWithMedia(db.latestConversationId()!!).map { it.content }
+        assertEquals(listOf("A", "B", "Her er det.", "C", "Her er det."), saved)
+        write("D")
+        send()
+        answers(3)
+        val sent = org.json.JSONObject(lastChat).getJSONArray("messages")
+        val said = (0 until sent.length()).map { sent.getJSONObject(it) }.filter { it.getString("role") != "system" }.map { it.getString("content") }
+        assertEquals(saved + "D", said)
     }
 
     // P2.3
