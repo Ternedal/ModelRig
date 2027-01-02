@@ -522,6 +522,22 @@ def _copy_of_the_persons(path: str, work: str) -> tuple[str, str]:
     return copy, person_registry.damage(content)
 
 
+def _take_the_persons(it: Item, work: str) -> tuple[str | None, str, bool]:
+    """The copy if there is one, what is wrong with it, and whether there can be more persons than in it. All of it while
+    nobody moves any: else they could be in the old folder when it is looked for here, and here when it is looked for there."""
+    def look(busy: bool) -> tuple[str | None, str, bool]:
+        if not _is_there(it):
+            return None, "", busy or bool(unmoved() or person_registry.not_done())
+        copy, damaged = _copy_of_the_persons(it.path, work)
+        # Asked after it is read: an older version can have saved meanwhile, and waits for nobody.
+        return copy, damaged, busy or bool(person_registry.not_done())
+    try:
+        with person_registry.no_move_meanwhile(wait=5):
+            return look(False)
+    except person_registry.NotMoved:
+        return look(True)  # somebody is at it, and does not get done
+
+
 def _create(out_dir: str, work: str) -> str:
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
 
@@ -538,18 +554,19 @@ def _create(out_dir: str, work: str) -> str:
     with tarfile.open(tmp, "w:gz", dereference=True) as tar:
         for it in items():
             if it.kind == "file":
-                there = _is_there(it)
+                source, damaged = it.path, ""
+                if it.key == PERSONS_KEY:  # one copy: what is looked at, and what is said of it, is what is put in
+                    copy, damaged, more = _take_the_persons(it, work)
+                    there, source = copy is not None, copy or it.path
+                    if more:
+                        left_out.append(it.key)  # what is there is in the backup, and may not be all there is
+                else:
+                    there = _is_there(it)
                 if _only_in_a_log(it):
                     left_out.append(it.key)  # not the empty one either: put back, it would take the place of the log
                     continue
                 if not there:
-                    if it.key == PERSONS_KEY and (unmoved() or person_registry.not_done()):
-                        left_out.append(it.key)
                     continue
-                moving = it.key == PERSONS_KEY and person_registry.not_done()  # asked before it is read and after
-                source, damaged = it.path, ""
-                if it.key == PERSONS_KEY:  # one copy: what is looked at, and what is said of it, is what is put in
-                    source, damaged = _copy_of_the_persons(it.path, work)
                 if it.database and os.path.getsize(it.path):  # what it is to be, not what it looks like: that can be what is damaged
                     source = os.path.join(work, it.key)
                     try:
@@ -565,8 +582,6 @@ def _create(out_dir: str, work: str) -> str:
                     manifest["files"][it.key]["damaged"] = damaged
                 if it.key == MEMORY_KEY:
                     manifest["files"][it.key]["owner"] = _owner(Path(source).read_bytes())
-                if it.key == PERSONS_KEY and (moving or person_registry.not_done()):
-                    left_out.append(it.key)  # what is there is in the backup, and may not be all there is
                 tar.add(source, arcname=f"data/{it.key}")
                 if source != it.path:
                     os.remove(source)

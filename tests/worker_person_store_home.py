@@ -111,12 +111,14 @@ class Home(unittest.TestCase):
 
         def then(handle):
             real(handle)
-            self.home.write_bytes(new)
-        with mock.patch("app.person_registry.os.fsync", side_effect=then), self.assertRaises(person_registry.TwoRegistries):
+            if Path(f"{self.home}.writer.lock").exists():  # it is being put there
+                self.home.write_bytes(new)
+        with mock.patch("app.person_registry.os.fsync", side_effect=then), self.assertRaises(person_registry.NotMoved):
             take_home()
         self.assertEqual((self.home.read_bytes(), self.old.read_bytes()), (new, old))
         self.assertEqual({name for name in os.listdir(self.data) if person_registry.MOVED_FROM not in name}, {DEFAULT_STORE, DEFAULT_STORE + ".writer.lock"})
-        self.assertEqual(person_registry.not_done(), "")
+        os.chdir(self.other)
+        self.assertRaisesRegex(person_registry.NotMoved, "CONFLICT", self.start)  # it was begun, and is not forgotten
 
     def test_down_and_up_again(self):
         """The older version reads and writes in the folder it is started from, or where it is told to."""
@@ -153,7 +155,7 @@ class Home(unittest.TestCase):
         """The worker does not start, and no backup from wherever it is known to be is called whole."""
         who = self.choose(self.old, "Kaliv")
         for what in ("fsync", "rename" if os.name == "nt" else "link"):
-            with mock.patch(f"app.person_registry.os.{what}", side_effect=PermissionError("no")), self.assertRaises(PermissionError):
+            with mock.patch(f"app.person_registry.os.{what}", side_effect=PermissionError("no")), self.assertRaises(person_registry.NotMoved):
                 self.start()
             self.assertEqual({name for name in os.listdir(self.data) if person_registry.MOVED_FROM not in name} - {DEFAULT_STORE + ".writer.lock"}, set())
         for folder in (self.repo, self.other):
@@ -364,7 +366,7 @@ class Home(unittest.TestCase):
                 self.assertEqual(registry.selected_person_id, a)
             real.write_bytes(whole)
             self.assertEqual((self.chosen(real), self.chosen(alias), PersonRegistry.open_whole(alias).selected_person_id), (a, a, a))
-            self.assertEqual((alias.is_symlink(), sorted(os.listdir(real.parent))), (True, ["registry.json", "registry.json.writer.lock"]))
+            self.assertEqual((alias.is_symlink(), sorted(os.listdir(real.parent))), (True, ["registry.json", "registry.json.moved-from.writer.lock", "registry.json.writer.lock"]))
 
     def test_the_worker_speaks_as_who_is_restored_also_with_the_same_time_on_the_file(self):
         def told():
@@ -994,6 +996,153 @@ class Home(unittest.TestCase):
                 for ask in (backup.would_restore, backup.restore):
                     with self.subTest(name), self.assertRaisesRegex(ValueError, "belongs to"):
                         ask(archive, force=True)
+
+    def test_a_backup_while_persons_are_moved_has_them_or_says_so(self):
+        """The other tries at every moment the backup looks for something: a move, or an older version that saves."""
+        import threading
+        what = {"move": lambda: take_home(), "save": lambda: self.older.create_person("B")}
+        tried = 0
+        for name, act in what.items():
+            for place in ("old folder", "data root, and not done", "data root"):
+                for at in range(1, 12):
+                    os.chdir(self.repo)
+                    for path in (*self.repo.iterdir(), *(self.data.iterdir() if self.data.exists() else ())):
+                        path.unlink()
+                    self.choose(self.old, "A")
+                    self.older, moments = PersonRegistry(self.old), []
+                    if place == "data root, and not done":
+                        with mock.patch("app.person_registry.os.rename" if os.name != "nt" else "app.person_registry._sync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                            self.start()
+                    elif place == "data root":
+                        self.start()
+
+                    def other():
+                        os.chdir(self.repo)
+                        try:
+                            act()
+                        except (person_registry.NotMoved, person_registry.TwoRegistries):
+                            pass
+
+                    def watched(real):
+                        def call(*args, **more):
+                            for after in (False, True):
+                                moments.append((real.__name__, after))
+                                if len(moments) == at:
+                                    with mock.patch.object(person_registry, "LOCK_WAIT", 0.05):
+                                        thread = threading.Thread(target=other)
+                                        thread.start()
+                                        thread.join(20)
+                                if not after:
+                                    answer = real(*args, **more)
+                            return answer
+                        return call
+                    there = backup._is_there
+                    patches = [mock.patch.object(backup, "_is_there", lambda it, there=watched(there), plain=there: (there if it.key == DEFAULT_STORE else plain)(it)),
+                               mock.patch.object(backup, "unmoved", watched(backup.unmoved)), mock.patch.object(backup, "_copy_of_the_persons", watched(backup._copy_of_the_persons)),
+                               mock.patch.object(person_registry, "not_done", watched(person_registry.not_done))]
+                    for patch in patches:
+                        patch.start()
+                    try:
+                        archive = backup.create(str(self.root / "backups"))
+                        asked = [number for number, moment in enumerate(moments, 1) if moment == ("not_done", True)]
+                        late = bool(asked) and at >= asked[-1]  # it came when the backup had looked for the last time
+                    finally:
+                        for patch in patches:
+                            patch.stop()
+                    with self.subTest(f"{name}, {place}, {at}"):
+                        manifest = backup._read_manifest(archive)
+                        whole = DEFAULT_STORE in manifest["files"] and (name == "move" or late)
+                        self.assertTrue(whole or manifest["left_out"] == [DEFAULT_STORE], manifest)
+                        tried += len(moments) >= at
+        self.assertGreater(tried, 20)
+
+    def test_where_persons_are_is_not_forgotten_when_something_fails(self):
+        """Any step of a move, or a lock it needs; and the next start is from another folder, which nobody knows the first one from."""
+        real = {name: getattr(os, name) for name in ("rename", "link", "replace", "remove", "fsync")}
+
+        def fails(at):
+            count = []
+
+            def step(name):
+                def call(*args, **more):
+                    count.append(name)
+                    if len(count) == at:
+                        raise PermissionError(13, "no")
+                    return real[name](*args, **more)
+                return call
+            return [mock.patch.object(person_registry.os, name, step(name)) for name in real], count
+        reached, first = 0, 3 if os.name == "nt" else 4  # when it is written where they are
+        for at in range(first, 20):
+            os.chdir(self.repo)
+            for path in (*self.repo.iterdir(), *(self.data.iterdir() if self.data.exists() else ())):
+                path.unlink()
+            who = self.choose(self.old, "A")
+            patches, count = fails(at)
+            for patch in patches:
+                patch.start()
+            try:
+                self.start()
+            except person_registry.NotMoved:
+                reached += 1
+            finally:
+                for patch in patches:
+                    patch.stop()
+            if len(count) < at:
+                break
+            os.chdir(self.other)
+            with self.subTest(f"step {at}: {count[-1]}"):
+                self.start()
+                self.assertEqual(self.chosen(), who)
+        self.assertGreater(reached, 3)
+        for lock in (self.home, self.old):
+            os.chdir(self.repo)
+            for path in (*self.repo.iterdir(), *self.data.iterdir()):
+                path.unlink()
+            who = self.choose(self.old, "A")
+            with mock.patch.object(person_registry, "LOCK_WAIT", 0.1), one_writer.hold(lock, wait=0), self.assertRaises(person_registry.NotMoved):
+                self.start()
+            os.chdir(self.other)
+            with self.subTest(lock.parent.name):
+                self.assertFalse(self.home.exists())
+                self.assertEqual(backup.main(["create", "--out", str(self.root / "backups")]), 1)
+                self.start()
+                self.assertEqual(self.chosen(), who)
+
+    def test_one_name_that_cannot_be_looked_at_hides_nothing_of_the_other(self):
+        """After a move that was done, and after one that a person has settled."""
+        real = os.stat
+        moving = self.repo / (DEFAULT_STORE + person_registry.MOVING)
+        for way in ("done", "settled"):
+            for blocked, seen in ((moving, self.old), (self.old, moving)):
+                for how in ("no leave", "ring"):
+                    os.chdir(self.repo)
+                    for path in (*self.repo.iterdir(), *(self.data.iterdir() if self.data.exists() else ())):
+                        path.unlink()
+                    self.choose(self.old, "A")
+                    self.start()
+                    newest = PersonRegistry(self.home)
+                    os.chdir(self.other)
+                    if way == "settled":
+                        record = Path(f"{self.home}{person_registry.MOVED_FROM}")
+                        record.write_text(record.read_text(encoding="utf-8").replace("done", "begun"), encoding="utf-8")
+                    shutil.copy(self.home, seen)
+                    PersonRegistry(seen).create_person("B")
+                    if how == "ring":
+                        self.link(blocked, blocked)
+                    lstat = os.lstat
+
+                    def refuse(ask):
+                        def call(path, *args, **more):
+                            if how == "no leave" and isinstance(path, (str, os.PathLike)) and os.path.basename(path) == blocked.name and Path(path).parent == self.repo:
+                                raise PermissionError(13, "no", str(path))
+                            return ask(path, *args, **more)
+                        return call
+                    with self.subTest(f"{way}, {how}, {blocked.name}"), mock.patch("os.stat", refuse(real)), mock.patch("os.lstat", refuse(lstat)):
+                        for _ in range(2):
+                            self.assertRaises(person_registry.NotMoved, self.start)
+                            self.assertEqual(backup.main(["create", "--out", str(self.root / "backups")]), 1)
+                            self.assertEqual(migrate_data.run(True, False, True), 1)  # and nobody can settle it away
+                        self.assertEqual(len(newest.read_again().list_persons()), 1)
 
     def test_either_choice_ends_it(self):
         for right in ("data root", "older version"):
