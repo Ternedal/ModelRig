@@ -33,11 +33,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** U5-V8b in the app: what the voice screen says is what the microphone and the turn do. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w411dp-h891dp-xxhdpi", shadows = [Microphone::class])
+@Config(sdk = [36], qualifiers = "w411dp-h891dp-xxhdpi", shadows = [Microphone::class, Loudspeaker::class])
 class VoiceScreenInTheAppTest {
     @get:Rule
     val compose = createEmptyComposeRule()
@@ -50,7 +52,7 @@ class VoiceScreenInTheAppTest {
 
     @Before
     fun setUp() {
-        Microphone.open.set(0); Microphone.trouble = null
+        Microphone.reset(); Loudspeaker.reset()
         rig.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
@@ -75,6 +77,7 @@ class VoiceScreenInTheAppTest {
 
     @After
     fun close() {
+        Loudspeaker.pieces.set(1000)
         try { app.pause().stop().destroy() } finally {
             assertEquals("no microphone is left open", 0, Microphone.open.get())
             FakeKeystore.remove()
@@ -84,6 +87,13 @@ class VoiceScreenInTheAppTest {
     }
 
     private fun until(text: String) = compose.waitUntil(text, 10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    /** The app again, with interruption by voice chosen. */
+    private fun interruptible() {
+        app.pause().stop().destroy()
+        TokenStore(context).bargeInEnabled = true
+        app = Robolectric.buildActivity(MainActivity::class.java).setup()
+    }
+
     private fun openVoice() {
         val button = hasContentDescription("Stemme") and hasClickAction() and isEnabled()
         compose.waitUntil("the microphone button", 10_000) { compose.onAllNodes(button).fetchSemanticsNodes().isNotEmpty() }
@@ -154,6 +164,125 @@ class VoiceScreenInTheAppTest {
         compose.onNodeWithText("Tryk for at tale").performClick()
         until("Lytter")
         assertEquals("the microphone really is open now", 1, Microphone.open.get())
+    }
+
+    /** P2.2 on #2830: the device goes away in the middle of a recording. */
+    @Test
+    fun aMicrophoneThatDiesIsNotListening() {
+        openVoice()
+        until("Lytter")
+        Microphone.trouble = "dies"
+        until("Klar")
+        until("Mikrofonen holdt op undervejs. Intet er sendt. Prøv igen.")
+        assertEquals(0 to 0, Microphone.open.get() to spoken.get())
+        Microphone.trouble = null
+        compose.onNodeWithText("Tryk for at tale").performClick()
+        until("Lytter")
+    }
+
+    /** P2.2 on #2830: a read from a recording that was thrown away comes home during the next one. */
+    @Test
+    fun aLateReadIsNotHeardInTheNextRecording() {
+        val late = CountDownLatch(1)
+        Microphone.lateRead = late
+        val capture = VoiceCapture()
+        capture.start()
+        assertTrue(Microphone.reading.await(10, TimeUnit.SECONDS))
+        capture.cancel()
+        assertEquals("closed, though the read still hangs", 0, Microphone.open.get())
+        capture.start()
+        late.countDown()
+        Thread.sleep(100)
+        val heard = capture.stopToWav()!!.drop(44)
+        assertEquals(setOf<Byte>(2), heard.toSet())
+    }
+
+    private val second = ByteArray(44 + 200_000).also { VoiceCapture.wrapPcmAsWav(ByteArray(200_000), 16000, 1, 16).copyInto(it) }
+
+    private fun says(index: Int, text: String, aloud: String?) = org.json.JSONObject()
+        .put("type", "chunk").put("index", index).put("text", text).put("spoken", aloud)
+        .put("audio_base64", android.util.Base64.encodeToString(second, android.util.Base64.NO_WRAP)).toString() + "\n"
+
+    private fun speakTo(vararg lines: String) {
+        answer = { MockResponse().setBody("""{"type":"transcript","text":"Hvad så?"}""" + "\n" + lines.joinToString("")).setHeader("Content-Length", "99999999") }
+        openVoice()
+        until("Lytter")
+        compose.onNodeWithText("Tryk for at sende").performClick()
+    }
+
+    private fun loudspeakerAsked(n: Int) = compose.waitUntil("asked $n", 10_000) { Loudspeaker.asked.get() >= n }
+
+    /** P2.3 on #2830: what stands there is what is heard, from when it is heard. */
+    @Test
+    fun theWordsAreTheOnesThatAreHeard() {
+        speakTo(says(0, "Se **[vejret](https://dmi.dk)** nu.", "Se vejret nu."), says(1, "## Og så *sol*.", "Og så sol."), says(2, "Et `gammelt` ord.", null))
+        loudspeakerAsked(1)
+        compose.waitForIdle()
+        compose.onNodeWithText("Tænker").assertExists() // the sound is here, but not heard yet
+        gone("Se vejret nu.")
+        Loudspeaker.pieces.set(1)
+        until("Taler")
+        until("Se vejret nu.")
+        Loudspeaker.pieces.set(10_000) // the rest of it, and all of the next two
+        compose.waitUntil("the last one is played", 20_000) { compose.onAllNodesWithText("Tænker").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Tryk for at afbryde").performClick()
+        until("Klar")
+    }
+
+    @Test
+    fun eachSentenceHasItsOwnWords() {
+        speakTo(says(0, "**Først**.", "Først."), says(1, "*Så*.", "Så."), says(2, "`x`.", null))
+        val each = (200_000 + 4095) / 4096
+        for ((n, words) in listOf("Først.", "Så.").withIndex()) {
+            loudspeakerAsked(n * each + 1)
+            Loudspeaker.pieces.set(1)
+            until(words)
+            Loudspeaker.pieces.addAndGet(each - 1)
+        }
+        loudspeakerAsked(2 * each + 1)
+        Loudspeaker.pieces.set(1)
+        compose.waitUntil("an older rig does not tell", 10_000) { compose.onAllNodesWithText("Så.").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Taler").assertExists()
+        assertTrue(compose.onAllNodesWithText("`x`.").fetchSemanticsNodes().size <= 1) // the chat under it, not the screen
+    }
+
+    /** P2.1 on #2830: the microphone that listens for an interruption while Kaliv speaks. */
+    @Test
+    fun theInterruptingMicrophoneClosesTooWhenTheAppIsLeft() {
+        interruptible()
+        speakTo(says(0, "Et.", "Et."), says(1, "To.", "To."), says(2, "Tre.", "Tre."))
+        val each = (200_000 + 4095) / 4096
+        loudspeakerAsked(1)
+        Loudspeaker.pieces.set(1)
+        until("Et.")
+        assertEquals(1, Microphone.open.get())
+        app.pause().stop()
+        assertEquals("nobody sees the screen: nothing listens", 0, Microphone.open.get())
+        val before = Microphone.opened.get()
+        Loudspeaker.pieces.addAndGet(each) // the rest, and the beginning of the next
+        loudspeakerAsked(each + 2)
+        assertEquals("nor during the next sentence", before to 0, Microphone.opened.get() to Microphone.open.get())
+        app.start().resume()
+        Loudspeaker.pieces.addAndGet(each)
+        loudspeakerAsked(2 * each + 2)
+        assertEquals("back on screen it may listen again", 1, Microphone.open.get())
+    }
+
+    @Test
+    fun theInterruptingMicrophoneClosesWithTheChat() {
+        interruptible()
+        speakTo(says(0, "Et.", "Et."), says(1, "To.", "To."))
+        loudspeakerAsked(1)
+        Loudspeaker.pieces.set(1)
+        until("Et.")
+        assertEquals(1, Microphone.open.get())
+        app.pause().stop().destroy()
+        assertEquals(0, Microphone.open.get())
+        val asked = Loudspeaker.asked.get()
+        Loudspeaker.pieces.set(1000)
+        Thread.sleep(500)
+        assertTrue("the sound ends with it", Loudspeaker.asked.get() <= asked + 1)
+        app = Robolectric.buildActivity(MainActivity::class.java).setup()
     }
 
     @Test

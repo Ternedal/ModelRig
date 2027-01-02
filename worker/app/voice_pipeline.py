@@ -336,7 +336,7 @@ async def converse(
         if first_audio_at is None:
             first_audio_at = time.time()
         utterance_id = f"{turn_id}-{idx}"
-        chunk = {"index": idx, "text": sentence, "wav": wav, "synth_s": synth_s,
+        chunk = {"index": idx, "text": sentence, "spoken": speakable, "wav": wav, "synth_s": synth_s,
                  "utterance_id": utterance_id}
         chunks.append(chunk)
         # The body speaks the sentence (slice B): an audio-envelope mouth track

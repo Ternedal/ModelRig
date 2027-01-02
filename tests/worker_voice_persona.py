@@ -6,6 +6,7 @@ the local model is read off the wire. Only ASR and TTS are stubbed.
 
     PYTHONPATH=worker python tests/worker_voice_persona.py
 """
+import json
 import os
 import sys
 import tempfile
@@ -49,6 +50,30 @@ def choose_person():
     registry.select(pid)
 
 
+def spoken_words(client):
+    """U5-V8b: each piece says what its sound says, beside the sentence the chat shows."""
+    print("== the words that are heard")
+    voiced = []
+    real, synth = wire.oc.chat_stream, wire.vp.voice_tts.synthesize_to_wav
+
+    async def marked_up(*_args, **_kwargs):
+        for said in ("Se **[vejret](https://dmi.dk)** nu. ", "Og *så* sol."):
+            yield json.dumps({"message": {"content": said}, "done": False}).encode()
+
+    def voice(text, wav):
+        voiced.append(text)
+        return synth(text, wav)
+
+    wire.oc.chat_stream, wire.vp.voice_tts.synthesize_to_wav = marked_up, voice
+    try:
+        lines = [json.loads(line) for line in wire._post(client, "/voice/converse/stream").content.splitlines() if line.strip()]
+    finally:
+        wire.oc.chat_stream, wire.vp.voice_tts.synthesize_to_wav = real, synth
+    pieces = [line for line in lines if line.get("type") == "chunk"]
+    check([p["text"] for p in pieces] == ["Se **[vejret](https://dmi.dk)** nu.", "Og *så* sol."], "the sentence as it was written")
+    check([p.get("spoken") for p in pieces] == voiced == ["Se vejret nu.", "Og så sol."], f"and as it was said ({voiced})")
+
+
 def run():
     restore = wire._install()
     try:
@@ -74,6 +99,7 @@ def run():
                       f"she answers, as in the typed chat ({sorted(sent_by)})")
             got = messages(client, route, system=TYPED, llm_base_url=wire.CLOUD, llm_api_key="test-only-key")
             check(got == [WORDS], "and a cloud answer still gets the spoken words alone")
+        spoken_words(client)
     finally:
         restore()
 

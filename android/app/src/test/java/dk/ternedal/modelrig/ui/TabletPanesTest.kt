@@ -76,7 +76,7 @@ class TabletPanesTest {
         }
         rig.start()
         FakeKeystore.install()
-        Microphone.open.set(0); Microphone.trouble = null
+        Microphone.reset()
         context.deleteDatabase("modelrig.db")
         store.apply {
             onboardingSeen = true

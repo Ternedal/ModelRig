@@ -252,7 +252,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
         /** The instructions a typed turn to the rig carries; without them the bare model answers aloud. */
         system: String? = null,
         onTranscript: (String) -> Unit,
-        onChunk: (index: Int, text: String, audioB64: String, utteranceId: String?) -> Unit,
+        onChunk: (index: Int, text: String, audioB64: String, utteranceId: String?, spoken: String?) -> Unit,
         /** Who answered, just before [onDone]. Not called when the rig names nobody. */
         onPerson: (String) -> Unit = {},
         onDone: (reply: String, model: String?, viaCloud: Boolean) -> Unit,
@@ -328,7 +328,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         heard = ev.text
                         onTranscript(ev.text)
                     }
-                    is StreamEvent.Chunk -> { sawReply = true; if (ev.text.isNotBlank()) sawWords = true; onChunk(ev.index, ev.text, ev.audioB64, ev.utteranceId) }
+                    is StreamEvent.Chunk -> { sawReply = true; if (ev.text.isNotBlank()) sawWords = true; onChunk(ev.index, ev.text, ev.audioB64, ev.utteranceId, ev.spoken) }
                     is StreamEvent.Done -> {
                         if (record == null) {
                             if (sawWords || ev.reply.isNotBlank()) ev.person?.let(onPerson)

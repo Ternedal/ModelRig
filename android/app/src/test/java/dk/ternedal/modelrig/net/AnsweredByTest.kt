@@ -80,7 +80,7 @@ class AnsweredByTest {
     }
 
     private fun speak(record: RecordedTurn?) = client.voiceConverseStream(
-        "AAAA", record = record, onTranscript = {}, onChunk = { _, _, _, _ -> },
+        "AAAA", record = record, onTranscript = {}, onChunk = { _, _, _, _, _ -> },
         onPerson = { seen += "person: $it" }, onDone = { reply, _, _ -> seen += reply }, onError = { _, _ -> },
     )
 

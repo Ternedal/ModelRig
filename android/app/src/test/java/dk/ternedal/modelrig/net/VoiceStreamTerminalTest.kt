@@ -34,7 +34,7 @@ class VoiceStreamTerminalTest {
             ModelRigClient(server.url("/").toString(), "paired-token").voiceConverseStream(
                 audioB64 = "UklGRg==",
                 onTranscript = { events.add("transcript:$it") },
-                onChunk = { _, text, _, _ -> events.add("chunk:$text") },
+                onChunk = { _, text, _, _, _ -> events.add("chunk:$text") },
                 onDone = { reply, model, viaCloud ->
                     events.add("done:$reply:$model:$viaCloud")
                 },
@@ -66,7 +66,7 @@ class VoiceStreamTerminalTest {
             ModelRigClient(server.url("/").toString()).voiceConverseStream(
                 audioB64 = "UklGRg==",
                 onTranscript = { events.add("transcript") },
-                onChunk = { _, _, _, _ -> events.add("chunk") },
+                onChunk = { _, _, _, _, _ -> events.add("chunk") },
                 onDone = { _, _, _ -> events.add("done") },
                 onError = { status, detail -> events.add("error:$status:$detail") },
             )
@@ -88,7 +88,7 @@ class VoiceStreamTerminalTest {
                 ModelRigClient(server.url("/").toString()).voiceConverseStream(
                     audioB64 = "UklGRg==",
                     onTranscript = { sawTranscript = true },
-                    onChunk = { _, _, _, _ -> },
+                    onChunk = { _, _, _, _, _ -> },
                     onDone = { _, _, _ -> },
                     onError = { _, _ -> },
                 )

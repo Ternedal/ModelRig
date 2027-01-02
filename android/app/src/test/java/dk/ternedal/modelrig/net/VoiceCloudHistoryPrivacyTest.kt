@@ -36,7 +36,7 @@ class VoiceCloudHistoryPrivacyTest {
                 history = previousTurns,
                 system = "PERSONA 4410",
                 onTranscript = {},
-                onChunk = { _, _, _, _ -> },
+                onChunk = { _, _, _, _, _ -> },
                 onDone = { _, _, _ -> finished = true },
                 onError = { _, _ -> },
             )
@@ -62,7 +62,7 @@ class VoiceCloudHistoryPrivacyTest {
                 history = previousTurns,
                 system = "PERSONA 4410",
                 onTranscript = {},
-                onChunk = { _, _, _, _ -> },
+                onChunk = { _, _, _, _, _ -> },
                 onDone = { _, _, _ -> },
                 onError = { _, _ -> },
             )

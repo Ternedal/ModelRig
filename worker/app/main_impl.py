@@ -2093,6 +2093,8 @@ async def voice_converse_stream(req: ConverseUploadReq):
             audio_b64 = ""
         await queue.put({
             "type": "chunk", "index": chunk["index"], "text": chunk["text"],
+            # What the audio says: the sentence without its markup.
+            "spoken": chunk.get("spoken"),
             "audio_base64": audio_b64, "synth_s": chunk.get("synth_s"),
             "ttfa_s": round(_time.time() - t_start, 2),
             # The body's utterance for this sentence: the phone reports

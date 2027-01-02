@@ -1110,7 +1110,8 @@ private fun ChatScreen(
     // Kaliv Voice: push-to-talk state. Voice runs on the rig (ASR/TTS live
     // there), so the mic button only shows in rig mode. recording = mic is
     // live; voiceBusy = uploaded audio is being transcribed/answered/spoken.
-    val voiceCapture = remember { dk.ternedal.modelrig.voice.VoiceCapture() }
+    val micGate = remember { dk.ternedal.modelrig.voice.MicGate() }
+    val voiceCapture = remember { dk.ternedal.modelrig.voice.VoiceCapture(micGate) }
     var recording by remember { mutableStateOf(false) }
     var voiceBusy by remember { mutableStateOf(false) }
     var voiceError by remember { mutableStateOf<String?>(null) }
@@ -1156,19 +1157,36 @@ private fun ChatScreen(
             false
         }
     }
-    // U5-V8b: the microphone is only open while the voice screen can be seen. Leaving the app or the
+    val endSpokenTurn = remember { arrayOf({}) }
+    // U5-V8b: a microphone is only open while the voice screen can be seen. Leaving the app or the
     // chat closes it; what was recorded is thrown away, not sent.
     val voiceLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     androidx.compose.runtime.DisposableEffect(voiceLifecycle) {
         val leaving = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && recording) {
-                voiceCapture.cancel()
-                recording = false
-                voiceError = "Optagelsen stoppede, da du forlod Kaliv. Intet er sendt."
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) micGate.show()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                micGate.hide() // also the one that listens for an interruption while Kaliv speaks
+                if (recording) {
+                    recording = false
+                    voiceError = "Optagelsen stoppede, da du forlod Kaliv. Intet er sendt."
+                }
+            }
+        }
+        voiceCapture.onLost = {
+            scope.launch {
+                if (recording && !voiceCapture.isOpen) {
+                    recording = false
+                    voiceError = "Mikrofonen holdt op undervejs. Intet er sendt. Prøv igen."
+                }
             }
         }
         voiceLifecycle.addObserver(leaving)
-        onDispose { voiceLifecycle.removeObserver(leaving); voiceCapture.cancel() }
+        onDispose {
+            voiceLifecycle.removeObserver(leaving)
+            voiceCapture.onLost = {}
+            micGate.hide()
+            endSpokenTurn[0]() // the sound and the stream of a turn nobody can stop any more
+        }
     }
     // Tap-to-stop (v1.13.0). Until now a voice turn could not be interrupted
     // at all: barge-in is off by default and uncalibrated. Three mechanisms,
@@ -1399,7 +1417,8 @@ private fun ChatScreen(
             // Audio chunks flow from the network reader (producer) to the player
             // (consumer) through this channel. Unlimited: sentences are small and
             // we never want the reader to block on a slow player.
-            val audioChan = Channel<Triple<ByteArray, String?, String>>(Channel.UNLIMITED)
+            // The sound, its utterance id and what it says (null: an older rig does not tell).
+            val audioChan = Channel<Triple<ByteArray, String?, String?>>(Channel.UNLIMITED)
             // The rig's body follows what the phone plays: report start and end
             // of each sentence against its utterance id (slice B sync).
             val bodyReporter = dk.ternedal.modelrig.net.BodyPlaybackReporter(store.baseUrl.orEmpty(), store.token.orEmpty())
@@ -1422,14 +1441,21 @@ private fun ChatScreen(
             // Player: pull decoded WAVs and play each in order via playWav, which
             // blocks until that sentence finishes (or barge-in/stop cuts it).
             val detector = if (bargeInEnabled && hasMicPermission) {
-                dk.ternedal.modelrig.voice.BargeInDetector(rmsThreshold = bargeInThreshold.toDouble())
+                dk.ternedal.modelrig.voice.BargeInDetector(rmsThreshold = bargeInThreshold.toDouble(), gate = micGate)
             } else null
             val player = launch(Dispatchers.IO) {
-                for ((bytes, utteranceId, words) in audioChan) {
+                while (true) {
+                    val (bytes, utteranceId, words) = audioChan.tryReceive().getOrNull() ?: run {
+                        // Nothing more to play yet, or at all: nobody speaks meanwhile.
+                        if (voiceCancellation === cancellation) speaking = false
+                        audioChan.receiveCatching().getOrNull()
+                    } ?: break
                     if (playbackStop.get()) break
-                    if (voiceCancellation === cancellation) { voiceSaying = words; speaking = true }
                     bodyReporter.report(utteranceId, "started")
-                    val cut = dk.ternedal.modelrig.voice.VoiceCapture.playWav(bytes, detector, playbackStop)
+                    val cut = dk.ternedal.modelrig.voice.VoiceCapture.playWav(bytes, detector, playbackStop) {
+                        // "Taler" and the words come with the sound, not before it.
+                        if (voiceCancellation === cancellation && !playbackStop.get()) { voiceSaying = words.orEmpty(); speaking = true }
+                    }
                     bodyReporter.report(utteranceId, "ended")
                     // Barge-in ends the turn: stop the audio and close the stream.
                     if (cut) { wasInterrupted = true; cancellation.stop(); break }
@@ -1530,14 +1556,14 @@ private fun ChatScreen(
                                 replyBubble = bubble
                             }
                         },
-                        onChunk = { _, text, chunkB64, utteranceId ->
+                        onChunk = { _, text, chunkB64, utteranceId, spoken ->
                             if (playbackStop.get()) return@voiceConverseStream
                             if (replyBuilder.isNotEmpty()) replyBuilder.append(" ")
                             replyBuilder.append(text.trim())
                             updateOwnReply { it.copy(text = stripEmojis(replyBuilder.toString())) }
                             if (chunkB64.isNotEmpty() && !playbackStop.get()) {
                                 val bytes = android.util.Base64.decode(chunkB64, android.util.Base64.DEFAULT)
-                                audioChan.trySend(Triple(bytes, utteranceId, stripEmojis(text.trim())))
+                                audioChan.trySend(Triple(bytes, utteranceId, spoken))
                             }
                         },
                         onPerson = { who -> if (!playbackStop.get()) updateOwnReply { it.copy(personLabel = who) } },
@@ -1717,6 +1743,7 @@ private fun ChatScreen(
         voiceCancellation?.stop()
         voiceJob?.cancel()
     }
+    endSpokenTurn[0] = ::stopVoiceTurn
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         pendingImageError = null

@@ -62,7 +62,7 @@ class VoiceStreamStopTest {
                     audioB64 = "UklGRg==",
                     registerCall = { cancellation.register(it) },
                     onTranscript = { events.add("transcript:$it"); transcriptSeen.countDown() },
-                    onChunk = { _, text, _, _ -> events.add("chunk:$text") },
+                    onChunk = { _, text, _, _, _ -> events.add("chunk:$text") },
                     onDone = { reply, _, _ -> events.add("done:$reply") },
                     onError = { status, _ -> events.add("error:$status") },
                 )
@@ -99,7 +99,7 @@ class VoiceStreamStopTest {
             audioB64 = "UklGRg==",
             registerCall = { cancellation.register(it) },
             onTranscript = { events.add("transcript:$it") },
-            onChunk = { _, text, _, _ -> events.add("chunk:$text") },
+            onChunk = { _, text, _, _, _ -> events.add("chunk:$text") },
             onDone = { reply, _, _ -> events.add("done:$reply") },
             onError = { status, _ -> events.add("error:$status") },
         )

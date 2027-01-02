@@ -43,6 +43,8 @@ sealed class StreamEvent {
         val audioB64: String,
         /** The rig's body utterance for this sentence; null from an older rig. */
         val utteranceId: String? = null,
+        /** What the sound says: [text] without its markup. Null from a rig before U5-V8b. */
+        val spoken: String? = null,
     ) : StreamEvent()
 
     /**
@@ -104,6 +106,7 @@ object StreamContract {
             "chunk" -> return StreamEvent.Chunk(
                 o.optInt("index"), o.optString("text"), o.optString("audio_base64"),
                 utteranceId = o.optString("utterance_id").ifBlank { null },
+                spoken = (o.opt("spoken") as? String)?.ifBlank { null },
             )
             "done" -> return StreamEvent.Done(
                 reply = o.optString("reply"),

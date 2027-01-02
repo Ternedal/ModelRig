@@ -82,7 +82,7 @@ class RecordedVoiceTurnTest {
         ModelRigClient(rig.url("/").toString(), "t").voiceConverseStream(
             "UklGRg==", record = record,
             onTranscript = { out.events.add("t:$it") },
-            onChunk = { _, text, _, _ -> out.events.add("c:$text") },
+            onChunk = { _, text, _, _, _ -> out.events.add("c:$text") },
             onDone = { reply, _, _ -> out.events.add("d:$reply") },
             onError = { status, _ -> out.events.add("e:$status") },
         )
