@@ -402,6 +402,8 @@ class RecordedVoiceTurnTest {
         assertFalse("no unshielded removal is left", ui.contains("runCatching { db.deleteConversationIfEmpty(made) }"))
         val release = ui.indexOf("releaseRemovedVoiceConversation(", removal)
         assertTrue(removal >= 0 && release > removal)
-        assertTrue(ui.substring(release, release + 400).contains("messages.clear(); convId = null; onConvChanged(null)"))
+        // P2.3a on #2824: the chat lets go here; the app itself, wherever it is by then, before that.
+        assertTrue(ui.substring(removal, release).contains("if (removed) onConvGone(made)"))
+        assertTrue(ui.substring(release, release + 400).contains("messages.clear(); convId = null\n"))
     }
 }
