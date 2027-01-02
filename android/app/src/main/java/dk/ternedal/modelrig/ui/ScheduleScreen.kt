@@ -282,7 +282,7 @@ fun ScheduleScreen(store: TokenStore, onClose: () -> Unit) {
                 .verticalScroll(rememberScrollState()),
         ) {
             dk.ternedal.modelrig.ui.chat.ConversationsTopBar(
-                title = "Scheduler",
+                title = "Planer",
                 onBack = onClose,
             )
             dk.ternedal.modelrig.ui.chat.KnowledgeIntroNote(

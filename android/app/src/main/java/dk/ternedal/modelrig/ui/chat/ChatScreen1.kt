@@ -58,11 +58,23 @@ import dk.ternedal.modelrig.ui.theme.KalivType
  * ChatScreen ejer tilstand og kobler callbacks (naeste slice).
  */
 
-/** Topbarens identitetsraekke: ankh-brik 40dp, KALIV-wordmark, tema-toggle + overflow. */
+/** Opens the menu. The same button, in the same place, whether the conversation is empty or not. */
+@Composable
+internal fun MenuButton(onMenu: () -> Unit) {
+    IconButton(onClick = onMenu) {
+        Icon(
+            painterResource(R.drawable.ic_kaliv_menu),
+            contentDescription = "Åbn menu",
+            tint = KalivTheme.colors.textMuted,
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+/** Topbarens identitetsraekke: menu, ankh-brik 40dp, KALIV-wordmark + samtalens egen menu. */
 @Composable
 fun ChatTopBar(
-    dark: Boolean,
-    onToggleDark: () -> Unit,
+    onMenu: () -> Unit,
     onOverflow: () -> Unit,
     modifier: Modifier = Modifier,
     overflowContent: (@Composable () -> Unit)? = null,
@@ -70,9 +82,11 @@ fun ChatTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 10.dp),
+            .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        MenuButton(onMenu)
+        Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier
                 .size(KalivTokens.Layout.ankhTopbar)
@@ -95,22 +109,14 @@ fun ChatTopBar(
                 fontSize = KalivTokens.Typography.Wordmarkmobile.size,
                 letterSpacing = KalivTokens.Typography.Wordmarkmobile.trackingEm.em,
             ),
-            color = if (dark) KalivTheme.colors.textSoft else KalivTheme.colors.textHigh,
+            color = if (KalivTheme.colors.isDark) KalivTheme.colors.textSoft else KalivTheme.colors.textHigh,
         )
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = onToggleDark) {
-            Icon(
-                painterResource(if (dark) R.drawable.ic_kaliv_sun else R.drawable.ic_kaliv_moon),
-                contentDescription = if (dark) "Skift til lyst tema" else "Skift til m\u00f8rkt tema",
-                tint = KalivTheme.colors.textMuted,
-                modifier = Modifier.size(22.dp),
-            )
-        }
         Box {
             IconButton(onClick = onOverflow) {
                 Icon(
                     painterResource(R.drawable.ic_kaliv_more_vert),
-                    contentDescription = "Mere",
+                    contentDescription = "Mere om samtalen",
                     tint = KalivTheme.colors.textMuted,
                     modifier = Modifier.size(24.dp),
                 )
