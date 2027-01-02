@@ -266,6 +266,75 @@ class Access(unittest.TestCase):
         self.assertEqual(self.done(run, PC_ALL)["run"]["state"], RunState.COMPLETED.value)
         self.assertEqual([one.id for one in self.rig.store.recent(200)], [run])
 
+    def listed(self, who, **query):
+        answer = self.ask("GET", "/runs", who, params=query)
+        self.assertEqual(answer.status_code, 200, answer.text)
+        return answer.json()
+
+    def test_a_device_has_a_list_of_the_tasks_it_may_see(self):
+        mine = [self.started(PHONE) for _ in range(3)]
+        theirs = self.started({DEVICE_HEADER: "tablet", TASKS_HEADER: "own"})
+        for run in mine:
+            self.done(run, PHONE)
+        self.done(theirs, PC_ALL)
+        self.assertEqual([task["task_id"] for task in self.listed(PHONE)["tasks"]], mine[::-1])
+        self.assertEqual([task["task_id"] for task in self.listed(PC_ALL)["tasks"]], [theirs, *mine[::-1]])
+        self.assertEqual(self.listed(PC), {"continuity_contract": "kaliv-task-continuity/v1", "tasks": [], "next_before": None})
+        for who in (NOBODY, {TASKS_HEADER: ALL_TASKS}):
+            self.assertEqual(self.ask("GET", "/runs", who).status_code, 403)
+        one, opened = self.listed(PC_ALL)["tasks"][1], self.ask("GET", f"/runs/{mine[2]}", PC_ALL).json()
+        self.assertEqual(set(one), {"task_id", "revision", "state", "presentation", "created_at", "updated_at"})  # not what was asked, and not whose
+        self.assertEqual({name: one[name] for name in ("task_id", "revision", "presentation")}, {name: opened[name] for name in ("task_id", "revision", "presentation")})
+        self.assertEqual((one["state"], one["updated_at"]), (opened["run"]["state"], opened["run"]["updated_at"]))
+        self.assertLessEqual(one["created_at"], one["updated_at"])
+        self.assertLess(abs(one["created_at"] - time.time()), 60)
+
+    def test_the_list_comes_in_pages_that_neither_repeat_nor_skip(self):
+        runs = [self.started(PHONE if number % 2 else PC) for number in range(7)]
+        for run in runs:
+            self.done(run, PC_ALL)
+        for who, may in ((PC_ALL, runs), (PHONE, runs[1::2]), (PC, runs[::2])):
+            for limit in (1, 2, 3, 4, 50):
+                seen, before = [], None
+                while True:
+                    page = self.listed(who, limit=limit, **({"before": before} if before else {}))
+                    self.assertLessEqual(len(page["tasks"]), limit)
+                    seen, before = seen + [task["task_id"] for task in page["tasks"]], page["next_before"]
+                    self.assertEqual(before is None, len(seen) == len(may), (who, limit))  # and no page too many
+                    if len(seen) <= limit:  # meanwhile: an old one changes, and the order stays
+                        self.rig.store.event(runs[0], "later", {})
+                        self.rig.store.save(self.rig.store.load(runs[0]))
+                    if before is None:
+                        break
+                self.assertEqual(seen, may[::-1], (who, limit))
+        hidden, missing = (self.ask("GET", "/runs", PHONE, params={"before": which}) for which in (runs[0], "nothing"))
+        self.assertEqual((hidden.status_code, hidden.json()), (404, {"detail": "task run not found"}))
+        self.assertEqual(hidden.json(), missing.json())
+        for query in ({"limit": 0}, {"limit": 51}, {"limit": "x"}, {"before": "x" * 201}):
+            self.assertEqual(self.ask("GET", "/runs", PHONE, params=query).status_code, 422, query)
+
+    def test_the_list_has_what_the_surface_can_open_and_no_more(self):
+        known = self.started(PHONE)
+        self.done(known, PHONE)
+        plan = self.plan(PHONE)
+        with mock.patch.object(self.rig.store, "event", side_effect=OSError("cut off")):  # there, and its history does not say so yet
+            self.ask("POST", f"/plans/{plan}/start", PHONE)
+        own = AgentRun(request=TurnRequest(message="status"), route=RoutePlan(RouteKind.DIRECT_RIG, "test", False, True, False, False), steps=[])
+        self.rig.store.save_with_event(own, "run_created", DEVELOPERS)
+        self.rig.store.event(own.id, "task_surface_bound", {})  # whose it is not decides, whatever its history says
+        self.assertEqual(len(self.rig.store.recent(200)), 3)
+        for who in (PHONE, PC_ALL):
+            self.assertEqual([task["task_id"] for task in self.listed(who)["tasks"]], [known])
+        self.rig.store._conn.execute("UPDATE agent_runs SET payload = 'no json' WHERE id = ?", (known,))  # the list does not read it
+        self.assertEqual(len(self.listed(PHONE)["tasks"]), 1)
+
+    def test_an_older_versions_task_is_in_the_list_only_with_the_grant(self):
+        self.older()
+        run = self.ask("POST", f"/plans/{self.plan(NOBODY)}/start", NOBODY).json()["task_id"]
+        self.done(run, NOBODY)
+        self.upgraded()
+        self.assertEqual([[task["task_id"] for task in self.listed(who)["tasks"]] for who in (PHONE, PC, PC_ALL)], [[], [], [run]])
+
     def test_a_task_does_not_change_hands(self):
         run = self.started(PHONE)
         for other in ("pc", ""):
@@ -331,12 +400,12 @@ class EveryDoor(unittest.TestCase):
         """The guard cannot see them. A new one is put in here when it is known that it does not reach another's task."""
         prefix = "/experimental/agent3"
         known = {  # what keeps each from it
-            "/runs": "the list has only what may be seen", "/replan-previews/{preview_id}/apply": "asks who may change its run", "/task/plan": "makes one's own",
+            "/runs": "the list has only what may be seen", "/replan-previews/{preview_id}/apply": "asks who may change its run", "/task/plan": "makes one's own", "/task/runs": "the list has only what may be seen",
             "/task/plans/{plan_id}/start": "a plan is its device's", "/plan": "the developer's own", "/plans/{plan_id}/start": "the developer's own, in a store of their own",
             "/status": "no run", "/capabilities": "no run", "/task-readiness": "no run"}
         routes = {(method.upper(), path.removeprefix(prefix)) for path, methods in self.app.openapi()["paths"].items() for method in methods
                   if path.startswith(prefix) and "{run_id}" not in path and not path.startswith(prefix + "/memory")}
-        self.assertEqual(routes, {("GET" if path in ("/runs", "/status", "/capabilities", "/task-readiness") else "POST", path) for path in known})
+        self.assertEqual(routes, {("GET" if path in ("/runs", "/task/runs", "/status", "/capabilities", "/task-readiness") else "POST", path) for path in known})
 
     def left_by_an_older_version(self):
         """Three ended runs without an owner: a task, a task cut off before its history said so, and the developer's own.

@@ -40,6 +40,7 @@ MEDIA_JOB_ROUTE_TRANSITION_PATH = (
     ROOT / "docs" / "devcontrol" / "dc-l16" / "media-job-route-source-transition.json"
 )
 NEXUS_ROUTE_TRANSITION_PATH = ROOT / "docs" / "devcontrol" / "dc-l16" / "nexus-catalog-route-transition.json"
+TASK_ROUTES_TRANSITION_PATH = ROOT / "docs" / "devcontrol" / "dc-l16" / "task-routes-transition.json"
 MEMORY_GRANT_TRANSITION_PATH = ROOT / "docs" / "devcontrol" / "dc-l16" / "personal-memory-grant-admin-route-transition.json"
 MEMORY_DEVICE_TRANSITION_PATH = ROOT / "docs" / "devcontrol" / "dc-l16" / "personal-memory-device-routes-transition.json"
 NEXUS_DIALOG_TRANSITION_PATH = (
@@ -586,6 +587,100 @@ def run_contract() -> None:
         # definition + 2 registrations; definition + the call; 2 paths; constant + its use; store method + its use
         assert found == {"handlePersonalMemoryGrantAdmin": 3, "registerPersonalMemoryRoutes": 2, "grants/personal-memory": 2,
                          "personalMemoryGrantAdmin": 2, "SetPersonalMemoryGrant": 2}, found
+    # U3-M1b/M1c (#2264): administration of the tasks grant, and the list of tasks (Anders 2/1-2027, #2541
+    # comment 8313348262). One call in server.go. Fixed HERE like the records above.
+    tasks_go = httpapi_dir / "tasks_grant_admin.go"
+    if tasks_go.is_file() or "registerTaskRoutes" in server_src or TASK_ROUTES_TRANSITION_PATH.is_file():
+        tasks = _load(TASK_ROUTES_TRANSITION_PATH)
+        assert tasks.pop("purpose")
+        assert tasks == {'schema': 'kaliv-task-routes-transition/v1',
+         'repository': 'Ternedal/ModelRig',
+         'scope': 'tasks-grant-admin-and-task-list-routes-only',
+         'authorization': {'issue': 2541,
+                           'comment_id': 8313348262,
+                           'authorized_by': 'Ternedal',
+                           'decision': 'tasks grant administered on the rig like conversations and memory; a device may list '
+                                       'the tasks it may see, without what was asked'},
+         'registered_from': {'path': 'backend/internal/httpapi/tasks_grant_admin.go',
+                             'function': 'registerTaskRoutes',
+                             'handler_path': 'backend/internal/httpapi/tasks_grant_admin.go'},
+         'routes': ['PUT /api/v1/admin/devices/{id}/grants/tasks',
+                    'DELETE /api/v1/admin/devices/{id}/grants/tasks',
+                    'GET /api/v1/experimental/agent3/task/runs'],
+         'implementation_choice': {'grant_administration': {'feature_flag': 'KALIV_TASKS_GRANT_ADMIN',
+                                                            'exact_opt_in_value': '1',
+                                                            'default_off': True,
+                                                            'bearer_authenticated': False,
+                                                            'loopback_only': True,
+                                                            'admin_key_env': 'MODELRIG_ADMIN_KEY',
+                                                            'admin_key_header': 'X-Admin-Key',
+                                                            'constant_time_key_compare': True,
+                                                            'audited': True,
+                                                            'fixed_grant': 'tasks',
+                                                            'independent_of_agent3': True,
+                                                            'worker_reached': False},
+                                   'task_list': {'feature_flag': 'KALIV_AGENT3_ENABLED',
+                                                 'exact_opt_in_value': '1',
+                                                 'default_off': True,
+                                                 'bearer_authenticated': True,
+                                                 'read_only': True,
+                                                 'loopback_worker_only': True,
+                                                 'says_what_was_asked': False,
+                                                 'says_whose': False},
+                                   'production_activation': False},
+         'authority_state': {'production_activation_authorized': False, 'merge_authorized': False, 'release_authorized': False},
+         'tracked_source_transition': {'path': 'backend/internal/httpapi/server.go',
+                                       'from_git_blob_sha': '6fe8fd2474db35104dec4942bdc95ccd9bd4a8c6',
+                                       'to_git_blob_sha': '2f9c328162b66bfd0e57f0cce9274bef1f520699'},
+         'pinned_sources': {'normalization': 'as in personal-memory-grant-admin-route-transition.json',
+                            'functions': [{'path': 'backend/internal/httpapi/tasks_grant_admin.go',
+                                           'signature': 'func (s *server) registerTaskRoutes()',
+                                           'sha256': 'c208c5e305b1f15c8d65246b69a1d72ed132223f89d7e9789b01a90b583c0840'},
+                                          {'path': 'backend/internal/httpapi/tasks_grant_admin.go',
+                                           'signature': 'func (s *server) handleTasksGrantAdmin(',
+                                           'sha256': '12563618edad99a41e3d8b0be9f5b3c97c156849035da3b15df9d04f9d71007a'},
+                                          {'path': 'backend/internal/httpapi/tasks_grant_admin.go',
+                                           'signature': 'func (s *server) handleAgent3TaskRunsList(',
+                                           'sha256': '941a7b04a6ffa3a25f8d10a6ae36cdc6410913e698fd90ae98b8a602f87f14e0'},
+                                          {'path': 'backend/internal/httpapi/agent3_task_access.go',
+                                           'signature': 'func agent3CallerHeaders(',
+                                           'sha256': 'aef2fa11119a1385a3ef23064ec73922af6d809a262b03da758a2335f2ceef18'},
+                                          {'path': 'backend/internal/httpapi/agent3_task_access.go',
+                                           'signature': 'func (s *server) forwardAgent3Task(',
+                                           'sha256': '7cd89dfa2c71e00b8d599aeff35ea1f7f87197d98eb4a4c55e3c2ddd12ff683d'},
+                                          {'path': 'backend/internal/httpapi/agent3_task_access.go',
+                                           'signature': 'func (s *server) forwardAgent3Run(',
+                                           'sha256': '8198778c9ff1684527e89990298ee685ce893121178e59b36ea26b1f02bb1d04'},
+                                          {'path': 'backend/internal/httpapi/handlers.go',
+                                           'signature': 'func isLoopbackRemote(',
+                                           'sha256': 'c9a335dde8011a5a2c889325bb21bbb945e69816a2abcc658185dfbeae728eb0'},
+                                          {'path': 'backend/internal/httpapi/handlers.go',
+                                           'signature': 'func clientIP(',
+                                           'sha256': '266b7706362bb5d834096fefb85204747282b8171106d2b9cf523f5b656f9567'},
+                                          {'path': 'backend/internal/httpapi/agent4_grants_admin.go',
+                                           'signature': 'func constantTimeSecretEqual(',
+                                           'sha256': '54db483fcebb9648efc8761057329ad5ee90f7a8c6c0474e49efa3635dac5d81'}],
+                            'flag_constant': 'tasksGrantAdmin = "KALIV_TASKS_GRANT_ADMIN"'}}
+        transitions.setdefault("backend/internal/httpapi/server.go", []).append(tasks["tracked_source_transition"])
+        for f in tasks["pinned_sources"]["functions"]:
+            source = code_of(ROOT / f["path"])
+            assert source.count(f["signature"]) == 1, f["signature"]
+            start = source.index(f["signature"])
+            body = source[start: source.index("\n}\n", start) + 2]
+            digest = hashlib.sha256(" ".join(body.split()).encode("utf-8")).hexdigest()
+            assert digest == f["sha256"], f"unregistered change to {f['signature']} in {f['path']}"
+        assert " ".join(code_of(tasks_go).split()).count(tasks["pinned_sources"]["flag_constant"]) == 1
+        found = {"handleTasksGrantAdmin": 0, "registerTaskRoutes": 0, "grants/tasks": 0, "tasksGrantAdmin": 0, "SetTasksGrant": 0,
+                 "handleAgent3TaskRunsList": 0, 'agent3/task/runs"': 0}
+        for go_file in sorted((ROOT / "backend").rglob("*.go")):
+            if not go_file.name.endswith("_test.go"):
+                text = code_of(go_file)
+                for name in found:
+                    found[name] += text.count(name)
+        # definition + 2 registrations; definition + the call; 2 paths; constant + its use; store method + its use;
+        # definition + registration; the route and the worker's
+        assert found == {"handleTasksGrantAdmin": 3, "registerTaskRoutes": 2, "grants/tasks": 2, "tasksGrantAdmin": 2, "SetTasksGrant": 2,
+                         "handleAgent3TaskRunsList": 2, 'agent3/task/runs"': 2}, found
     # U2-M1c-2 (#2655): three Bearer routes for devices that hold the grant (same decision).
     # Fixed HERE like the record above.
     memory_api_go = httpapi_dir / "personal_memory_api.go"

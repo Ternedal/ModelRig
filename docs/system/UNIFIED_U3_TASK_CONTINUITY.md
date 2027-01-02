@@ -58,26 +58,35 @@ Under #2264, requirements in Ternedal/Kaliv#2, register entry J4 in #2541. Broug
 
 What is already sent when a grant is taken back cannot be called back; the next request is refused.
 
-## 3. What is left
+## 3. Slices M1b and M1c: giving the grant, and the list
+
+Decided by the owner on 2/1-2027 (#2541 comment 8313348262). Recorded in
+[the DC-L16 transition](../devcontrol/dc-l16/task-routes-transition.json).
+
+- **The grant is given on the rig.** `PUT` and `DELETE /api/v1/admin/devices/{id}/grants/tasks`, as for conversations
+  and memory: only with `KALIV_TASKS_GRANT_ADMIN=1`, from the rig itself, with `X-Admin-Key` against
+  `MODELRIG_ADMIN_KEY`, and written in the log (`audit=tasks_grant`). A device cannot give it to itself, and it gives no
+  other grant. It can be given before tasks are switched on. Taken back, it holds from the next request.
+- **The list.** `GET /api/v1/experimental/agent3/task/runs`: the device's own tasks, and with the grant all that the task
+  surface can open. The last begun first.
+- **What it says of each:** `task_id`, `revision`, `state` with `presentation` as in the task itself, `created_at` and
+  `updated_at`. **Not what was asked, and not whose it is.** To see what was asked, the task is opened.
+- **Pages:** `limit` (1 to 50, 20 if not said) and `before`, which is the `next_before` of the page before. The order is when
+  a task was begun, so a task that changes meanwhile does not move. A `before` that the device may not see is 404.
+- It is there also when the task surface is not open for new tasks, as the task itself is.
+
+## 4. What is left
 
 | Slice | What | Waits for |
 |---|---|---|
-| M1b | The operator gives and takes back `tasks` on the rig, as with conversations: own switch, loopback, admin key, audited | The owner's yes (decision A) |
-| M1c | `GET …/agent3/task/runs`: the tasks the device may see. Id, revision, state and time, and **not** what was asked. In pages | The owner's yes (decision B) |
-| M2 | Both apps: the list, open a task from another device with its history, stop it, and say why if access is missing | M1c. The look with Experience |
-| M3 | The journey through the real processes, `tests/backend_tasks_journey.py`. There now: two devices, the rig killed in the middle of a task, the grant given and taken back, a phone that is paired again, tasks without a known owner. Left: the grant by the operator's way, the list, the apps | M1b, M1c, M2 |
+| M2 | Both apps: the list, open a task from another device with its history, stop it, and say why if access is missing | The look with Experience |
+| M3 | The journey through the real processes, `tests/backend_tasks_journey.py`. There now: two devices, the rig killed in the middle of a task, the grant given and taken back, a phone that is paired again, tasks without a known owner. The grant goes by the operator's way, and the list is asked each time. Left: the apps | M2 |
 | M4 | The steps for the rig day, and `tasks` in the trial kit | M2, M3, Foundation |
-
-**Decisions**
-
-- **A.** The grant is given by the operator on the rig, as for conversations and memory.
-- **B.** Until now no list of tasks exists on purpose (#2400, Kaliv#2). With section 2 in place, a device may list the
-  tasks it may see: its own, and with the grant all on the task surface.
 
 **To know before the rig day:** the task surface opens only when the rig's own evidence for Agent 3 is there and belongs to
 the version that runs. The trial kit must make that for the version to be tried, or there is no task to follow.
 
-## 4. Not in U3
+## 5. Not in U3
 
 Tasks that write, search the web or use the cloud; approving from another device; research tasks and "remind me" (X-A01 to
 X-A04 in #2541), which build on this.

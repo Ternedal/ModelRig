@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Any, Callable
 
 from .. import ollama_client as _oc
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import capability_probe
@@ -30,7 +30,7 @@ from .plan_store import PlanStore, PlanStoreError
 from .planner import PlannerError, TypedPlanner
 from .routing import StrictTurnRouter
 from .task_access import TaskAccess, settle
-from .task_continuity import continuity_fields
+from .task_continuity import CONTRACT, continuity_fields, present
 
 TASK_SURFACE = "agent3_readonly"
 TASK_REASON = "agent3_readonly_selected"
@@ -942,6 +942,17 @@ def build_task_surface_router(
         finally:
             if reserved:
                 execution_pool.release_reserved()
+
+    if access is not None:
+        @router.get("/runs")
+        def list_tasks(request_from: Request, limit: int = Query(20, ge=1, le=50), before: str | None = Query(None, max_length=200)) -> dict[str, Any]:
+            """Which tasks there are for this device to open. Not what they were asked, and not whose they are."""
+            found = access.tasks(request_from, limit + 1, before)
+            page = [
+                {"task_id": task_id, "revision": revision, "state": state, "presentation": present(state), "created_at": began, "updated_at": changed}
+                for task_id, state, revision, began, changed in found[:limit]
+            ]
+            return {"continuity_contract": CONTRACT, "tasks": page, "next_before": page[-1]["task_id"] if len(found) > limit else None}
 
     @router.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:
