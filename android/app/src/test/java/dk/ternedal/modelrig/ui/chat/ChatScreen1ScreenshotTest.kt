@@ -41,7 +41,7 @@ class ChatScreen1ScreenshotTest {
                 .background(KalivTheme.colors.background),
         ) {
             Spacer(Modifier.height(12.dp)) // statusbar-zone (systemets i drift)
-            ChatTopBar(onMenu = {}, onOverflow = {})
+            ChatTopBar(leading = Leading("Åbn menu", dk.ternedal.modelrig.R.drawable.ic_kaliv_menu) {}, onOverflow = {})
             ChatChipRow(modelLabel = "qwen3:14b", onModel = {}, onRag = {}, onTools = {})
             ChatEmptyState(
                 source = dk.ternedal.modelrig.logic.AnswerSource.LOCAL,

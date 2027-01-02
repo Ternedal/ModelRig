@@ -16,39 +16,93 @@ import java.io.ByteArrayOutputStream
  * NOT YET TESTED ON A DEVICE. AudioRecord/AudioTrack behaviour varies across
  * OEMs and requires the RECORD_AUDIO runtime permission; this can only be
  * verified on Anders' phone. Kept deliberately small: one recorder, one player,
- * whole-utterance (no live streaming, no barge-in -- those are later).
+ * whole-utterance (no live streaming).
  */
-class VoiceCapture {
+class VoiceCapture(private val gate: MicGate = MicGate()) {
     private val sampleRate = 16000
-    private var recorder: AudioRecord? = null
-    @Volatile private var recording = false
-    private var recordThread: Thread? = null
-    private val pcm = ByteArrayOutputStream()
+    private var current: Take? = null
+
+    /** The microphone stopped giving sound by itself. Called on the recording's own thread. */
+    @Volatile var onLost: () -> Unit = {}
+
+    /** Whether a recording is running now. */
+    val isOpen: Boolean @Synchronized get() = current != null
+
+    /**
+     * One recording, from its microphone to its bytes. Nothing is shared with the next one, so a
+     * late read can only write here, and not even here once it is [sealed].
+     */
+    private inner class Take(private val rec: AudioRecord, size: Int) {
+        private val pcm = ByteArrayOutputStream()
+        private var sealed = false
+        @Volatile private var running = true
+        private val reader = Thread {
+            val buf = ByteArray(size)
+            while (running) {
+                val n = rec.read(buf, 0, buf.size)
+                if (n > 0) synchronized(pcm) { if (!sealed) pcm.write(buf, 0, n) }
+                if (n < 0) break
+            }
+            val died = running && letGo(this)
+            closeMicrophone()
+            // Here and nowhere else: a recorder is not released under a read that has not returned.
+            rec.release()
+            gate.closed(this)
+            if (died) onLost()
+        }
+
+        /** The gate answers for this microphone, and for no other, until it is stopped. */
+        private fun closeMicrophone() {
+            // One that will not be stopped may still be open. It stays on the gate until it is released.
+            if (runCatching { rec.stop() }.isSuccess) gate.closed(this)
+        }
+
+        fun begin() = reader.start()
+
+        /** The microphone is closed when this returns; [keep] gives the last read time to come home. */
+        fun end(keep: Boolean): ByteArray {
+            if (!keep) seal()
+            running = false
+            if (keep) reader.join(300)
+            closeMicrophone() // also what makes a read that hangs return
+            reader.join(700)
+            return seal()
+        }
+
+        private fun seal(): ByteArray = synchronized(pcm) { sealed = true; pcm.toByteArray() }
+    }
+
+    /** Whether [take] was the one that runs; it is not any more. */
+    private fun letGo(take: Take): Boolean = synchronized(this) { (current === take).also { if (it) current = null } }
+
+    private fun takeOver(): Take? = synchronized(this) { current.also { current = null } }
 
     /** Begin capturing from the mic. Caller must hold RECORD_AUDIO permission. */
     fun start() {
-        if (recording) return
-        pcm.reset()
+        if (isOpen) return
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(4096)
-        val rec = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf,
-        )
-        recorder = rec
-        recording = true
-        rec.startRecording()
-        recordThread = Thread {
-            val buf = ByteArray(minBuf)
-            while (recording) {
-                val n = rec.read(buf, 0, buf.size)
-                if (n > 0) pcm.write(buf, 0, n)
+        val take = gate.open<Take>(close = { letGo(it); it.end(keep = false) }) {
+            val rec = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf,
+            )
+            // "Lytter" is only said with an open microphone: one that is taken or refused is let go
+            // of again, and the next try starts over.
+            try {
+                rec.startRecording()
+                check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "the microphone did not open" }
+            } catch (e: Exception) {
+                rec.release()
+                throw e
             }
-        }.also { it.start() }
+            Take(rec, minBuf).also { synchronized(this) { current = it }; it.begin() }
+        }
+        check(take != null) { "the app is not on screen" }
     }
 
     /**
@@ -56,27 +110,14 @@ class VoiceCapture {
      * or null if nothing was captured.
      */
     fun stopToWav(): ByteArray? {
-        if (!recording) return null
-        recording = false
-        recordThread?.join(1000)
-        recordThread = null
-        recorder?.let {
-            try { it.stop() } catch (_: Exception) {}
-            it.release()
-        }
-        recorder = null
-        val pcmBytes = pcm.toByteArray()
+        val pcmBytes = takeOver()?.end(keep = true) ?: return null
         if (pcmBytes.isEmpty()) return null
         return wrapPcmAsWav(pcmBytes, sampleRate, channels = 1, bitsPerSample = 16)
     }
 
+    /** Stop capturing and throw the recording away. */
     fun cancel() {
-        recording = false
-        recordThread?.join(500)
-        recordThread = null
-        recorder?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
-        recorder = null
-        pcm.reset()
+        takeOver()?.end(keep = false)
     }
 
     companion object {
@@ -134,6 +175,8 @@ class VoiceCapture {
             wav: ByteArray,
             bargeIn: BargeInDetector? = null,
             stopFlag: java.util.concurrent.atomic.AtomicBoolean? = null,
+            /** The first of the sound has gone out. Never called for one that did not play. */
+            onSound: () -> Unit = {},
         ): Boolean {
             if (wav.size <= 44) return false
             fun intLE(off: Int) = (wav[off].toInt() and 0xff) or
@@ -166,6 +209,7 @@ class VoiceCapture {
                     val n = minOf(minBuf, pcm.size - off)
                     val written = track.write(pcm, off, n)
                     if (written <= 0) break
+                    if (off == 0) onSound()
                     off += written
                 }
                 if (!interrupted) {
@@ -216,9 +260,14 @@ class BargeInDetector(
     private val rmsThreshold: Double = 1500.0,
     /** Consecutive loud frames required before we call it speech. */
     private val framesToTrigger: Int = 3,
+    /** Closes this microphone too when the app goes out of sight, and keeps it closed until it is back. */
+    private val gate: MicGate = MicGate(),
 ) {
-    @Volatile var triggered = false
-        private set
+    /** Whether the one that listens now has heard somebody speak. */
+    val triggered: Boolean get() = current?.triggered == true
+
+    /** For the tests: runs between a frame and what is made of it. */
+    internal var beforeMeasured: () -> Unit = {}
 
     /** RMS of the most recent frame. Live calibration readout; 0 when stopped. */
     @Volatile var lastRms: Double = 0.0
@@ -232,18 +281,75 @@ class BargeInDetector(
     var echoCancelerEnabled = false
         private set
 
-    private var record: AudioRecord? = null
-    private var aec: android.media.audiofx.AcousticEchoCanceler? = null
-    private var thread: Thread? = null
-    @Volatile private var running = false
+    @Volatile private var current: Run? = null
 
     /** Whether this device offers acoustic echo cancellation at all. */
     val available: Boolean
         get() = android.media.audiofx.AcousticEchoCanceler.isAvailable()
 
+    /** One sentence's listening. As [VoiceCapture]'s recordings, it shares nothing with the next one. */
+    private inner class Run(
+        private val rec: AudioRecord,
+        private val aec: android.media.audiofx.AcousticEchoCanceler?,
+        size: Int,
+    ) {
+        /** What it heard is its own: a late frame can say nothing about the sentence after. */
+        @Volatile var triggered = false
+            private set
+        @Volatile private var running = true
+        private val listener = Thread {
+            val buf = ShortArray(size / 2)
+            var loudFrames = 0
+            while (running && !triggered) {
+                val n = rec.read(buf, 0, buf.size)
+                if (n < 0 || !running) break
+                if (n == 0) continue
+                var sum = 0.0
+                for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
+                val rms = kotlin.math.sqrt(sum / n)
+                beforeMeasured()
+                measured(this, rms)
+                if (rms > rmsThreshold) {
+                    loudFrames++
+                    if (loudFrames >= framesToTrigger) triggered = true
+                } else {
+                    loudFrames = 0
+                }
+            }
+            closeMicrophone()
+            aec?.let { runCatching { it.enabled = false; it.release() } }
+            rec.release()
+            gate.closed(this)
+        }
+
+        fun begin() = listener.start()
+
+        private fun closeMicrophone() {
+            // One that will not be stopped may still be open. It stays on the gate until it is released.
+            if (runCatching { rec.stop() }.isSuccess) gate.closed(this)
+        }
+
+        fun end() {
+            running = false
+            closeMicrophone() // closed first, which also ends a read that hangs
+            listener.join(300)
+        }
+    }
+
     fun start() {
-        if (running) return
-        triggered = false
+        if (current != null) return
+        gate.open<Run>(close = { it.end() }) { listen() }
+    }
+
+    /** The readouts are shared, so only the one that listens now may write them: asked and written in one. */
+    private fun measured(by: Run, rms: Double) = synchronized(this) {
+        if (current === by) {
+            lastRms = rms
+            if (rms > peakRms) peakRms = rms
+        }
+    }
+
+    private fun listen(): Run? {
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(2048)
@@ -255,52 +361,50 @@ class BargeInDetector(
                 minBuf,
             )
         } catch (_: Exception) {
-            return  // no mic permission or device busy -- barge-in simply won't fire
+            return null // no mic permission or device busy -- barge-in simply won't fire
         }
-        if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); return }
-        record = rec
-        if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
-            aec = runCatching {
-                android.media.audiofx.AcousticEchoCanceler.create(rec.audioSessionId)?.also {
-                    it.enabled = true
-                    echoCancelerEnabled = it.enabled
-                }
-            }.getOrNull()
-        }
-        running = true
-        rec.startRecording()
-        thread = Thread {
-            val buf = ShortArray(minBuf / 2)
-            var loudFrames = 0
-            while (running && !triggered) {
-                val n = rec.read(buf, 0, buf.size)
-                if (n <= 0) continue
-                var sum = 0.0
-                for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
-                val rms = kotlin.math.sqrt(sum / n)
-                lastRms = rms
-                if (rms > peakRms) peakRms = rms
-                if (rms > rmsThreshold) {
-                    loudFrames++
-                    if (loudFrames >= framesToTrigger) triggered = true
-                } else {
-                    loudFrames = 0
-                }
+        if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); return null }
+        // Taken by another app: the sentence is played all the same, it just cannot be interrupted by voice.
+        if (runCatching { rec.startRecording() }.isFailure) { rec.release(); return null }
+        val aec = if (!available) null else runCatching {
+            android.media.audiofx.AcousticEchoCanceler.create(rec.audioSessionId)?.also {
+                it.enabled = true
+                echoCancelerEnabled = it.enabled
             }
-        }.also { it.start() }
+        }.getOrNull()
+        return Run(rec, aec, minBuf).also { synchronized(this) { current = it }; it.begin() }
     }
 
     fun stop() {
-        running = false
-        lastRms = 0.0   // peakRms deliberately survives: it IS the measurement
-        thread?.join(300)
-        thread = null
-        aec?.let { runCatching { it.enabled = false; it.release() } }
-        aec = null
-        record?.let {
-            runCatching { it.stop() }
-            it.release()
+        val last = synchronized(this) {
+            lastRms = 0.0   // peakRms deliberately survives: it IS the measurement
+            current.also { current = null }
         }
-        record = null
+        last?.end()
+    }
+}
+
+/**
+ * U5-V8b: no microphone is open while the app cannot be seen, whoever opened it. [hide] closes the
+ * ones that are open, and none can be opened until [show]. Each opening is its own: closing one
+ * never takes another off the list.
+ */
+class MicGate {
+    private var visible = true
+    private val open = LinkedHashMap<Any, () -> Unit>()
+
+    /** Opens one with [begin] if the app can be seen, and remembers how to [close] it. Null: none was opened. */
+    fun <T : Any> open(close: (T) -> Unit, begin: () -> T?): T? = synchronized(this) {
+        if (!visible) return null
+        begin()?.also { one -> open[one] = { close(one) } }
+    }
+
+    fun closed(one: Any) { synchronized(this) { open.remove(one) } }
+
+    fun show() { synchronized(this) { visible = true } }
+
+    fun hide() {
+        val closers = synchronized(this) { visible = false; open.values.toList() }
+        closers.forEach { it() }
     }
 }

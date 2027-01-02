@@ -9,6 +9,9 @@ import androidx.compose.runtime.setValue
  * is shown, so this is kept above the screens: one goes to Indstillinger to allow something for the
  * question one is writing (P2.3 on #2820).
  *
+ * A chat has one and keeps it: beside a list the chat that is left lives a moment longer than the
+ * choice of another, and what it still writes goes to its own, which nobody reads (P2.3 on #2824).
+ *
  * It belongs to the conversation it was written in. Another conversation does not get it, and a new
  * one does not either. The one exception is "Fortsæt" on the start screen (#2788): what was written
  * there has no conversation yet, and is taken along to the one that is chosen.
@@ -74,6 +77,20 @@ internal class ChatDraft {
 
     /** Taken along from the start screen; the documents are the new conversation's own. */
     fun carry() { documentSource = null }
+
+    /**
+     * Its conversation is gone without the user's doing. What is written goes on as the start of a
+     * new one, to the one it was written for ([leave] first); where that is not known, or not there
+     * any more, it is asked before it is sent. The document filter was the old conversation's.
+     */
+    fun goOn(): ChatDraft = ChatDraft().also { new ->
+        new.text = text
+        new.picture = picture
+        new.documents = documents
+        new.held = held
+        new.left = Left(null, left?.mode, left?.model)
+        if (left?.mode == null) new.hold()
+    }
 
     /** True when the chat comes back to the conversation it was left in, and as it was left. */
     fun returnTo(conversation: Long?): Boolean {

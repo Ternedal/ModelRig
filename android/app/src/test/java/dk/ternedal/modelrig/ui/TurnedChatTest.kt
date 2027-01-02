@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -83,6 +83,7 @@ class TurnedChatTest {
 
         assertSame("turning started the app again", before, app.get())
         assertEquals("the draft", 1, shown("Og hvornår"))
-        assertEquals("the conversation", 1, shown("Til Bornholm."))
+        // The answer is the line in the list beside it as well; the question is only in the chat.
+        assertEquals("the conversation", 1, shown("Hvor går turen hen?"))
     }
 }

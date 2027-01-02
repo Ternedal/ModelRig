@@ -194,7 +194,12 @@ class ChatRouter(
      * fails *before* emitting anything; a mid-stream failure is surfaced (we
      * don't restart and double the output). Returns the source that answered.
      */
-    fun chatStream(messages: List<ChatMessage>, onDelta: (ChatResult.Source, String) -> Unit): ChatResult.Source {
+    fun chatStream(
+        messages: List<ChatMessage>,
+        // U4-P4c: who the rig says will answer. Never from the cloud, which knows no persons.
+        onPerson: (String) -> Unit = {},
+        onDelta: (ChatResult.Source, String) -> Unit,
+    ): ChatResult.Source {
         val order =
             if (preferLocal) (if (autoFallback) listOf(Target.LOCAL, Target.CLOUD) else listOf(Target.LOCAL))
             else listOf(Target.CLOUD, Target.LOCAL)
@@ -212,7 +217,8 @@ class ChatRouter(
             var emitted = 0
             try {
                 val record = if (t == Target.LOCAL) localRecordNow() else null
-                client.chatStream(model, messagesFor(t, messages), record = record, answering = answering) { d ->
+                client.chatStream(model, messagesFor(t, messages), record = record, answering = answering,
+                    onPerson = if (t == Target.LOCAL) onPerson else { _ -> }) { d ->
                     emitted++; onDelta(src, d)
                 }
                 return src

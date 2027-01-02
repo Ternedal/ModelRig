@@ -13,11 +13,16 @@ import dk.ternedal.modelrig.desktop.net.ChatResult
  *   finished bubble, the source badge, or a later turn's bubble at the same place (P2.3a).
  */
 internal class StreamedTurn {
-    data class Answer(val text: String, val source: ChatResult.Source?, val ragSources: List<String>)
+    data class Answer(
+        val text: String, val source: ChatResult.Source?, val ragSources: List<String>,
+        /** U4-P4c: who answered. Only with the rig's own words: it says who *will* answer before it does. */
+        val person: String? = null,
+    )
 
     private val text = StringBuffer()
     @Volatile private var source: ChatResult.Source? = null
     @Volatile private var ragSources: List<String> = emptyList()
+    @Volatile private var person: String? = null
     @Volatile private var open = true
 
     fun arrive(from: ChatResult.Source, delta: String) {
@@ -27,7 +32,12 @@ internal class StreamedTurn {
 
     fun cite(sources: List<String>) { ragSources = sources }
 
-    private fun soFar() = Answer(text.toString(), source, ragSources)
+    fun answeredBy(who: String) { person = who }
+
+    private fun soFar(): Answer {
+        val said = text.toString()
+        return Answer(said, source, ragSources, person.takeIf { said.isNotBlank() && source == ChatResult.Source.LOCAL })
+    }
 
     /** Runs [update] with what has arrived, unless the turn is over. UI thread, as [end]. */
     fun whileOpen(update: (Answer) -> Unit) { if (open) update(soFar()) }

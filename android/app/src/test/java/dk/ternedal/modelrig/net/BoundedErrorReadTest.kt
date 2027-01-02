@@ -110,7 +110,7 @@ class BoundedErrorReadTest {
     /** The five streaming calls read their error answer through the same helper as chat and toolsChat. */
     private val streamingCalls = listOf(
         Call("voiceConverseStream", "voice stream failed (403)") {
-            it.voiceConverseStream("UklGRg==", onTranscript = {}, onChunk = { _, _, _, _ -> }, onDone = { _, _, _ -> }, onError = { _, _ -> })
+            it.voiceConverseStream("UklGRg==", onTranscript = {}, onChunk = { _, _, _, _, _ -> }, onDone = { _, _, _ -> }, onError = { _, _ -> })
         },
         Call("voiceConverse", "voice failed (403)") { it.voiceConverse("UklGRg==") },
         Call("chatStream", "chat failed (403)") { it.chatStream("rig-model", listOf("user" to "hej"), onDelta = {}) },

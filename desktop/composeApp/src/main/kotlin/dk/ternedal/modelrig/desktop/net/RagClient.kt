@@ -44,7 +44,7 @@ private data class RagErrorLine(
 )
 
 @Serializable
-private data class RagPhaseLine(val phase: String = "")
+private data class RagPhaseLine(val phase: String = "", val person: JsonElement? = null)
 
 @Serializable
 private data class RagSourceEntry(val source: String = "")
@@ -86,7 +86,7 @@ internal object RagStreamParser {
          * svar, ellers ville en stroem der annoncerede en fase og saa doede
          * ligne et afbrudt svar i stedet for et der aldrig startede.
          */
-        data class Phase(val name: String) : Event
+        data class Phase(val name: String, /** U4-P4c: who answers, when the rig says so. */ val person: String? = null) : Event
 
         /**
          * En bar `{"error": "..."}` fra workeren.
@@ -124,10 +124,8 @@ internal object RagStreamParser {
             RigRefusal.fromStreamError(errorLine.status, errorLine.reason)?.let { return Event.Refused(it) }
             return Event.Failure
         }
-        val phase = runCatching {
-            json.decodeFromString(RagPhaseLine.serializer(), line).phase
-        }.getOrDefault("")
-        if (phase.isNotEmpty()) return Event.Phase(phase)
+        val phase = runCatching { json.decodeFromString(RagPhaseLine.serializer(), line) }.getOrNull()
+        if (phase != null && phase.phase.isNotEmpty()) return Event.Phase(phase.phase, AnsweredBy.of(phase.person))
         val content = runCatching {
             json.decodeFromString(RagContentLine.serializer(), line)
         }.getOrNull() ?: return Event.Ignored
@@ -225,6 +223,8 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
         record: RecordedTurn? = null,
         /** The instructions a typed turn to the rig carries (U4-P2a); the person chosen there comes first. */
         system: String? = null,
+        /** U4-P4c: who answers, said before the words. */
+        onPerson: (String) -> Unit = {},
         onDelta: (String) -> Unit,
     ) {
         var emitted = false
@@ -282,7 +282,7 @@ class RagClient(private val baseUrl: String, private val bearer: String?) {
                 // En fase er IKKE indhold: sawContent staar, saa en stroem der
                 // kun naaede at annoncere en fase rapporteres som "aldrig
                 // startet", ikke som "afbrudt undervejs".
-                is RagStreamParser.Event.Phase -> onPhase(event.name)
+                is RagStreamParser.Event.Phase -> { event.person?.let(onPerson); onPhase(event.name) }
                 is RagStreamParser.Event.Delta -> {
                     sawContent = true
                     if (event.text.isNotEmpty()) emitted = true

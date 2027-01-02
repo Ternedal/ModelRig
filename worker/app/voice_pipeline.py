@@ -296,7 +296,7 @@ async def converse(
     prior = _bounded_voice_history(None if (llm_base_url or llm_api_key) else history)
     # Read once the words are there, so a person chosen meanwhile is the one that answers.
     own = system.strip() if isinstance(system, str) else ""
-    system_text = None if cloud else person_runtime.resolve_system_prompt(own or None)[0]
+    system_text, person = (None, None) if cloud else person_runtime.resolve_system_prompt(own or None)
     messages = ([{"role": "system", "content": system_text}] if system_text else []) + prior
     messages.append({"role": "user", "content": transcript})
     buffer = ""
@@ -336,7 +336,7 @@ async def converse(
         if first_audio_at is None:
             first_audio_at = time.time()
         utterance_id = f"{turn_id}-{idx}"
-        chunk = {"index": idx, "text": sentence, "wav": wav, "synth_s": synth_s,
+        chunk = {"index": idx, "text": sentence, "spoken": speakable, "wav": wav, "synth_s": synth_s,
                  "utterance_id": utterance_id}
         chunks.append(chunk)
         # The body speaks the sentence (slice B): an audio-envelope mouth track
@@ -385,4 +385,6 @@ async def converse(
         "time_to_first_audio_s": ttfa,
         "total_s": round(time.time() - t_start, 2),
         "chunks": chunks,
+        # Who answered, as on /tools/chat; absent: nobody is chosen, or the cloud answered.
+        **({} if person is None else {"person": person}),
     }

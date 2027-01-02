@@ -1275,9 +1275,10 @@ async def _tools_chat_turn(req: ToolChatReq, on_phase=None, actor: "str | None" 
         )
     finally:
         CONVERSATION_IMAGE_JOBS.reset(shown)
-    if person is not None and isinstance(result, dict):
+    if person is not None and origin == "local" and isinstance(result, dict):
         # Which person answered -- additive, so older clients ignore it and a
-        # newer one can show it. Absent means "no person selected".
+        # newer one can show it. A cloud model is told her text too, but it is not the rig's
+        # person who answers then (U4-P4a): the answer says "cloud", and nobody is named.
         result["person"] = person
     return result
 
@@ -1639,9 +1640,12 @@ async def rag_chat(req: QueryReq):
             return
         # Only now is the model actually about to think. Emitting this before
         # the no-match branch would promise generation that never happens.
-        yield (json.dumps({"phase": "generating"}) + "\n").encode()
+        # Who answers stands on the line that says so; an older client reads the phase alone.
+        messages, person = rag.answer_turn(req.query, matches, req.system)
+        phase = {"phase": "generating"} if person is None else {"phase": "generating", "person": person}
+        yield (json.dumps(phase) + "\n").encode()
         try:
-            async for chunk in oc.chat_stream(rag.answer_messages(req.query, matches, req.system), model=req.model):
+            async for chunk in oc.chat_stream(messages, model=req.model):
                 yield chunk
         except oc.OllamaError as e:
             yield (json.dumps(_ollama_stream_error(e)) + "\n").encode()
@@ -2093,6 +2097,8 @@ async def voice_converse_stream(req: ConverseUploadReq):
             audio_b64 = ""
         await queue.put({
             "type": "chunk", "index": chunk["index"], "text": chunk["text"],
+            # What the audio says: the sentence without its markup.
+            "spoken": chunk.get("spoken"),
             "audio_base64": audio_b64, "synth_s": chunk.get("synth_s"),
             "ttfa_s": round(_time.time() - t_start, 2),
             # The body's utterance for this sentence: the phone reports
@@ -2114,6 +2120,7 @@ async def voice_converse_stream(req: ConverseUploadReq):
                 "language": result.get("language"),
                 "time_to_first_audio_s": result.get("time_to_first_audio_s"),
                 "total_s": result.get("total_s"),
+                **({"person": result["person"]} if "person" in result else {}),
             })
         except voice_pipeline.VoiceBackendMissing as e:
             _logger.info("level=warn voice=converse_stream backend_missing=%r", str(e))

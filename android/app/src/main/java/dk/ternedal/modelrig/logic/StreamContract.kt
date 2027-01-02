@@ -43,6 +43,8 @@ sealed class StreamEvent {
         val audioB64: String,
         /** The rig's body utterance for this sentence; null from an older rig. */
         val utteranceId: String? = null,
+        /** What the sound says: [text] without its markup. Null from a rig before U5-V8b. */
+        val spoken: String? = null,
     ) : StreamEvent()
 
     /**
@@ -55,6 +57,8 @@ sealed class StreamEvent {
         val model: String? = null,
         val viaCloud: Boolean = false,
         val trailingDelta: String = "",
+        /** Voice: who answered ([AnsweredBy]); null when the rig names nobody. */
+        val person: String? = null,
     ) : StreamEvent()
 
     /**
@@ -80,7 +84,11 @@ sealed class StreamEvent {
      * Unknown phase names are kept as-is rather than mapped here. The client
      * shows server state; it does not reconstruct the vocabulary locally.
      */
-    data class Phase(val name: String) : StreamEvent()
+    data class Phase(
+        val name: String,
+        /** Documents: who is about to answer. */
+        val person: String? = null,
+    ) : StreamEvent()
 
     /** Not part of the contract (keep-alives, unknown shapes, junk). */
     object Ignored : StreamEvent()
@@ -98,11 +106,13 @@ object StreamContract {
             "chunk" -> return StreamEvent.Chunk(
                 o.optInt("index"), o.optString("text"), o.optString("audio_base64"),
                 utteranceId = o.optString("utterance_id").ifBlank { null },
+                spoken = (o.opt("spoken") as? String)?.ifBlank { null },
             )
             "done" -> return StreamEvent.Done(
                 reply = o.optString("reply"),
                 model = o.optString("model").ifBlank { null },
                 viaCloud = o.optBoolean("via_cloud", false),
+                person = AnsweredBy.of(o.optJSONObject("person")).takeUnless { o.optBoolean("via_cloud", false) },
             )
             "error" -> return StreamEvent.Failure(
                 o.optString("detail").ifBlank { "ukendt fejl" }, o.optInt("status"),
@@ -117,7 +127,7 @@ object StreamContract {
         if (err.isNotEmpty()) return StreamEvent.Failure(err, refusal = RigRefusal.fromStreamError(o))
 
         val phase = o.optString("phase")
-        if (phase.isNotEmpty()) return StreamEvent.Phase(phase)
+        if (phase.isNotEmpty()) return StreamEvent.Phase(phase, AnsweredBy.of(o.optJSONObject("person")))
 
         if (o.optJSONArray("sources") != null) {
             val arr = o.getJSONArray("sources")

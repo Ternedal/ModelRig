@@ -169,7 +169,7 @@ class RagVoiceRefusalTest {
         client().voiceConverseStream(
             "UklGRg==",
             onTranscript = { heard.transcripts.add(it) },
-            onChunk = { _, _, _, _ -> },
+            onChunk = { _, _, _, _, _ -> },
             onDone = { _, _, _ -> heard.done++ },
             onError = { status, detail -> heard.errors.add(status to detail) },
         )
@@ -258,7 +258,7 @@ class RagVoiceRefusalTest {
         Triple("voice stream", "voice stream failed (403)") { c ->
             c.voiceConverseStream(
                 "UklGRg==",
-                onTranscript = {}, onChunk = { _, _, _, _ -> }, onDone = { _, _, _ -> }, onError = { _, _ -> },
+                onTranscript = {}, onChunk = { _, _, _, _, _ -> }, onDone = { _, _, _ -> }, onError = { _, _ -> },
             )
         },
         Triple("document chat", "rag chat failed (403)") { c ->
