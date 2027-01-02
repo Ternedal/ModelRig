@@ -3,10 +3,13 @@
 Review 6589645347 of #2825: fastapi went up, and the two contracts for the home rig's nested routes, which are
 written in their workflows and nowhere else, did not run. Their paths named the code and not the packages.
 
-The rule is read the strict way round (review 6589915661). A list counts as used when its name stands anywhere in a
-workflow's jobs, however the command is broken up and from whatever folder, or in a workflow that it calls. The
-trigger has to be one of the few forms written out here, and a command that installs packages has to be one that is
-known. What is not recognised is a fault, so that nobody drops out of the count by writing it in another way.
+There is no YAML reader in the test environment, and a half one was fooled twice (reviews 6589915661 and 6590349791).
+So this does not read YAML. It is a convention: packages are installed in one way, a workflow that installs the
+worker's is started in one way, both are written out below to the last character, and all else is a fault, also where
+it is right. Every line that names an installer has to be an installation in that way, and the workflows that install
+the worker's packages are listed by name, so that none can leave the list unseen.
+
+Not seen: a program that installs packages without the workflow naming an installer or a list, and a job's own `if:`.
 
 Run: python3 tests/workflow_dependency_triggers.py
 """
@@ -17,16 +20,35 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tests" / "support"))
-from source_code import code_of  # noqa: E402
 
 LISTS = {path.name for path in (ROOT / "worker").glob("requirements*.txt")}
-NAMED = re.compile(r"[\w./\\-]*requirements[\w.*?\[\]-]*")
-# Lists that belong to somebody else, by their whole path, and tools that are no package of the worker's.
-OTHERS = {"bodyrig/requirements-tracking.txt"}
-TOOLS = {"pip", "build", "wheel", "setuptools", "ruff", "pyinstaller"}
-# Installs the worker's packages, and is not for pull requests: what starts it instead.
-ELSEWHERE = {"build-and-release.yml": "a tag"}
+OTHERS = {"bodyrig/requirements-tracking.txt"}  # a list that belongs to somebody else
+# The workflows that install the worker's packages. One more or one less is written here, by somebody who has looked.
+KNOWN = {
+    "_stage_b_slices.yml", "_tests.yml", "agent3-diagnostics.yml", "agent3-full-diagnostics.yml",
+    "agent3-memory-reader-windows.yml", "agent4-a4-18r-harness.yml", "agent4-a4-25f-harness.yml", "build-and-release.yml",
+    "ci.yml", "exact-head-qualification.yml", "personal-memory-trial-windows.yml", "release-build-rehearsal.yml",
+    "rig-simulator.yml", "t038-home-assistant-e2e.yml", "t038-home-rig-runtime.yml", "t038-operator-router.yml", "trial-kit.yml",
+}
+# Installs them, and is not for pull requests. What starts it, as it stands there.
+ELSEWHERE = {"build-and-release.yml": '  push:\n    tags:\n      - "v*"\n  workflow_dispatch:\n'}
+
+# --- how packages are installed ------------------------------------------------------------
+INSTALLER = re.compile(r"(?<![\w.])(?:pip[\d.]*|pipx|pipenv|uvx?|poetry|pdm|hatch|conda|mamba|micromamba|easy_install|ensurepip|get-pip)(?!\w)", re.I)
+FLAG = "--quiet|-q|--upgrade|--disable-pip-version-check|--break-system-packages"
+TOOL = r"(?:pip|build|wheel|setuptools|ruff|pyinstaller)(?:==[\d.]+)?"
+LIST = r"-r (?:worker[/\\](?:%s)|%s)" % ("|".join(map(re.escape, sorted(LISTS))), "|".join(map(re.escape, sorted(OTHERS))))
+INSTALL = re.compile(
+    r'(?:if ! PIP_PROGRESS_BAR=off )?(?:(?:python|& "\$env:RUNNER_TEMP\\venv\\Scripts\\python\.exe") -m )?'
+    rf'pip install(?: (?:{FLAG}|{LIST}|{TOOL}))+(?: >"\$log" 2>&1; then)?')
+A_LIST = re.compile(r"[\w.*?\[\]$(){}-]*requirements[\w.*?\[\]$(){}-]*\.txt", re.I)
+
+# --- how a workflow is started ---------------------------------------------------------------
+TOP = re.compile(r"(name|run-name|on|permissions|concurrency|env|defaults|jobs):(?: .*)?")
+EVENT = re.compile(r"  (push|pull_request|merge_group|workflow_dispatch|workflow_call|schedule):")
+TYPES = re.compile(r"    types: \[(\w+(?:, \w+)*)\]")
+PATH = re.compile(r'      - "([\w.*][\w./*-]*)"')
+COVERS = {"worker/**", "worker/requirements*.txt"}
 
 passed = failed = 0
 
@@ -38,102 +60,143 @@ def check(cond, msg):
 
 
 class Odd(Exception):
-    """A form that is not one of those written out here."""
+    """Something that is not written in the one way."""
 
 
-def split(flow: str) -> tuple[str, str]:
-    """What starts the workflow, and its jobs."""
-    parts = re.split(r"^jobs:[ ]*$", flow, flags=re.M)
-    on = re.search(r"^on:([^\n]*)\n((?:[ ]+[^\n]*\n|\s*\n)*)", parts[0], re.M)
-    if len(parts) != 2 or not on:
+def parts(flow: str) -> dict[str, list[str]]:
+    """The lines under each key at the margin, without blank ones and those that are a comment from the start."""
+    found: dict[str, list[str]] = {}
+    for line in flow.split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line[0] != " ":
+            key = TOP.fullmatch(line)
+            if not key or key[1] in found:
+                raise Odd(f"at the margin: {line[:60]!r}")
+            found[key[1]] = [line]
+        elif not found:
+            raise Odd(f"before the first key: {line[:60]!r}")
+        else:
+            found[key[1]].append(line)
+    if found.get("jobs", [""])[0] != "jobs:" or "on" not in found:
         raise Odd("no plain on: and jobs:")
-    return on[1].strip() + "\n" + on[2], parts[1]
-
-
-def installs(jobs: str) -> set[str]:
-    """The worker's lists that are named in the jobs; Odd for a command that installs in a way nobody has looked at."""
-    found = set()
-    for name in NAMED.findall(jobs):
-        whole = name.replace("\\", "/").removeprefix("./")
-        if whole in OTHERS or not re.search(r"requirements[^/]*\.txt$", whole):
-            continue
-        last = whole.rsplit("/", 1)[-1]
-        if last not in LISTS:
-            raise Odd(f"a list nobody knows: {name}")
-        found.add(f"worker/{last}")
-    one_line = re.sub(r"[ ]*[\\`]\n\s*", " ", jobs)
-    for line in one_line.splitlines():
-        command = re.search(r"\b(?:pip3?|uv|pipx|poetry|conda)\b.*?\b(?:install|sync|add)\b(.*)", line)
-        if not command:
-            continue
-        words = re.split(r"\s*(?:&&|\|\||[;|>])", command[1])[0].replace('"', "").replace("'", "").split()
-        skip = False
-        for before, word in zip(["", *words], words):
-            skip = before in ("-r", "--requirement")
-            if skip or word.startswith("-") or NAMED.fullmatch(word) or word in ("then", "\\"):
-                continue
-            if re.split(r"[=<>~!]", word)[0] not in TOOLS:
-                raise Odd(f"installs {word!r}: {line.strip()[:90]}")
     return found
 
 
-def starts(on: str) -> list[str] | bool:
-    """False: not for pull requests. True: for every one. Else the paths it is for."""
-    first, block = on.split("\n", 1)
-    events = re.findall(r"\w+", first) if first else re.findall(r"^  (\w+):", block, re.M)
-    if "pull_request_target" in events:
-        raise Odd("pull_request_target")
-    if "pull_request" not in events:
-        return False
-    if first:
-        return True
-    own = re.search(r"^  pull_request:([^\n]*)\n((?: {3,}[^\n]*\n|\s*\n)*)", block + "\n", re.M)
-    if own[1].strip():
-        raise Odd(f"pull_request:{own[1]}")
-    keys = dict(re.findall(r"^    ([\w-]+):([^\n]*\n(?: {5,}[^\n]*\n|\s*\n)*)", own[2], re.M))
-    if set(keys) - {"types", "branches", "paths"}:
-        raise Odd(f"a filter nobody has looked at: {sorted(set(keys) - {'types', 'branches', 'paths'})}")
-    if "types" in keys and not {"opened", "synchronize", "reopened"} <= set(re.findall(r"\w+", keys["types"])):
-        raise Odd("not for every new commit")
-    if "branches" in keys and re.findall(r"[^\s\[\],\"'-]+", keys["branches"]) != ["main"]:
-        raise Odd("not for main alone")
-    if "paths" not in keys:
-        return True
-    lines = [line.strip() for line in keys["paths"].splitlines() if line.strip()]
-    paths = [re.fullmatch(r"- ([\"']?)([^\"'!\s][^\"'\s]*)\1", line) for line in lines]
-    if not paths or not all(paths):
-        raise Odd(f"paths that are not a plain list: {[line for line, path in zip(lines, paths) if not path][:2]}")
-    return [path[2] for path in paths]
+def commands(jobs: list[str]) -> tuple[list[str], list[str]]:
+    """The command lines of every plain `run:`, and all the other lines."""
+    run, rest, at = [], [], 0
+    while at < len(jobs):
+        line, at = jobs[at], at + 1
+        key = re.fullmatch(r"( +(?:- )?)run: (\S.*)", line)
+        if not key:
+            rest.append(line)
+            continue
+        below = at
+        while below < len(jobs) and len(jobs[below]) - len(jobs[below].lstrip(" ")) > len(key[1]):
+            below += 1
+        body, at = jobs[at:below], below
+        if key[2] == "|":
+            whole = re.sub(r" \\\n +", " ", "\n".join(body))
+            run += [one.strip(" ") for one in whole.split("\n")]
+        elif body or key[2][0] in "|>\"'&*!%@`[{":
+            rest += [line, *body]  # folded, quoted, or going on below: not the plain form
+        else:
+            run.append(key[2])
+    return run, rest
+
+
+def installs(found: dict[str, list[str]]) -> set[str]:
+    """The worker's lists that are named; Odd for an installer that is used in any other way than the one."""
+    run, rest = commands(found["jobs"])
+    rest += [line for key, lines in found.items() if key not in ("jobs", "on") for line in lines]
+    for line in run:
+        if INSTALLER.search(line) and not INSTALL.fullmatch(line):
+            raise Odd(f"installs in another way: {line[:100]!r}")
+    for line in rest:
+        if INSTALLER.search(line):
+            raise Odd(f"an installer outside a plain run: {line.strip()[:100]!r}")
+    text = "\n".join([*run, *rest])
+    names = set(A_LIST.findall(text)) - {path.rsplit("/", 1)[-1] for path in OTHERS}
+    if names - LISTS:
+        raise Odd(f"a list nobody knows: {sorted(names - LISTS)}")
+    return {f"worker/{name}" for name in names}
+
+
+def events(on: list[str]) -> dict[str, list[str]]:
+    if on[0] != "on:":
+        raise Odd(f"started in another way: {on[0]!r}")
+    found: dict[str, list[str]] = {}
+    for line in on[1:]:
+        if line.startswith("    ") and found:
+            found[event[1]].append(line)
+            continue
+        event = EVENT.fullmatch(line)
+        if not event or event[1] in found:
+            raise Odd(f"started in another way: {line!r}")
+        found[event[1]] = []
+    return found
+
+
+def pull_request(lines: list[str]) -> list[str] | None:
+    """The paths it is for, or None when it is for every pull request to main."""
+    seen: list[str] = []
+    paths: list[str] | None = None
+    for line in lines:
+        types, path = TYPES.fullmatch(line), PATH.fullmatch(line)
+        if path and seen and seen[-1] == "paths":
+            paths.append(path[1])
+            continue
+        key = "types" if types else {"    branches: [main]": "branches", "    paths:": "paths"}.get(line)
+        if key is None or key in seen:
+            raise Odd(f"pull_request in another way: {line!r}")
+        if types and not {"opened", "synchronize", "reopened"} <= set(types[1].split(", ")):
+            raise Odd("not for every new commit")
+        seen.append(key)
+        paths = [] if key == "paths" else paths
+    if paths == []:
+        raise Odd("paths: with nothing below")
+    return paths
 
 
 def verdict(name: str, flows: dict[str, str]) -> str | None:
     """What is wrong with this workflow; '' when nothing is, and None when it does not install the worker's packages."""
     def lists(one: str, seen: tuple[str, ...] = ()) -> set[str]:
-        jobs = split(flows[one])[1]
-        found = installs(jobs)
-        for called in re.findall(r"uses:\s*[\"']?\./\.github/workflows/([^\s\"'@]+)", jobs):
-            if called not in flows:
-                raise Odd(f"calls {called}, which is not there")
-            if called not in seen:
-                found |= lists(called, (*seen, one))
-        if re.search(r"uses:\s*[\"']?\./(?!\.github/workflows/)", jobs):
-            raise Odd("an action of our own, which may install anything")
-        return found
+        found = parts(flows[one])
+        used = installs(found)
+        for line in found["jobs"]:
+            if not re.match(r" +(?:- )?[\"']?uses[\"']? *:|.*[{,] *[\"']?uses[\"']? *:", line):
+                continue
+            plain = re.fullmatch(r" +(?:- )?uses: ([\w./@-]+)(?: +#.*)?", line)
+            if not plain:
+                raise Odd(f"uses in another way: {line.strip()!r}")
+            called = plain[1].removeprefix("./.github/workflows/")
+            if plain[1].startswith(".") and called not in flows or plain[1].lower().startswith("ternedal/modelrig/"):
+                raise Odd(f"an action of our own, or a workflow that is not there: {plain[1]}")
+            if called in flows and called not in seen:
+                used |= lists(called, (*seen, one))
+        return used
     try:
-        used, when = lists(name), starts(split(flows[name])[0])
+        used = lists(name)
+        if not used:
+            return None
+        on = parts(flows[name])["on"]
+        if name in ELSEWHERE:
+            return "" if "\n".join(on).startswith("on:\n" + ELSEWHERE[name]) and set(events(on)) == {"push", "workflow_dispatch"} else \
+                "is no longer started as it is written here"
+        when = events(on)
+        if "pull_request" not in when:
+            return "" if set(when) == {"workflow_call"} else "installs the packages, and no pull request starts it"
+        paths = pull_request(when["pull_request"])
     except Odd as why:
-        return f"not recognised: {why}"
-    if not used:
-        return None
-    if when is False:
-        called_only = "workflow_call" in split(flows[name])[0] and not re.search(r"^  (?:push|schedule):", split(flows[name])[0], re.M)
-        return "" if called_only or name in ELSEWHERE else "installs the packages, and no pull request starts it"
-    missing = [] if when is True else [one for one in sorted(used) if not {one, "worker/**", "worker/requirements*.txt"} & set(when)]
+        return f"not the one way: {why}"
+    missing = [] if paths is None else [one for one in sorted(used) if not {one, *COVERS} & set(paths)]
     return f"does not run for {missing}" if missing else ""
 
 
 # --- the rule, tried with what it has to see ----------------------------------------------
-GOOD = """on:
+GOOD = """name: x
+on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
     branches: [main]
@@ -146,73 +209,135 @@ jobs:
   a:
     steps:
       - run: pip install -q -r worker/requirements.txt --break-system-packages
+      - run: python3 tests/x.py
 """
-BARE = GOOD.replace('      - "worker/requirements.txt"\n', "")
+LINE = '      - "worker/requirements.txt"\n'
+BARE = GOOD.replace(LINE, "")
+NOT_RUN = "does not run for ['worker/requirements.txt']"
+COMMAND = "pip install -q -r worker/requirements.txt --break-system-packages"
 
 
 def said(flow: str, **others: str) -> str | None:
     return verdict("x.yml", {"x.yml": flow, **{f"{name}.yml": text for name, text in others.items()}})
 
 
+def odd(flow: str, **others: str) -> bool:
+    return (said(flow, **others) or "").startswith("not the one way")
+
+
+def block(*lines: str, mark: str = "|") -> str:
+    return mark + "".join(f"\n          {line}" for line in lines)
+
+
 check(said(GOOD) == "", "a workflow that has the list in its paths is good")
-check(said(BARE) == "does not run for ['worker/requirements.txt']", "one that leaves it out is seen")
+check(said(BARE) == NOT_RUN, "one that leaves it out is seen")
 check(said(BARE.replace("-r worker/requirements.txt", "ruff==1.2")) is None, "one that installs a tool alone is none of ours")
-for path in ("worker/**", "worker/requirements*.txt"):
-    check(said(GOOD.replace('"worker/requirements.txt"', f'"{path}"')) == "", f"{path} takes it in")
+for path in sorted(COVERS):
+    check(said(GOOD.replace(LINE, f'      - "{path}"\n')) == "", f"{path} takes it in")
 for path in ("worker/*", "**/requirements.txt", "worker/app/**", "requirements.txt"):
-    check(said(GOOD.replace('"worker/requirements.txt"', f'"{path}"')), f"{path} is not one of the forms that are known to")
-INSTALL = "pip install -q -r worker/requirements.txt --break-system-packages"
+    check(said(GOOD.replace(LINE, f'      - "{path}"\n')), f"{path} is not one of the forms that are known to")
 for what, command in {
-    "over two lines": "|\n          pip install -q \\\n            -r worker/requirements.txt",
-    "over two lines in PowerShell": "|\n          python -m pip install `\n            -r worker\\requirements.txt",
+    "in a block": block("echo hej", COMMAND),
+    "over two lines": block("python -m pip install -q \\", "  -r worker/requirements.txt"),
+    "by the Python of a venv": block('& "$env:RUNNER_TEMP\\venv\\Scripts\\python.exe" -m pip install -r worker\\requirements.txt'),
+    "by a script that is given the list": "python scripts/setup.py --list worker/requirements.txt",
+}.items():
+    check(said(BARE.replace(COMMAND, command)) == NOT_RUN, f"installed {what}: seen")
+check(said(BARE.replace(COMMAND, "pip install -r worker/requirements.txt -r worker/requirements-release-voice.txt")) ==
+      "does not run for ['worker/requirements-release-voice.txt', 'worker/requirements.txt']", "each list is looked for")
+for what, command in {
+    "by name": "pip install fastapi==0.169.1",
+    "from a variable": 'pip install -r "$LIST"',
+    "from a variable, the long way": 'pip install --requirement="$LIST"',
+    "from an expression": "pip install -r ${{ vars.LIST }}",
+    "by name after a tool, on one line": "pip install wheel && pip install fastapi",
+    "by name after a tool, on two lines": block("pip install wheel", "pip install fastapi"),
+    "by name after a semicolon": "pip install wheel; pip install fastapi",
+    "folded": block("pip install", "fastapi", mark=">"),
+    "folded, after a tool": block("pip install wheel", "fastapi", mark=">-"),
+    "on a line that goes on below": "pip install wheel\n          fastapi",
+    "in quotes": '"pip install wheel"',
+    "under an anchor": "&again pip install wheel",
+    "over two lines in PowerShell": block("python -m pip install wheel `", "fastapi"),
+    "over two lines, by name": block("pip install wheel \\", "  fastapi"),
+    "with a break between the program and its word": block("python -m pip \\", "  install fastapi"),
+    "through xargs": "echo fastapi | xargs pip install",
+    "behind a # that is no comment": "echo a#b; pip install fastapi",
     "from the worker's folder": "pip install -r requirements.txt\n        working-directory: worker",
     "after a cd": "cd worker && pip install -r ./requirements.txt",
-    "with the long flag": "pip install --requirement=worker/requirements.txt",
-    "by another program": "uv pip sync worker/requirements.txt",
-    "through a variable": "echo worker/requirements.txt > list",
-    "by a script that is given it": "python scripts/setup.py --list worker/requirements.txt",
+    "as a folder": "pip install ./worker",
+    "editable": "pip install -e worker",
+    "from a pattern": "pip install -r worker/requirements*.txt",
+    "from a list that is not there": "pip install -r worker/requirements-new.txt",
+    "by another version": "pip3.13 install fastapi",
+    "by uv": "uv pip sync worker/requirements.txt",
+    "by pipx": "pipx install fastapi",
+    "inside Python": "python -c \"import subprocess; subprocess.run(['pip', 'install', 'fastapi'])\"",
 }.items():
-    check(said(BARE.replace(INSTALL, command)) == "does not run for ['worker/requirements.txt']", f"installed {what}: seen")
-for what, command in {"by name": "pip install fastapi==0.169.1", "by name on the next line": "|\n          pip install \\\n            fastapi",
-                      "from a variable": "pip install -r $LIST $MORE", "as a folder": "pip install ./worker", "by uv": "uv add fastapi",
-                      "from a pattern": "pip install -r worker/requirements*.txt", "from a list that is not there": "pip install -r worker/requirements-new.txt"}.items():
-    check((said(BARE.replace(INSTALL, command)) or "").startswith("not recognised"), f"installed {what}: not recognised, and so a fault")
-check(said(BARE.replace(INSTALL, INSTALL + "\n      - run: pip install -r worker/requirements-release-voice.txt")) ==
-      "does not run for ['worker/requirements-release-voice.txt', 'worker/requirements.txt']", "each list is looked for")
-CALLED = "on:\n  workflow_call:\n\njobs:\n  b:\n    steps:\n      - run: pip install -r worker/requirements.txt\n"
+    check(odd(BARE.replace(COMMAND, command)), f"installed {what}: a fault")
+STEP = "      - run: " + COMMAND + "\n"
+for what, step in {
+    "a step on one line": "      - {run: pip install wheel}\n",
+    "a quoted key": '      - "run": pip install wheel\n',
+    "a command below its key": "      - run:\n          pip install wheel\n",
+    "an input of an action": "      - uses: a/b@c\n        with:\n          pip-install: fastapi\n",
+    "an action of our own": "      - uses: ./tools/setup\n",
+    "an action of our own, quoted": '      - uses: "./tools/setup"\n',
+    "an action of our own, by its whole name": "      - uses: Ternedal/ModelRig/tools/setup@main\n",
+    "an action below its key": "      - uses:\n          ./tools/setup\n",
+}.items():
+    check(odd(BARE.replace(STEP, step)), f"{what}: a fault")
+check(odd(BARE.replace("jobs:", "env:\n  HOW: pip install\njobs:")), "an installer in a variable: a fault")
+
+CALLED = "on:\n  workflow_call:\n\njobs:\n  b:\n    steps:\n" + STEP
 CALLS = BARE[:BARE.index("    steps:")] + "    uses: ./.github/workflows/y.yml\n"
-check(said(CALLS, y=CALLED) == "does not run for ['worker/requirements.txt']", "one that calls a workflow that installs them is seen")
-check((said(CALLS) or "").startswith("not recognised"), "and one that calls a workflow that is not there")
-check((said(BARE.replace("- run: " + INSTALL, "- uses: ./tools/setup")) or "").startswith("not recognised"), "an action of our own is a fault")
+check(said(CALLS, y=CALLED) == NOT_RUN, "one that calls a workflow that installs them is seen")
+check(odd(CALLS), "and one that calls a workflow that is not there")
 check(verdict("y.yml", {"y.yml": CALLED}) == "", "one that is only called is its callers' matter")
 
-PATHS = '    paths:\n      - "worker/app/x.py"\n      - "worker/requirements.txt"\n'
-for what, flow in {
-    "a negative path after a good one": GOOD.replace('"worker/requirements.txt"', '"worker/**"\n      - "!worker/requirements.txt"'),
-    "paths-ignore": GOOD.replace("    paths:", "    paths-ignore:"),
-    "paths on one line": GOOD.replace(PATHS, '    paths: ["worker/requirements.txt"]\n'),
-    "types without new commits": GOOD.replace("opened, synchronize, reopened, closed", "opened"),
-    "another branch": GOOD.replace("[main]", "[main, next]"),
-    "branches-ignore": GOOD.replace("    branches: [main]", "    branches-ignore: [main]"),
-    "pull_request_target": GOOD.replace("  pull_request:", "  pull_request_target:"),
-    "a pull_request on one line": GOOD.replace("  pull_request:\n", "  pull_request: {}\n", 1),
+PATHS = '    paths:\n      - "worker/app/x.py"\n' + LINE
+ON = GOOD[GOOD.index("on:"):GOOD.index("jobs:")]
+for what, on in {
+    "a negative path after a good one": ON.replace(LINE, '      - "worker/**"\n      - "!worker/requirements.txt"\n'),
+    "paths-ignore": ON.replace("    paths:", "    paths-ignore:"),
+    "paths on one line": ON.replace(PATHS, '    paths: ["worker/requirements.txt"]\n'),
+    "paths twice": ON.replace(PATHS, PATHS + '    paths:\n      - "worker/app/x.py"\n'),
+    "paths with nothing below": ON.replace(PATHS, "    paths:\n"),
+    "a path without quotes": ON.replace(LINE, "      - worker/requirements.txt\n"),
+    "types without new commits": ON.replace("opened, synchronize, reopened, closed", "opened"),
+    "another branch": ON.replace("[main]", "[next]"),
+    "a branch whose name begins as main does": ON.replace("[main]", "[main-]"),
+    "branches as a list": ON.replace("    branches: [main]\n", "    branches:\n      - main\n"),
+    "branches-ignore": ON.replace("    branches: [main]", "    branches-ignore: [main]"),
+    "a key nobody knows": ON.replace("    branches: [main]\n", "    branches: [main]\n    labels: [x]\n"),
+    "filters set further in": ON.replace("\n    ", "\n      "),
+    "paths set further in": ON.replace("    paths:", "      paths:"),
+    "the whole on one line": 'on: {pull_request: {paths: ["worker/app/x.py"]}}\n',
+    "events on one line": "on: [push, pull_request]\n",
+    "pull_request on one line": 'on:\n  pull_request: {paths: ["worker/app/x.py"]}\n',
+    "pull_request twice": ON + "  pull_request:\n",
+    "pull_request_target": ON.replace("  pull_request:", "  pull_request_target:"),
+    "on: in quotes": ON.replace("on:", '"on":', 1),
+    "on: twice": ON + ON,
+    "an anchor": ON.replace("  pull_request:", "  pull_request: &a"),
 }.items():
-    check((said(flow) or "").startswith("not recognised"), f"{what}: a fault")
+    check(on != ON and odd(GOOD.replace(ON, on)), f"{what}: a fault")
+check(odd(GOOD + "on:\n  push:\n"), "on: once more after the jobs: a fault")
 check(said(GOOD.replace(PATHS, "")) == "", "without paths it runs each time")
-check(said("on: [push, pull_request]\n\n" + GOOD[GOOD.index("jobs:"):]) == "", "also when that is written on one line")
-for flow in ("on: push\n\n" + GOOD[GOOD.index("jobs:"):], GOOD.replace("  pull_request:\n    types: [opened, synchronize, reopened, closed]\n", "  push:\n")):
-    check(said(flow) == "installs the packages, and no pull request starts it", "a workflow for pushes alone is not taken for one that runs each time")
+check(said(GOOD.replace(ON, "on:\n  push:\n")) == "installs the packages, and no pull request starts it", "pushes alone are not each pull request")
+check(said(GOOD.replace(ON, "on:\n  workflow_call:\n  push:\n")) == "installs the packages, and no pull request starts it", "nor are pushes and a caller")
 
 # --- every workflow there is ---------------------------------------------------------------
 files = [path for path in sorted((ROOT / ".github/workflows").iterdir()) if path.is_file()]
 check(all(path.suffix in (".yml", ".yaml") for path in files), "there is nothing but workflows in the folder")
-flows = {path.name: code_of(path) for path in files}
+flows = {path.name: path.read_text(encoding="utf-8") for path in files}
 verdicts = {name: verdict(name, flows) for name in flows}
 for name, why in verdicts.items():
     if why is not None:
-        check(not why, f"{name}: {why or ('started by ' + ELSEWHERE[name] if name in ELSEWHERE else 'runs when its packages change, or its callers do')}")
-check({"t038-operator-router.yml", "t038-home-rig-runtime.yml", "ci.yml", "trial-kit.yml", *ELSEWHERE} <= {name for name, why in verdicts.items() if why is not None},
-      f"{sum(why is not None for why in verdicts.values())} workflows install the packages, and those that are known to are among them")
+        check(not why, f"{name}: {why or ('started by a tag' if name in ELSEWHERE else 'runs when its packages change, or its callers do')}")
+there = {name for name, why in verdicts.items() if why is not None}
+check(there == KNOWN, f"the workflows that install the packages are the {len(KNOWN)} that are written here"
+      + "".join(f"; {name} is {what}" for what, names in (("new", there - KNOWN), ("gone", KNOWN - there)) for name in sorted(names)))
 
 print(f"\n===== DEPENDENCY TRIGGERS: {passed} passed, {failed} failed =====")
 sys.exit(1 if failed else 0)
