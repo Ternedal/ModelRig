@@ -29,6 +29,7 @@ BIN = os.environ.get("MODELRIG_BIN", "/tmp/modelrig-server")
 MODEL = "qwen2.5-coder:7b"
 TASK = "/api/v1/experimental/agent3/task"
 RUNS = "/api/v1/experimental/agent3/runs"
+CONFIRM = {"step_id": "1", "digest": "a" * 64, "decision": "approve"}  # the backend looks at it first, and refuses less than this
 ASKED = "Vis riggens status for projekt Solsikke"
 
 passed = failed = 0
@@ -164,7 +165,7 @@ def journey(rig, folder):
                  ("POST", f"{RUNS}/%s/resume"), ("POST", f"{RUNS}/%s/confirm"), ("POST", f"{RUNS}/%s/replan-preview"), ("POST", f"{RUNS}/%s/answer-preview")]
         wrong = []
         for method, door in doors:
-            one, none = (rig.got(method, door % which, token, None if method == "GET" else {}, headers) for which in (run, "nothing"))
+            one, none = (rig.got(method, door % which, token, None if method == "GET" else CONFIRM if door.endswith("confirm") else {}, headers) for which in (run, "nothing"))
             if one != none or one[0] != 404:
                 wrong.append((method, door, one, none))
         return wrong
