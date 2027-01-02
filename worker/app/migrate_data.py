@@ -84,7 +84,7 @@ def _persons(apply: bool, keep: bool, settled: bool = False) -> int:
     """The persons, by another rule than the rest: which file is newer says nothing of which has the right ones. So one that
     is in the data root is never replaced, and of several that differ none is chosen. Returns how many there are that a
     person has to see to."""
-    from .person_registry import PERSONS_STORE_ENV, NotMoved, TwoRegistries, move, not_done, old_ones, publish, settle, take_home, registry_path, unmoved, unseen
+    from .person_registry import PERSONS_STORE_ENV, NotMoved, TwoRegistries, move, no_move_meanwhile, not_done, old_ones, publish, settle, take_home, registry_path, unmoved, unseen
 
     home, old = registry_path(), {}
     if begun := not_done():
@@ -135,7 +135,8 @@ def _persons(apply: bool, keep: bool, settled: bool = False) -> int:
             continue
         try:
             if keep:
-                publish(src, content)
+                with no_move_meanwhile():  # as a move: a backup that looks for the persons must not miss them because they came
+                    publish(src, content)
             else:
                 move(src)
         except NotMoved as why:

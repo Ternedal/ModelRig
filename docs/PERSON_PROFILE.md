@@ -127,8 +127,9 @@ der to, der er forskellige (`CONFLICT`), og kun du kan vælge:
 | Den i datamappen | Flyt den i den gamle mappe væk, og kør `app.migrate_data --apply`. Siger den, at der ikke er noget at finde i den gamle mappe, så kontrollér, at mappen er den rigtige og ikke et drev, der er væk, og kør `app.migrate_data --apply --settled` |
 
 Slår en flytning fejl, fordi noget er låst eller ikke kan skrives, husker
-datamappen stadig, hvor personerne er. Kun hvis selve notatet ikke kunne skrives,
-gør den ikke.
+datamappen stadig, hvor personerne er. Den husker det ikke, hvis selve
+notatet ikke kunne skrives, eller hvis en anden flytning eller en backup var i
+gang og holdt på låsen. Så afvises starten; prøv igen fra samme mappe.
 
 Når flytningen er færdig, kan den gamle mappe slettes. Sletter du den før, skal det
 også afsluttes med `--settled`. Kun en flytning ad gangen; en anden bliver afvist.

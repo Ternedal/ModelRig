@@ -998,9 +998,9 @@ class Home(unittest.TestCase):
                         ask(archive, force=True)
 
     def test_a_backup_while_persons_are_moved_has_them_or_says_so(self):
-        """The other tries at every moment the backup looks for something: a move, or an older version that saves."""
+        """The other tries at every moment the backup looks for something: a move, the tool's copy, or an older version that saves."""
         import threading
-        what = {"move": lambda: take_home(), "save": lambda: self.older.create_person("B")}
+        what = {"move": lambda: take_home(), "copy": lambda: migrate_data.run(True, True), "save": lambda: self.older.create_person("B")}
         tried = 0
         for name, act in what.items():
             for place in ("old folder", "data root, and not done", "data root"):
@@ -1052,7 +1052,7 @@ class Home(unittest.TestCase):
                             patch.stop()
                     with self.subTest(f"{name}, {place}, {at}"):
                         manifest = backup._read_manifest(archive)
-                        whole = DEFAULT_STORE in manifest["files"] and (name == "move" or late)
+                        whole = DEFAULT_STORE in manifest["files"] and (name != "save" or late)
                         self.assertTrue(whole or manifest["left_out"] == [DEFAULT_STORE], manifest)
                         tried += len(moments) >= at
         self.assertGreater(tried, 20)
