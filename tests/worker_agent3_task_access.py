@@ -299,11 +299,11 @@ class Access(unittest.TestCase):
                 while True:
                     page = self.listed(who, limit=limit, **({"before": before} if before else {}))
                     self.assertLessEqual(len(page["tasks"]), limit)
-                    seen += [task["task_id"] for task in page["tasks"]]
-                    if before is None:  # meanwhile: an old one changes, and the order stays
+                    seen, before = seen + [task["task_id"] for task in page["tasks"]], page["next_before"]
+                    self.assertEqual(before is None, len(seen) == len(may), (who, limit))  # and no page too many
+                    if len(seen) <= limit:  # meanwhile: an old one changes, and the order stays
                         self.rig.store.event(runs[0], "later", {})
                         self.rig.store.save(self.rig.store.load(runs[0]))
-                    before = page["next_before"]
                     if before is None:
                         break
                 self.assertEqual(seen, may[::-1], (who, limit))
@@ -321,6 +321,7 @@ class Access(unittest.TestCase):
             self.ask("POST", f"/plans/{plan}/start", PHONE)
         own = AgentRun(request=TurnRequest(message="status"), route=RoutePlan(RouteKind.DIRECT_RIG, "test", False, True, False, False), steps=[])
         self.rig.store.save_with_event(own, "run_created", DEVELOPERS)
+        self.rig.store.event(own.id, "task_surface_bound", {})  # whose it is not decides, whatever its history says
         self.assertEqual(len(self.rig.store.recent(200)), 3)
         for who in (PHONE, PC_ALL):
             self.assertEqual([task["task_id"] for task in self.listed(who)["tasks"]], [known])
