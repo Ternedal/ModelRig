@@ -36,7 +36,7 @@ internal class StreamedTurn {
 
     private fun soFar(): Answer {
         val said = text.toString()
-        return Answer(said, source, ragSources, person.takeIf { said.isNotEmpty() && source == ChatResult.Source.LOCAL })
+        return Answer(said, source, ragSources, person.takeIf { said.isNotBlank() && source == ChatResult.Source.LOCAL })
     }
 
     /** Runs [update] with what has arrived, unless the turn is over. UI thread, as [end]. */

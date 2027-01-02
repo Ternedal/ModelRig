@@ -92,9 +92,11 @@ data class ToolTurn(
     val refusal: JsonElement? = null,
     // U4-P4c: who answered. Raw for the same reason; [AnsweredBy] reads it.
     val person: JsonElement? = null,
+    // Whose words the answer is: "local" or "cloud".
+    val origin: JsonElement? = null,
 ) {
-    /** Who answered, as the bubble shows it; null when the rig names nobody. */
-    fun answeredBy(): String? = AnsweredBy.of(person)
+    /** Who answered, as the bubble shows it; null when the rig names nobody, and for the cloud. */
+    fun answeredBy(): String? = AnsweredBy.ofTools(person, origin)
 
     /** The well-formed timer actions of this answer; anything off the contract is dropped. */
     fun clientActions(): List<DesktopTimerAction> = DesktopClientActions.parse(client_actions)

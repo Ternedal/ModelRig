@@ -10,6 +10,7 @@ import dk.ternedal.modelrig.desktop.MessageBubble
 import dk.ternedal.modelrig.desktop.StreamedTurn
 import dk.ternedal.modelrig.desktop.UiMessage
 import dk.ternedal.modelrig.desktop.UiThreadScene
+import dk.ternedal.modelrig.desktop.toolsReplySource
 import androidx.compose.ui.semantics.SemanticsProperties
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -91,6 +92,8 @@ class AnsweredByTest {
         turn.answeredBy(name)
         turn.cite(listOf("a.pdf"))
         assertNull(shown())
+        turn.arrive(ChatResult.Source.LOCAL, " \n")
+        assertNull(shown(), "nothing is said yet")
         turn.arrive(ChatResult.Source.LOCAL, "Hej")
         assertEquals(name, shown())
     }
@@ -115,10 +118,26 @@ class AnsweredByTest {
 
     @Test
     fun toolsNameThePerson() {
-        fun turn(person: String) = Json.decodeFromString<ToolTurn>("""{"status":"answer","answer":"Hej","person":$person}""")
+        fun turn(person: String, origin: String = ""","origin":"local"""") = Json.decodeFromString<ToolTurn>("""{"status":"answer","answer":"Hej"$origin,"person":$person}""")
         assertEquals(name, turn(freja).answeredBy())
         for (other in listOf("null", "[]", "\"Freja\"", "{}", """{"display_name":null,"person_revision":7}""")) assertNull(turn(other).answeredBy(), other)
-        assertNull(ToolTurn(answer = "Hej").answeredBy(), "an older rig")
+        assertNull(ToolTurn(answer = "Hej").answeredBy(), "a rig that names nobody")
+        // A rig from before U4-P4a names the chosen person whoever wrote the words (P2.1 on #2829).
+        for (origin in listOf(""","origin":"cloud"""", "", ""","origin":null""", ""","origin":["local"]""")) assertNull(turn(freja, origin).answeredBy(), origin)
+    }
+
+    /** Off the wire, through the client and into the bubble: an older rig, the cloud and then the rig itself. */
+    @Test
+    fun aToolAnswerFromTheCloudIsNotHers() {
+        fun bubble(origin: String, status: String = "answer") =
+            Fake("""{"result":{"status":"$status","answer":"Hej","summary":"Slet noten","origin":"$origin","person":$freja}}""" + "\n").use { rig ->
+                val turn = ToolsClient(rig.base, null).toolsChatStream("Hej", "m", emptyList(), null)
+                texts(UiMessage("assistant", turn.answer, toolsReplySource(), person = turn.answeredBy()))
+            }
+        for (status in listOf("answer", "confirmation_required")) {
+            assertTrue(bubble("cloud", status).none { "Freja" in it }, status)
+            assertTrue("◈ $name" in bubble("local", status), status)
+        }
     }
 
     @Test
@@ -128,6 +147,7 @@ class AnsweredByTest {
         assertEquals("valgt person · r1", AnsweredBy.of("p/r1", null), "the name is too long for a header")
         assertEquals("valgt person · r1", AnsweredBy.of("p/r1", "%ZZ"), "not a name")
         assertNull(AnsweredBy.of(null, "Freja"))
+        assertEquals("A B C · r1", AnsweredBy.label("A\u2028B\u2029C", "r1"), "one line")
     }
 
     private fun texts(m: UiMessage): List<String> {
