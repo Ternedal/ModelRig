@@ -51,6 +51,32 @@ class ChatDraftTest {
         assertEquals("rig", draft.mode("cloud", hasRig = true, hasCloud = true))
     }
 
+    /** P2.1 on #2824: written in a conversation that another device deleted meanwhile. */
+    @Test
+    fun itGoesOnToTheOneItWasWrittenFor() {
+        draft.leave(1, "rig", "m1")
+        val new = draft.goOn()
+        assertEquals(listOf("t", "p", true, null), listOf(new.text, new.picture, new.documents, new.documentSource))
+        assertTrue(new.returnTo(null))
+        assertEquals("the stored choice is the cloud", "rig", new.mode("cloud", hasRig = true, hasCloud = true))
+        assertEquals("m1", new.model("standard"))
+        assertFalse(new.held)
+
+        draft.text = "skrevet for sent" // the chat that is left still holds the old one
+        assertEquals("t", new.text)
+    }
+
+    @Test
+    fun andAsksWhenThatIsNotKnownOrGone() {
+        draft.leave(1, null, null) // the conversation was not read yet
+        assertTrue(draft.goOn().apply { returnTo(null); mode("cloud", hasRig = true, hasCloud = true) }.held)
+        draft.leave(1, "rig", "m1")
+        assertTrue(draft.goOn().apply { returnTo(null); mode("rig", hasRig = false, hasCloud = true) }.held)
+        draft.leave(1, "rig", "m1")
+        draft.hold()
+        assertTrue("a question not answered yet", draft.goOn().held)
+    }
+
     /** The saved conversation is read after the choice was made; the choice is newer. */
     @Test
     fun aChoiceMadeBeforeItWasReadIsNotOverruled() {

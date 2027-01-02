@@ -112,7 +112,7 @@ fun AppUi(
         var screen by remember { mutableStateOf(Screen.Splash) }
         // conversation to open in ChatScreen; null = start fresh / latest
         var openConvId by remember { mutableStateOf(db.latestConversationId()) }
-        val draft = remember { ChatDraft() }
+        var draft by remember { mutableStateOf(ChatDraft()) }
         val place = remember { dk.ternedal.modelrig.ui.chat.ChatPlace() }
         // Et scannet link lever her, så det overlever navigationen tilbage
         // fra skanneren til parringskortet.
@@ -187,7 +187,7 @@ fun AppUi(
                 )
                 Screen.Chat -> ChatAndPanes(
                     store, db, openConvId, draft, place,
-                    onConversation = { openConvId = it },
+                    onConversation = { id, itsDraft -> openConvId = id; draft = itsDraft },
                     onScreen = { screen = it },
                 ) { leading ->
                     ChatScreen(
@@ -261,7 +261,7 @@ private fun ChatAndPanes(
     openConvId: Long?,
     draft: ChatDraft,
     place: dk.ternedal.modelrig.ui.chat.ChatPlace,
-    onConversation: (Long?) -> Unit,
+    onConversation: (Long?, ChatDraft) -> Unit,
     onScreen: (Screen) -> Unit,
     chat: @Composable (Leading?) -> Unit,
 ) {
@@ -298,9 +298,9 @@ private fun ChatAndPanes(
     // what was going on in the first one is left there.
     val openFromList: (Long?) -> Unit = { id ->
         if (panes == Panes.RAIL) listOpen = false
-        if (id != openConvId) { draft.clear(); onConversation(id); chatNumber++ }
+        if (id != openConvId) { onConversation(id, ChatDraft()); chatNumber++ }
         // The same one: it may have got more from another device. Not under an answer on its way.
-        else if (id != null && !place.busy) { place.leave(); chatNumber++ }
+        else if (id != null && !place.atWork()) { place.leave(); chatNumber++ }
     }
     val list: @Composable () -> Unit = {
         ConversationsScreen(
@@ -309,9 +309,9 @@ private fun ChatAndPanes(
             activeConvId = openConvId,
             onOpen = { openFromList(it) },
             onNew = { openFromList(null) },
-            onActiveDeleted = { draft.clear(); onConversation(null); chatNumber++ },
+            onActiveDeleted = { onConversation(null, ChatDraft()); chatNumber++ },
             // Another device deleted it while one may be writing here: the words are kept.
-            onActiveGone = { draft.moveOn(); onConversation(null); chatNumber++ },
+            onActiveGone = { place.leave(); onConversation(null, draft.goOn()); chatNumber++ },
             onBack = { listOpen = false },
             pane = true,
         )
@@ -2594,12 +2594,11 @@ private fun ChatScreen(
     }
 
     // What stands beside the chat follows it.
-    val atWork = busy || voiceBusy || recording
     androidx.compose.runtime.SideEffect {
         place.hasRig = hasRig
         place.rigChosen = mode == "rig"
         place.cloudStepsIn = autoFallback && hasCloud
-        place.busy = atWork
+        place.atWork = { busy || voiceBusy || recording }
         place.leave = leave
     }
     Box(modifier.fillMaxSize()) {
@@ -3810,6 +3809,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     pull: (dk.ternedal.modelrig.logic.ConversationSync.Local) -> Unit = { local -> pullFromRig(store, local) },
     readList: () -> List<ChatDb.ConvMeta> = { db.listConversations() },
     onActiveGone: () -> Unit = onActiveDeleted, // deleted by another device, not here
+    lastMessage: (Long) -> String? = { db.lastMessage(it) },
     pane: Boolean = false, // beside the chat: it has no way back, and lives through many conversations
 ) {
     val context = LocalContext.current
@@ -3942,19 +3942,21 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
     val visible = history.visible()
 
     // -- Skaerm 7-hjaelpere: preview pr. samtale + tidsmaerker + grupper -----
-    var previewed by remember { mutableStateOf(mapOf<Long, Pair<Long, String>>()) }
+    var previews by remember { mutableStateOf(mapOf<Long, String>()) }
     LaunchedEffect(history.revision) {
         val snap = history.convos
-        val known = previewed
+        val known = previews
         val loaded = withContext(Dispatchers.IO) {
             snap.associate { meta ->
-                // Beside the chat this runs at every turn: only the one that changed is read.
-                known[meta.id]?.takeIf { it.first == meta.updatedAt }?.let { return@associate meta.id to it }
-                val last = runCatching { db.loadMessages(meta.id).lastOrNull()?.second }.getOrNull()
-                meta.id to (meta.updatedAt to (last?.let { dk.ternedal.modelrig.ui.chat.previewFromMarkdown(it).take(90) } ?: ""))
+                // All of them each time: nothing stored says for certain that a conversation is as it
+                // was (P2.2 on #2824). One that cannot be read keeps the line it had until the next.
+                meta.id to runCatching { lastMessage(meta.id) }.fold(
+                    { last -> last?.let { dk.ternedal.modelrig.ui.chat.previewFromMarkdown(it).take(90) } ?: "" },
+                    { known[meta.id] ?: "" },
+                )
             }
         }
-        previewed = loaded
+        previews = loaded
     }
     fun timeLabel(ts: Long): String {
         val cal = java.util.Calendar.getInstance()
@@ -3973,7 +3975,7 @@ internal fun ConversationsScreen( // internal: its test drives the real screen
         dk.ternedal.modelrig.ui.chat.ConvRowUi(
             id = c.id,
             title = c.title,
-            preview = previewed[c.id]?.second ?: "",
+            preview = previews[c.id] ?: "",
             match = history.match(c.id),
             timeLabel = timeLabel(c.updatedAt),
             cloud = c.source == "cloud" || c.cloudAnswered,
