@@ -3,6 +3,9 @@ package dk.ternedal.modelrig.ui
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -101,6 +104,13 @@ class TabletPanesTest {
     /** The question is only in the chat; the list shows the last line, which is the answer. */
     private fun chatIs(question: String) = until("the chat is \"$question\"") { count(question) == 1 }
 
+    /** In the list itself, once it is read: the open one's title is in the chat's bar too. */
+    private fun choose(title: String) {
+        val row = hasText(title) and hasAnyAncestor(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Samtaler"))
+        until("$title is in the list") { compose.onAllNodes(row).fetchSemanticsNodes().size == 1 }
+        compose.onNode(row).performClick()
+    }
+
     private fun open() {
         app = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).setup()
         chatIs("Hvor går turen hen?")
@@ -138,7 +148,7 @@ class TabletPanesTest {
         for (place in listOf("Dokumenter", "Opgaver", "Planer", "Modeller", "Rig-status", "Mere")) assertEquals(place, 1, count(place))
         assertFalse("no button for what is there", has("Åbn menu") || has("Vis samtaler"))
 
-        compose.onNodeWithText("Brygning").performClick()
+        choose("Brygning")
         chatIs("Hvor varmt?")
         assertEquals("the other one is gone from the chat", 0, count("Hvor går turen hen?"))
         assertTrue("and the list is still there", list)
@@ -148,7 +158,7 @@ class TabletPanesTest {
     fun theDraftStaysWithItsConversation() {
         open()
         compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("Kun til ferien")
-        compose.onNodeWithText("Brygning").performClick()
+        choose("Brygning")
         chatIs("Hvor varmt?")
         assertEquals(0, count("Kun til ferien"))
     }
@@ -162,8 +172,7 @@ class TabletPanesTest {
         val db = ChatDb(context)
         db.addMessage(db.latestConversationId()!!, "user", "Skrevet på telefonen")
         db.addMessage(db.latestConversationId()!!, "assistant", "Svaret på den") // the line in the list
-        // The title is in the chat's bar too; the list is to the left of it.
-        compose.onAllNodesWithText("Ferie")[0].performClick()
+        choose("Ferie")
         chatIs("Skrevet på telefonen")
         assertEquals(1, count("Mit udkast"))
         assertEquals("and how it was to be sent", 1, count("RAG · Til"))
@@ -201,7 +210,7 @@ class TabletPanesTest {
 
         compose.onNodeWithText("Samtaler").performClick() // the rail does the same
         until("both are in it") { count("Brygning") == 1 }
-        compose.onNodeWithText("Brygning").performClick()
+        choose("Brygning")
         chatIs("Hvor varmt?")
         assertFalse("it folds when one is chosen", list)
     }
