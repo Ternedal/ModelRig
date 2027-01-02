@@ -16,6 +16,7 @@ on:
       - "scripts/agent4_a4_18r_*"
       - "tests/workflow_agent4_a4_18r_*.py"
       - "docs/agent4/A4-18R_PHYSICAL_READ_PRODUCT.md"
+      - "worker/requirements.txt"
       - "CURRENT_STATE.md"
       - ".github/workflows/agent4-a4-18r-harness.yml"
   workflow_dispatch:

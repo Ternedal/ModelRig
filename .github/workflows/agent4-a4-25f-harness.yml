@@ -12,6 +12,7 @@ on:
       - "tests/workflow_agent4_a4_25f_*.py"
       - "docs/AGENT_4_A4_25_SERVER_SNAPSHOT_AUTHORITY.md"
       - "docs/agent4/A4-25F_PHYSICAL_QUALIFICATION_RUNBOOK.md"
+      - "worker/requirements.txt"
       - "CURRENT_STATE.md"
       - ".github/workflows/agent4-a4-25f-harness.yml"
   workflow_dispatch:
