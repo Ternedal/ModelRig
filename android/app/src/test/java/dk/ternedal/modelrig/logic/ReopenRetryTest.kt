@@ -32,7 +32,7 @@ class ReopenRetryTest {
         assertEquals("one restore", 1, Regex("""ReopenRetry\.restore\(""").findAll(ui).count())
         assertEquals("no second offer", 0, Regex("""ReopenRetry\.offers\(""").findAll(ui).count())
         // The bubble is an error bubble: it offers retry, and retry sends under the saved id.
-        assertTrue(ui.contains("onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,"))
+        assertTrue(ui.contains("onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(i == messages.lastIndex, m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,"))
         val rows = ui.indexOf("val rows = db.loadMessagesWithMedia(id) to db.isRigDeleted(id)")
         assertTrue("the metadata is read last", rows > 0 && ui.indexOf("db.conversationMeta(id)?.let { Triple(it, rows.first, rows.second) }") > rows)
     }
@@ -49,15 +49,18 @@ class ReopenRetryTest {
         assertEquals(null, ReopenRetry.retryId(null))
         assertEquals(null, ReopenRetry.retryId(""))
         assertEquals(null, ReopenRetry.retryId("not-a-uuid"))
-        assertTrue(ReopenRetry.canRetry(error = true, previousRole = "user", previousId = id))
-        assertFalse("not an error", ReopenRetry.canRetry(false, "user", id))
-        assertFalse("not after a message", ReopenRetry.canRetry(true, "assistant", id))
-        assertFalse("nothing before", ReopenRetry.canRetry(true, null, null))
-        assertFalse("no saved id", ReopenRetry.canRetry(true, "user", null))
-        assertFalse("no valid id", ReopenRetry.canRetry(true, "user", "x"))
+        assertTrue(ReopenRetry.canRetry(last = true, error = true, previousRole = "user", previousId = id))
+        assertFalse("not an earlier one", ReopenRetry.canRetry(last = false, error = true, previousRole = "user", previousId = id))
+        assertFalse("not an error", ReopenRetry.canRetry(true, false, "user", id))
+        assertFalse("not after a message", ReopenRetry.canRetry(true, true, "assistant", id))
+        assertFalse("nothing before", ReopenRetry.canRetry(true, true, null, null))
+        assertFalse("no saved id", ReopenRetry.canRetry(true, true, "user", null))
+        assertFalse("no valid id", ReopenRetry.canRetry(true, true, "user", "x"))
         // The retry itself: only the saved id, and nothing generated on the way.
         val ui = java.io.File("src/main/java/dk/ternedal/modelrig/ui/AppUi.kt").readText()
         val body = retryBody(ui)
+        // P2.2 on #2827: asked again when it is pressed, not only when the arrow is drawn.
+        assertTrue(body.contains("ReopenRetry.canRetry(i == messages.lastIndex, errMsg.error, userMsg.role, userMsg.clientMessageId)) return@retry"))
         assertTrue(body.contains("val userMessageId = dk.ternedal.modelrig.logic.ReopenRetry.retryId(userMsg.clientMessageId) ?: return@retry\n"))
         assertEquals("no fresh id in the retry", 0, Regex("""newMessageId\(\)""").findAll(body).count())
         // A statement that sets the id (not a named argument): the declaration only.

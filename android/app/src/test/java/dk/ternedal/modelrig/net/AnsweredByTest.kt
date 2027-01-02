@@ -122,6 +122,10 @@ class AnsweredByTest {
         answer("""{"type":"done","reply":"","via_cloud":false,"person":$freja}""" + "\n")
         speak(null)
         assertEquals(listOf(""), seen)
+        seen.clear()
+        answer("""{"type":"chunk","index":0,"text":" "}""" + "\n" + """{"type":"done","reply":"","via_cloud":false,"person":$freja}""" + "\n")
+        speak(null)
+        assertTrue(seen.toString(), seen.none { it.startsWith("person") })
     }
 
     @Test

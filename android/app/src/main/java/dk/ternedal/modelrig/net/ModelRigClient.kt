@@ -305,6 +305,7 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
             // when a proxy keeps HTTP open. use{} closes the OkHttp response.
             // A chunk is part of the reply (text and audio); the transcript is the user's own words.
             var sawReply = false
+            var sawWords = false
             // U1-S3e rev. 3 (P2.4a on #2643): a recorded turn is complete only as the rig's
             // journal sees it (section 15): one transcript, then `done`, then nothing but a clean
             // end of the stream, with words in both. Anything else after `done` means the rig
@@ -327,10 +328,10 @@ class ModelRigClient(baseUrl: String, private val token: String? = null) {
                         heard = ev.text
                         onTranscript(ev.text)
                     }
-                    is StreamEvent.Chunk -> { sawReply = true; onChunk(ev.index, ev.text, ev.audioB64, ev.utteranceId) }
+                    is StreamEvent.Chunk -> { sawReply = true; if (ev.text.isNotBlank()) sawWords = true; onChunk(ev.index, ev.text, ev.audioB64, ev.utteranceId) }
                     is StreamEvent.Done -> {
                         if (record == null) {
-                            if (sawReply || ev.reply.isNotBlank()) ev.person?.let(onPerson)
+                            if (sawWords || ev.reply.isNotBlank()) ev.person?.let(onPerson)
                             onDone(ev.reply, ev.model, ev.viaCloud)
                             return@use
                         }

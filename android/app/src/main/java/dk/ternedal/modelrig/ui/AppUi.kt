@@ -2328,9 +2328,9 @@ private fun ChatScreen(
         if (busy || rigDeleted || opening.closed) return@retry
         if (!dk.ternedal.modelrig.logic.ToolConfirmationPolicy.newTurnEnabled(pendingTool != null)) return@retry
         val errMsg = messages.getOrNull(i) ?: return@retry
-        if (!errMsg.error) return@retry
         val userMsg = messages.getOrNull(i - 1) ?: return@retry
-        if (userMsg.role != "user") return@retry
+        // The same rule as the arrow: the last turn only.
+        if (!dk.ternedal.modelrig.logic.ReopenRetry.canRetry(i == messages.lastIndex, errMsg.error, userMsg.role, userMsg.clientMessageId)) return@retry
         val t = userMsg.text
         // U1-S3a: the same message again for the rig, so it is not recorded twice.
         // Rev. 2 (P2.2 on #2650): only a saved id is sent again, never a fresh one.
@@ -3252,8 +3252,8 @@ private fun ChatScreen(
                             }
                             dk.ternedal.modelrig.logic.CloudAnswer.shown(m.cloud, m.error, m.text)?.let { add(it) }
                             // Hvem der svarede (#752) -- kun naar riggen sagde det.
-                            // Never on the cloud's words, and never on none.
-                            if (m.personLabel != null && m.text.isNotBlank() && m.cloud == null && !m.voiceViaCloud) add("\u25c8 ${m.personLabel}")
+                            // Never on the cloud's words, the app's own about a failure, or none.
+                            if (m.personLabel != null && !m.error && m.text.isNotBlank() && m.cloud == null && !m.voiceViaCloud) add("\u25c8 ${m.personLabel}")
                         }
                         AssistantMessage(
                             m = ChatMessageUi(
@@ -3268,7 +3268,7 @@ private fun ChatScreen(
                             thinking = { dk.ternedal.modelrig.ui.chat.AnswerStatus(m.status) },
                             body = { MarkdownText(m.text, color = KalivTheme.colors.textBody) },
                             // Rev. 2 (P2.2 on #2650): the arrow only where a retry can run (a saved id).
-                            onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,
+                            onRetry = if (dk.ternedal.modelrig.logic.ReopenRetry.canRetry(i == messages.lastIndex, m.error, messages.getOrNull(i - 1)?.role, messages.getOrNull(i - 1)?.clientMessageId)) ({ retry(i) }) else null,
                         )
                         m.mediaNotice?.let { notice ->
                             dk.ternedal.modelrig.ui.chat.ImageJobBubbleContent(
